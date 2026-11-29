@@ -321,10 +321,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
       if (!isEndStream
           && jsonStr.indexOf('"conversationId"') === -1
           && jsonStr.indexOf('"summaries"') === -1
-          && jsonStr.indexOf('"trajectorySummaries"') === -1
-          && jsonStr.indexOf('TokenCount') === -1
-          && jsonStr.indexOf('tokenUsage') === -1
-          && jsonStr.indexOf('trajectorySlice') === -1) {
+          && jsonStr.indexOf('"trajectorySummaries"') === -1) {
         return;
       }
       var obj = JSON.parse(jsonStr);
@@ -351,11 +348,6 @@ function wrapStreamingFetch(origFetch, url, opts) {
         if (pairs.length && typeof global.__AGY_NOTIFY_SUMMARIES__ === 'function') {
           global.__AGY_NOTIFY_SUMMARIES__(pairs);
         }
-      }
-      if (jsonStr.indexOf('TokenCount') !== -1 || jsonStr.indexOf('tokenUsage') !== -1 || jsonStr.indexOf('trajectorySlice') !== -1) {
-        try {
-          global.dispatchEvent && global.dispatchEvent(new global.CustomEvent('ag:context-usage', { detail: { url: streamUrlStr, payload: obj } }));
-        } catch (_) {}
       }
     } catch (_) {}
   }

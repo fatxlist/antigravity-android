@@ -6,7 +6,7 @@ Provides four non-instantiable static helper classes that isolate `MainActivity`
 
 ## Interface
 
-- `[AppLifecycle.java:AppLifecycle]` Static lifecycle helpers `resume(WebView)`, `pause(WebView)`, `trimMemory(int, Handler, WebViewHost)`, and `destroy(Handler)`.
+- `[AppLifecycle.java:AppLifecycle]` Static lifecycle helpers `ensureResumed(WebView)`, `resume(WebView)`, `pause(WebView)`, `trimMemory(int, Handler, WebViewHost)`, and `destroy(Handler)`.
 - `[BackNavigator.java:BackNavigator]` Static back-navigation helpers `handle(Context, WebView)` and `handle(WebView)`.
 - `[PredictiveBackHelper.java:PredictiveBackHelper]` Static API 33+ back-dispatcher bridge `register(Activity, Runnable)` and `unregister(Activity, Object)`.
 - `[ThemeRefresher.java:ThemeRefresher]` Static theme sync helper `refresh(Activity, ThemeManager, View, SplashController, WebViewHost)`.
@@ -22,7 +22,7 @@ Provides four non-instantiable static helper classes that isolate `MainActivity`
 
 ## Side Effects
 
-- `[AppLifecycle.java:resume]` and `[AppLifecycle.java:pause]` delegate to `WebViewLifecycle.resume`/`pause`; `[AppLifecycle.java:trimMemory]` posts `host.freeMemory()` onto `handler`; `[AppLifecycle.java:destroy]` clears all pending callbacks/messages via `handler.removeCallbacksAndMessages(null)`.
+- `[AppLifecycle.java:ensureResumed]`, `[AppLifecycle.java:resume]`, and `[AppLifecycle.java:pause]` delegate to `WebViewLifecycle.ensureResumed`/`resume`/`pause`; `[AppLifecycle.java:trimMemory]` posts `host.freeMemory()` onto `handler`; `[AppLifecycle.java:destroy]` clears all pending callbacks/messages via `handler.removeCallbacksAndMessages(null)`.
 - `[BackNavigator.java:lastRootBackAtMs]` Mutates static timestamp `lastRootBackAtMs` on every `handle(...)` invocation; `[BackNavigator.java:handle]` calls `webView.goBack()` or shows `Toast` `"Press back again to exit"` when `context != null`.
 - `[PredictiveBackHelper.java:register]` Registers an `OnBackInvokedCallback` at `PRIORITY_DEFAULT` on `activity.getOnBackInvokedDispatcher()`; `[PredictiveBackHelper.java:unregister]` unregisters it.
 - `[ThemeRefresher.java:refresh]` Updates `theme` context and applies theme to `activity`, mutates `rootLayout` background color, refreshes `splash`, and applies theme to `host.getWebView()`.

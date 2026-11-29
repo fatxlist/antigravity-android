@@ -21,7 +21,6 @@ import com.agy.ui.extra.ExtraKeysBarView;
 import com.agy.ui.extra.LocalPreviewDialog;
 import com.agy.util.AppFileProvider;
 import com.agy.util.BackupRestoreHelper;
-import com.agy.util.ConversationSearchHelper;
 import com.agy.util.UriDispatcher;
 
 import org.json.JSONObject;
@@ -665,15 +664,6 @@ public final class AndroidBridge {
             return "{\"ok\":false,\"error\":\"unauthorized\"}";
         }
         return BackupRestoreHelper.pullGitHubSync(appContext).toString();
-    }
-
-    /** Searches conversation transcripts and returns JSON match list. */
-    @JavascriptInterface
-    public String searchConversations(String token, String query) {
-        if (!matchesNativeBridgeToken(token)) {
-            return "[]";
-        }
-        return ConversationSearchHelper.search(appContext, query, 30).toString();
     }
 
     private AgentNotifications getAgentNotifications() {

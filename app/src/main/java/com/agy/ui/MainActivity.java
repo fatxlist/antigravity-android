@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -35,6 +36,7 @@ import com.agy.core.CoreServiceLauncher;
 import com.agy.core.VoiceForegroundService;
 import com.agy.oauth.OAuthManager;
 import com.agy.oauth.OAuthTokenStore;
+import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.EdgeToEdge;
@@ -106,6 +108,7 @@ public class MainActivity extends Activity
     private boolean destroying = false;
     private int loadedGeneration = -1;
     private long splashDeadline;
+    private long startupBeginMs = 0L;
     private String pendingCascadeId;
     private final List<String> pendingSharedPayloads = new ArrayList<>();
 
@@ -146,6 +149,13 @@ public class MainActivity extends Activity
         }
     };
 
+    private void logStartup(String milestone) {
+        if (startupBeginMs <= 0L) {
+            return;
+        }
+        Log.i("AgyStartup", milestone + " +" + (SystemClock.elapsedRealtime() - startupBeginMs) + "ms");
+    }
+
     private void watchCore() {
         String error = CoreRuntimeState.lastError;
         if (error != null) {
@@ -160,7 +170,10 @@ public class MainActivity extends Activity
         if (CoreRuntimeState.serverUrl != null && webViewHost != null) {
             handler.removeCallbacks(splashDeadlineTask);
             int generation = CoreRuntimeState.readyGeneration;
-            if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
+            if (appLoaded && loadedGeneration == 0) {
+                loadedGeneration = generation;
+                logStartup("core_ready_attached_preload gen=" + generation);
+            } else if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
                 appLoaded = true;
                 pageFinished = false;
                 uiReady = false;
@@ -171,6 +184,7 @@ public class MainActivity extends Activity
                 }
                 boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
                 webViewHost.loadApp(lastInsets, extraVisible);
+                logStartup("loadApp gen=" + generation);
                 handler.removeCallbacks(splashWatchdog);
                 handler.postDelayed(splashWatchdog, 10000);
             }
@@ -189,8 +203,10 @@ public class MainActivity extends Activity
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        startupBeginMs = SystemClock.elapsedRealtime();
         super.onCreate(savedInstanceState);
         activeActivity = this;
+        logStartup("onCreate");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
 
@@ -220,6 +236,7 @@ public class MainActivity extends Activity
         androidBridge.setActivity(this);
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this, this);
         webViewHost.setListener(this);
+        logStartup("webViewCreated");
 
         rootLayout = new FrameLayout(this);
         rootLayout.setFitsSystemWindows(false);
@@ -353,6 +370,23 @@ public class MainActivity extends Activity
         contentColumn.requestApplyInsets();
         requestStoragePermissions();
 
+        if (earlyCoreStartError == null
+                && !appLoaded
+                && CoreRuntimeState.serverUrl == null
+                && webViewHost != null
+                && CoreInstaller.isWebExtracted(runtimeManager)) {
+            CoreRuntimeState.getOrCreateCsrfToken();
+            appLoaded = true;
+            pageFinished = false;
+            uiReady = false;
+            loadedGeneration = 0;
+            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+            webViewHost.loadApp(lastInsets, extraVisible);
+            logStartup("webview_preload_start");
+            handler.removeCallbacks(splashWatchdog);
+            handler.postDelayed(splashWatchdog, 10000);
+        }
+
         if (earlyCoreStartError != null) {
             showFatalError(earlyCoreStartError);
         }
@@ -436,7 +470,9 @@ public class MainActivity extends Activity
      */
     @Override
     public void onPageFinished(String url) {
-        Log.i(TAG, "onPageFinished " + SensitiveDataRedactor.safeUrl(url));
+        String safe = SensitiveDataRedactor.safeUrl(url);
+        Log.i(TAG, "onPageFinished " + safe);
+        logStartup("pageFinished " + safe);
         pageFinished = true;
         if (lastInsets != null) {
             pushSafeAreaInsetsToJs(lastInsets, true);
@@ -507,7 +543,8 @@ public class MainActivity extends Activity
     /** Idempotent; called by AndroidBridge.onUiReady() on the main thread. */
     public void dismissSplash() {
         handler.removeCallbacks(splashWatchdog);
-        Log.i(TAG, "dismissSplash: fading out splashView (280ms)");
+        Log.i(TAG, "dismissSplash: fading out splashView (120ms)");
+        logStartup("dismissSplash");
         splash.dismiss();
         if (!pendingSharedPayloads.isEmpty()) {
             flushPendingSharedPayloads();
@@ -517,6 +554,7 @@ public class MainActivity extends Activity
 
     /** Called on the main thread when startup_ready.js signals AndroidBridge.onUiReady(). */
     public void onWebUiReady() {
+        logStartup("uiReady");
         uiReady = true;
         flushPendingSharedPayloads();
         flushPendingCascadeId();
@@ -914,6 +952,7 @@ public class MainActivity extends Activity
         }
         if (webViewHost != null) {
             webViewHost.cancelPendingPermissions();
+            AppLifecycle.ensureResumed(webViewHost.getWebView());
             destroyWebViewInstance(webViewHost.getWebView());
         }
         super.onDestroy();
@@ -992,6 +1031,7 @@ public class MainActivity extends Activity
             AppLifecycle.pause(webViewHost.getWebView());
             webViewPaused = true;
         }
+        logStartup("onPause paused=" + webViewPaused);
         super.onPause();
     }
 
@@ -1008,10 +1048,16 @@ public class MainActivity extends Activity
         activityResumed = true;
         activeActivity = this;
         AgentNotifications.setForegroundState(true);
-        if (webViewHost != null && webViewPaused) {
-            AppLifecycle.resume(webViewHost.getWebView());
-            webViewPaused = false;
+        boolean wasPaused = webViewPaused;
+        if (webViewHost != null) {
+            if (webViewPaused) {
+                AppLifecycle.resume(webViewHost.getWebView());
+                webViewPaused = false;
+            } else {
+                AppLifecycle.ensureResumed(webViewHost.getWebView());
+            }
         }
+        logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);

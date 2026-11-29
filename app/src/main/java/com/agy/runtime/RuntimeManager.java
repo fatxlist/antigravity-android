@@ -10,7 +10,6 @@ import java.io.File;
 import java.io.FileReader;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -34,7 +33,7 @@ public final class RuntimeManager {
 
     public RuntimeManager(Context context) {
         this.appContext = context.getApplicationContext();
-        this.csrfToken = UUID.randomUUID().toString();
+        this.csrfToken = CoreRuntimeState.getOrCreateCsrfToken();
         this.paths = new RuntimePaths(context);
         this.network = new NetworkMonitorHolder(context);
     }

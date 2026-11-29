@@ -1474,7 +1474,7 @@ function createMockDom() {
 }
 
 // ---------------------------------------------------------------------------
-// 15. Test startup optimizations (terminal_scroll, stream sniffer, notifications, context_meter)
+// 15. Test startup optimizations (terminal_scroll, stream sniffer, notifications)
 // ---------------------------------------------------------------------------
 {
   // 15a. terminal_scroll ignores leaf nodes (SPAN/P) in MutationObserver and marks on touchstart
@@ -1616,32 +1616,335 @@ function createMockDom() {
   assert.equal(sniffedStates.length, 1);
   assert.equal(sniffedStates[0].conversationId, 'c-1');
 
-  // 15d. context_meter uses textContent (never innerText) and avoids redundant SVG updates
-  const cEnv = createMockDom();
-  let innerTextRead = false;
-  Object.defineProperty(cEnv.body, 'innerText', {
-    get() { innerTextRead = true; return 'hello'; }
-  });
-  cEnv.body.textContent = 'hello world';
-  let idleCb = null;
-  cEnv.windowObj.requestIdleCallback = (cb) => { idleCb = cb; return 1; };
-  cEnv.windowObj.setTimeout = (fn) => { fn(); return 1; };
-  cEnv.windowObj.addEventListener = () => {};
-  const ctxCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'context_meter.js'), 'utf8');
-  vm.runInContext(ctxCode, vm.createContext(cEnv.windowObj));
-  assert.ok(idleCb, 'context_meter should schedule mount via requestIdleCallback');
-  idleCb();
-  assert.equal(innerTextRead, false, 'context_meter must not read innerText');
-  const ctxBtn = cEnv.document.getElementById('ag-ctx-btn');
-  assert.ok(ctxBtn, 'context_meter button should be mounted');
-  let innerHtmlWrites = 0;
-  let storedHtml = ctxBtn.innerHTML || '';
-  Object.defineProperty(ctxBtn, 'innerHTML', {
-    get() { return storedHtml; },
-    set(v) { innerHtmlWrites++; storedHtml = v; }
-  });
-  cEnv.windowObj.__agContextMeter.render();
-  assert.equal(innerHtmlWrites, 0, 'Unchanged percentage must not rewrite SVG innerHTML');
-
   console.log('test startup optimizations: OK');
+}
+
+// ---------------------------------------------------------------------------
+// 16. Test boot-auth-cache.js (SWR GetAuthStatus + gRPC-Web boot caches & loopback unary retry)
+// ---------------------------------------------------------------------------
+{
+  const makeAuthEnv = (fetchImpl, initialStorage = {}, appConfig = {}) => {
+    const { windowObj } = createMockDom();
+    for (const [k, v] of Object.entries(initialStorage)) {
+      windowObj.localStorage.setItem(k, v);
+    }
+    windowObj.__APP_CONFIG__ = { appVersionCode: 20700, coreVersion: '2.36.0', ...appConfig };
+    windowObj.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/', reload: () => {} };
+    windowObj.Headers = globalThis.Headers;
+    windowObj.Response = globalThis.Response;
+    windowObj.TextEncoder = globalThis.TextEncoder;
+    windowObj.TextDecoder = globalThis.TextDecoder;
+    windowObj.btoa = globalThis.btoa;
+    windowObj.atob = globalThis.atob;
+    windowObj.setTimeout = (fn) => { fn(); return 1; };
+    windowObj.fetch = fetchImpl;
+    return windowObj;
+  };
+  const encodeGrpcWebJson = (obj, grpcStatus = 0) => {
+    const te = new globalThis.TextEncoder();
+    const jsonBytes = te.encode(JSON.stringify(obj));
+    const trailerBytes = te.encode(`grpc-status: ${grpcStatus}\r\n`);
+    const out = new Uint8Array(5 + jsonBytes.length + 5 + trailerBytes.length);
+    const dv = new DataView(out.buffer);
+    out[0] = 0x00;
+    dv.setUint32(1, jsonBytes.length, false);
+    out.set(jsonBytes, 5);
+    const tOff = 5 + jsonBytes.length;
+    out[tOff] = 0x80;
+    dv.setUint32(tOff + 1, trailerBytes.length, false);
+    out.set(trailerBytes, tOff + 5);
+    return out;
+  };
+  const decodeGrpcWebJson = (uint8) => {
+    const td = new globalThis.TextDecoder();
+    const dv = new DataView(uint8.buffer, uint8.byteOffset, uint8.byteLength);
+    assert.equal(uint8[0], 0x00);
+    const len = dv.getUint32(1, false);
+    const data = JSON.parse(td.decode(uint8.subarray(5, 5 + len)));
+    const tOff = 5 + len;
+    assert.equal(uint8[tOff], 0x80);
+    const tLen = dv.getUint32(tOff + 1, false);
+    const trailer = td.decode(uint8.subarray(tOff + 5, tOff + 5 + tLen));
+    return { data, trailer };
+  };
+  const bridgeCode = fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8');
+  const HAS_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/HasAuthToken';
+  const AUTH_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetAuthStatus';
+  const MENDEL_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetMendelFlags';
+  const INFO_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetLocalUserInfo';
+  const CFG_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetServerConfiguration';
+
+  // 16a. Cold cache: HasAuthToken -> GetAuthStatus hits network and populates localStorage
+  let coldCalls = 0;
+  const coldEnv = makeAuthEnv(async (url) => {
+    coldCalls++;
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(JSON.stringify({ hasToken: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (String(url) === AUTH_URL) {
+      return new globalThis.Response(JSON.stringify({ authResult: { hasValidAuth: true, projectId: 'p1' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  });
+  vm.runInContext(bridgeCode, vm.createContext(coldEnv));
+  const rHas = await coldEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  assert.equal((await rHas.json()).hasToken, true);
+  const rAuthCold = await coldEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  assert.equal((await rAuthCold.json()).authResult.hasValidAuth, true);
+  assert.equal(coldCalls, 2);
+  const cachedRaw = coldEnv.localStorage.getItem('agy_boot_auth_status_v1');
+  assert.ok(cachedRaw, 'Cold GetAuthStatus should populate agy_boot_auth_status_v1');
+
+  // 16b. Warm SWR hit: GetAuthStatus resolves immediately from cache and revalidates in background
+  let bgAuthResolved = false;
+  let warmAuthCalls = 0;
+  const warmEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(JSON.stringify({ hasToken: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (String(url) === AUTH_URL) {
+      warmAuthCalls++;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          bgAuthResolved = true;
+          resolve(new globalThis.Response(JSON.stringify({ authResult: { hasValidAuth: true, projectId: 'p2' } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          }));
+        }, 15);
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_auth_status_v1: cachedRaw });
+  vm.runInContext(bridgeCode, vm.createContext(warmEnv));
+  await warmEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  const rAuthWarm = await warmEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  assert.equal(bgAuthResolved, false, 'Warm GetAuthStatus must return before background revalidation finishes');
+  assert.equal((await rAuthWarm.json()).authResult.projectId, 'p1');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(warmAuthCalls, 1, 'Background revalidation must hit network once');
+  assert.equal(bgAuthResolved, true);
+  const updatedCache = JSON.parse(warmEnv.localStorage.getItem('agy_boot_auth_status_v1'));
+  assert.equal(JSON.parse(updatedCache.body).authResult.projectId, 'p2', 'Background revalidation must refresh cached payload');
+
+  // 16c. Background invalidation clears cache and triggers __agOnBootAuthInvalidated
+  let invalidatedCalled = 0;
+  const invEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(JSON.stringify({ hasToken: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (String(url) === AUTH_URL) {
+      return new globalThis.Response(JSON.stringify({ authResult: { hasValidAuth: false } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_auth_status_v1: cachedRaw });
+  invEnv.__agOnBootAuthInvalidated = () => { invalidatedCalled++; };
+  vm.runInContext(bridgeCode, vm.createContext(invEnv));
+  await invEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  await invEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(invalidatedCalled, 1, 'Invalidated background GetAuthStatus must trigger __agOnBootAuthInvalidated');
+  assert.equal(invEnv.localStorage.getItem('agy_boot_auth_status_v1'), null, 'Invalidated auth must clear cache');
+
+  // 16d. Security guard: HasAuthToken=false clears cache and prevents serving cached GetAuthStatus
+  let guardAuthCalls = 0;
+  const guardEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(JSON.stringify({ hasToken: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    if (String(url) === AUTH_URL) {
+      guardAuthCalls++;
+      return new globalThis.Response(JSON.stringify({ authResult: { hasValidAuth: false } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_auth_status_v1: cachedRaw });
+  vm.runInContext(bridgeCode, vm.createContext(guardEnv));
+  await guardEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  assert.equal(guardEnv.localStorage.getItem('agy_boot_auth_status_v1'), null, 'HasAuthToken=false must clear boot auth cache');
+  const rGuard = await guardEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  assert.equal(guardAuthCalls, 1, 'GetAuthStatus must hit network when HasAuthToken is false');
+  assert.equal((await rGuard.json()).authResult.hasValidAuth, false);
+
+  // 16e. __agClearBootAuthCache clears cache explicitly
+  warmEnv.__agClearBootAuthCache();
+  assert.equal(warmEnv.localStorage.getItem('agy_boot_auth_status_v1'), null);
+
+  // 16f. Loopback unary ConnectRPC retries on transient error during cold-boot preload
+  let infoAttempts = 0;
+  const retryEnv = makeAuthEnv(async (url) => {
+    if (String(url) === INFO_URL) {
+      infoAttempts++;
+      if (infoAttempts <= 2) throw new Error('ECONNREFUSED');
+      return new globalThis.Response(JSON.stringify({ username: 'dev' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  });
+  vm.runInContext(bridgeCode, vm.createContext(retryEnv));
+  const rInfo = await retryEnv.fetch(INFO_URL, { method: 'POST', body: '{}' });
+  assert.equal((await rInfo.json()).username, 'dev');
+  assert.equal(infoAttempts, 3, 'Loopback unary ConnectRPC should retry transient cold-boot socket errors');
+
+  // 16g. gRPC-Web framed HasAuthToken + GetAuthStatus SWR hit & background invalidation
+  const grpcHeader = { 'content-type': 'application/grpc-web+json' };
+  const grpcColdEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ hasToken: true }), { status: 200, headers: grpcHeader });
+    }
+    if (String(url) === AUTH_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ authResult: { hasValidAuth: true, projectId: 'grpc-p1' } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  });
+  vm.runInContext(bridgeCode, vm.createContext(grpcColdEnv));
+  await grpcColdEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  const gColdAuth = await grpcColdEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  const gColdBytes = new Uint8Array(await gColdAuth.arrayBuffer());
+  assert.equal(decodeGrpcWebJson(gColdBytes).data.authResult.projectId, 'grpc-p1');
+  const grpcAuthCached = grpcColdEnv.localStorage.getItem('agy_boot_auth_status_v1');
+  assert.ok(grpcAuthCached && JSON.parse(grpcAuthCached).encoding === 'base64', 'gRPC-Web response must store base64 frames');
+
+  let grpcBgDone = false;
+  let grpcWarmCalls = 0;
+  const grpcWarmEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ hasToken: true }), { status: 200, headers: grpcHeader });
+    }
+    if (String(url) === AUTH_URL) {
+      grpcWarmCalls++;
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          grpcBgDone = true;
+          resolve(new globalThis.Response(encodeGrpcWebJson({ authResult: { hasValidAuth: true, projectId: 'grpc-p2' } }), { status: 200, headers: grpcHeader }));
+        }, 15);
+      });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_auth_status_v1: grpcAuthCached });
+  vm.runInContext(bridgeCode, vm.createContext(grpcWarmEnv));
+  await grpcWarmEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  const gWarmAuth = await grpcWarmEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  assert.equal(grpcBgDone, false, 'gRPC-Web SWR GetAuthStatus must resolve before background revalidation');
+  assert.equal(gWarmAuth.headers.get('content-type'), 'application/grpc-web+json');
+  const gWarmDecoded = decodeGrpcWebJson(new Uint8Array(await gWarmAuth.arrayBuffer()));
+  assert.equal(gWarmDecoded.data.authResult.projectId, 'grpc-p1');
+  assert.match(gWarmDecoded.trailer, /grpc-status:\s*0/);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(grpcWarmCalls, 1);
+  assert.equal(grpcBgDone, true);
+
+  let grpcInvalidated = 0;
+  const grpcInvEnv = makeAuthEnv(async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ hasToken: true }), { status: 200, headers: grpcHeader });
+    }
+    if (String(url) === AUTH_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ authResult: { hasValidAuth: false } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_auth_status_v1: grpcAuthCached });
+  grpcInvEnv.__agOnBootAuthInvalidated = () => { grpcInvalidated++; };
+  vm.runInContext(bridgeCode, vm.createContext(grpcInvEnv));
+  await grpcInvEnv.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  await grpcInvEnv.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(grpcInvalidated, 1, 'gRPC-Web background hasValidAuth=false must invalidate');
+  assert.equal(grpcInvEnv.localStorage.getItem('agy_boot_auth_status_v1'), null);
+
+  // 16h. gRPC-Web SWR for GetMendelFlags, GetLocalUserInfo, GetServerConfiguration + appVer & non-zero grpc-status guard
+  const lceColdEnv = makeAuthEnv(async (url) => {
+    if (String(url) === MENDEL_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ experimentConfig: { experiments: [{ keyString: 'k1' }] } }), { status: 200, headers: grpcHeader });
+    }
+    if (String(url) === INFO_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ username: 'u0', homeDirUri: 'file:///home' }), { status: 200, headers: grpcHeader });
+    }
+    if (String(url) === CFG_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ config: { appDataDir: 'antigravity-app' } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  });
+  vm.runInContext(bridgeCode, vm.createContext(lceColdEnv));
+  await lceColdEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
+  await lceColdEnv.fetch(INFO_URL, { method: 'POST', body: '{}' });
+  await lceColdEnv.fetch(CFG_URL, { method: 'POST', body: '{}' });
+  const mendelRaw = lceColdEnv.localStorage.getItem('agy_boot_mendel_v1');
+  const infoRaw = lceColdEnv.localStorage.getItem('agy_boot_userinfo_v1');
+  const cfgRaw = lceColdEnv.localStorage.getItem('agy_boot_servercfg_v1');
+  assert.ok(mendelRaw && infoRaw && cfgRaw, 'All 3 lce() boot RPCs must populate localStorage');
+
+  let bgLceCalls = 0;
+  let lceBgResolved = false;
+  const lceWarmEnv = makeAuthEnv(async () => {
+    bgLceCalls++;
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        lceBgResolved = true;
+        resolve(new globalThis.Response('{}', { status: 200 }));
+      }, 15);
+    });
+  }, {
+    agy_boot_mendel_v1: mendelRaw,
+    agy_boot_userinfo_v1: infoRaw,
+    agy_boot_servercfg_v1: cfgRaw
+  });
+  vm.runInContext(bridgeCode, vm.createContext(lceWarmEnv));
+  const mResp = await lceWarmEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
+  const iResp = await lceWarmEnv.fetch(INFO_URL, { method: 'POST', body: '{}' });
+  const cResp = await lceWarmEnv.fetch(CFG_URL, { method: 'POST', body: '{}' });
+  assert.equal(lceBgResolved, false, 'Warm lce() boot RPCs must resolve before background revalidation');
+  assert.equal(decodeGrpcWebJson(new Uint8Array(await mResp.arrayBuffer())).data.experimentConfig.experiments[0].keyString, 'k1');
+  assert.equal(decodeGrpcWebJson(new Uint8Array(await iResp.arrayBuffer())).data.homeDirUri, 'file:///home');
+  assert.equal(decodeGrpcWebJson(new Uint8Array(await cResp.arrayBuffer())).data.config.appDataDir, 'antigravity-app');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(bgLceCalls, 3, 'All 3 lce() boot RPCs must revalidate in background');
+
+  // Version mismatch invalidates cached lce() entries
+  let verMissCalls = 0;
+  const verEnv = makeAuthEnv(async (url) => {
+    verMissCalls++;
+    if (String(url) === MENDEL_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ experimentConfig: { experiments: [] } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_mendel_v1: mendelRaw }, { appVersionCode: 20800 });
+  vm.runInContext(bridgeCode, vm.createContext(verEnv));
+  await verEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
+  assert.equal(verMissCalls, 1, 'App version change must invalidate cached GetMendelFlags');
+
+  // Non-zero grpc-status (e.g. grpc-status: 2) must NEVER be cached
+  const errGrpcEnv = makeAuthEnv(async (url) => {
+    if (String(url) === CFG_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ config: { appDataDir: 'bad' } }, 2), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  });
+  vm.runInContext(bridgeCode, vm.createContext(errGrpcEnv));
+  await errGrpcEnv.fetch(CFG_URL, { method: 'POST', body: '{}' });
+  assert.equal(errGrpcEnv.localStorage.getItem('agy_boot_servercfg_v1'), null, 'Non-zero grpc-status must not be cached');
+
+  console.log('test boot-auth-cache & loopback unary retry: OK');
 }

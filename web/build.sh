@@ -10,7 +10,10 @@
 #     })();
 # Non-iife bundles are copied verbatim (fragments share plain scope). Blank
 # lines are ignored; `#` and `;` start a comment. Idempotent: generated/ is
-# rebuilt from scratch, then every file is `node --check`ed when node exists.
+# rebuilt from scratch, patched `generated/main.js` is split into MAIN_CHUNKS
+# (`web/generated/main/main-00.js..main-11.js`) via tools/split_main.cjs so
+# each chunk fits Chromium/V8's per-entry disk code-cache limit, and every file
+# is `node --check`ed when node exists.
 #
 set -euo pipefail
 
@@ -164,6 +167,23 @@ fi
 "$PYTHON_BIN" "$SCRIPT_DIR/patch_main.py" "$GEN_DIR/main.js" \
     || die "web/patch_main.py failed"
 
+MAIN_CHUNKS=12
+MAIN_SPLIT_DIR="$GEN_DIR/main"
+if command -v node >/dev/null 2>&1; then
+    [ -f "$SCRIPT_DIR/tools/split_main.cjs" ] || die "split_main.cjs not found"
+    node "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
+        || die "split_main failed"
+else
+    printf 'build.sh: WARNING: node not found; writing unsplit main-00.js fallback\n' >&2
+    mkdir -p "$MAIN_SPLIT_DIR"
+    cp -f "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR/main-00.js"
+    i=1
+    while [ "$i" -lt "$MAIN_CHUNKS" ]; do
+        printf "'use strict';\n" > "$MAIN_SPLIT_DIR/$(printf 'main-%02d.js' "$i")"
+        i=$((i + 1))
+    done
+fi
+
 printf 'web: generated %d bundle(s) from %d fragment(s)\n' \
     "${#bundle_names[@]}" "$src_count"
 i=0
@@ -185,6 +205,14 @@ if command -v node >/dev/null 2>&1; then
         i=$((i + 1))
     done
     node --check "$GEN_DIR/main.js" || die "node --check failed: generated/main.js"
+    for chunk in "$MAIN_SPLIT_DIR"/main-*.js; do
+        [ -f "$chunk" ] || die "missing main chunk: $chunk"
+        if node --check "$chunk"; then
+            printf '  ok   main/%s\n' "$(basename "$chunk")"
+        else
+            die "node --check failed: $chunk"
+        fi
+    done
 else
     printf 'node not found; skipped node --check\n'
 fi

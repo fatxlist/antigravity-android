@@ -96,12 +96,11 @@ def can_reuse_staged_env(env_src, env_dst):
 def web_generated_needs_rebuild(web_src):
     gen_dir = os.path.join(web_src, "generated")
     required_outputs = (
-        os.path.join(gen_dir, "main.js"),
+        os.path.join(gen_dir, "main", "main-00.js"),
+        os.path.join(gen_dir, "main", "main-11.js"),
         os.path.join(gen_dir, "bridge.core.js"),
         os.path.join(gen_dir, "patches", "web_optimizations.js"),
         os.path.join(gen_dir, "patches", "mobile_bridge.js"),
-        os.path.join(gen_dir, "patches", "context_meter.js"),
-        os.path.join(gen_dir, "patches", "global_search.js"),
     )
     mtimes = []
     for out_path in required_outputs:
@@ -109,7 +108,7 @@ def web_generated_needs_rebuild(web_src):
             return True
         mtimes.append(os.path.getmtime(out_path))
     gen_mtime = min(mtimes)
-    for rel in ("main.js", "patch_main.py", "src.manifest", "index.html", "build.sh", "src"):
+    for rel in ("main.js", "patch_main.py", "src.manifest", "index.html", "build.sh", "src", "tools"):
         if _latest_mtime(os.path.join(web_src, rel)) > gen_mtime:
             return True
     return False
@@ -147,9 +146,12 @@ def stage_assets(staging_dir, fast_build=False):
             ignored = set()
             rel_dir = os.path.relpath(directory, web_src)
             if rel_dir == ".":
-                for name in ("main.js", "src", "tests", "build.sh", "patch_main.py", "src.manifest"):
+                for name in ("main.js", "src", "tests", "tools", "build.sh", "patch_main.py", "src.manifest"):
                     if name in files:
                         ignored.add(name)
+            elif rel_dir == "generated":
+                if "main.js" in files:
+                    ignored.add("main.js")
             return ignored
 
         shutil.copytree(web_src, web_dst, ignore=web_ignore)

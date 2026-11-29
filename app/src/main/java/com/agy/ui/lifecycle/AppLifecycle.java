@@ -17,6 +17,10 @@ public final class AppLifecycle {
     private AppLifecycle() {
     }
 
+    public static void ensureResumed(WebView webView) {
+        WebViewLifecycle.ensureResumed(webView);
+    }
+
     public static void resume(WebView webView) {
         WebViewLifecycle.resume(webView);
     }

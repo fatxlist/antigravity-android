@@ -28,11 +28,11 @@ sequenceDiagram
     critical Загрузка ассетов и скриптов
         WV->>AssetServer: GET /generated/patches/web_optimizations.js
         AssetServer-->>WV: 200 OK (локальный файл из files/web/)
-        WV->>AssetServer: GET /generated/main.js
-        AssetServer-->>WV: 200 OK (локальный ~12.6 МБ бандл)
+        WV->>AssetServer: GET /generated/main/main-00.js .. main-11.js
+        AssetServer-->>WV: 200 OK (12 чанков по ~0.6–1.6 МБ для V8 code cache)
     end
 
-    Note over WV: Выполнение скриптов boot, patches и main.js
+    Note over WV: Выполнение скриптов boot, patches и main/main-00..11.js
     
     opt Вызовы RPC / Ядро
         WV->>Core: POST /exa.language_server_pb.LanguageServerService/...
@@ -78,7 +78,9 @@ web/
 │   ├── pdfjs_loader.mjs          # Мост между Closure compiler и ESM PDF.js
 │   └── shiki_worker.js           # Closure-скомпилированный Shiki v4 воркер (42 языка)
 ├── generated/                    # Каталог артефактов сборки (пересоздаётся build.sh)
-│   ├── main.js                   # Пропатченный рабочий бандл приложения
+│   ├── main.js                   # Промежуточный пропатченный бандл (не попадает в APK)
+│   ├── main/                     # 12 чанков для V8 code cache и параллельной компиляции
+│   │   └── main-00.js .. main-11.js
 │   ├── bridge.core.js            # Ядро моста, полифиллы, рерайтер fetch и stream recovery
 │   ├── boot/                     # Скрипты ранней инициализации (<head>)
 │   │   ├── custom-elements-guard.js
@@ -89,15 +91,17 @@ web/
 │       ├── theme_sync.js
 │       ├── account_switcher.js
 │       ├── mobile_bridge.js
-│       ├── context_meter.js
-│       ├── global_search.js
 │       └── startup_ready.js
 ├── src/                          # Модульные исходники фрагментов бандлов (см. ./src/README.md)
 │   ├── boot/                     # Фрагменты раннего старта
 │   ├── core/                     # Фрагменты ядра моста (namespace, csrf, fetch, recovery, ...)
 │   └── patches/                  # Фрагменты функциональных патчей
+├── tools/                        # Инструменты сборки (исключаются из APK; см. ./tools/README.md)
+│   ├── split_main.cjs            # AST-сплиттер main.js на N чанков с сохранением hoisting
+│   └── vendor/                   # Вендорный acorn v8.14.1 (MIT)
 └── tests/
     ├── selftest.sh               # Тест сборки и проверки целостности исходников
+    ├── test_split_main.mjs       # Тесты AST-сплиттера (семантика hoisting + реальный main.js)
     └── test_web_patches.mjs      # Модульные Node-тесты патчей, ядра и моста
 ```
 
@@ -105,7 +109,7 @@ web/
 
 ## 3. Конвейер сборки бандлов (Bundling Pipeline)
 
-Сборка веб-слоя выполняется утилитой [`build.sh`](build.sh) на основе манифеста [`src.manifest`](src.manifest). Пайплайн спроектирован так, чтобы гарантировать **неизменность апстримного файла `main.js`**: все изменения вносятся исключительно в копию в `web/generated/main.js`.
+Сборка веб-слоя выполняется утилитой [`build.sh`](build.sh) на основе манифеста [`src.manifest`](src.manifest). Пайплайн спроектирован так, чтобы гарантировать **неизменность апстримного файла `main.js`**: все изменения вносятся исключительно в копию в `web/generated/main.js`, которая затем нарезается скриптом [`tools/split_main.cjs`](tools/split_main.cjs) на `MAIN_CHUNKS=12` классических `defer`-скриптов `web/generated/main/main-00.js..main-11.js`. Разбиение на чанки ~0.6–1.6 МБ необходимо, потому что цельный 13 МБ бандл превышает лимит записи в дисковый V8 `Code Cache` Chromium/WebView и заново парсится при каждом холодном старте, тогда как 12 чанков кэшируются на диск и параллельно stream-компилируются в фоновых потоках.
 
 ### Синтаксис `src.manifest`
 - `bundle iife <path>` — объявляет бандл с оборачиванием в изолированную IIFE `(function(){ ... })();`. Если исходные фрагменты бандла уже имеют собственное замыкание верхнего уровня, `build.sh` автоматически пропускает повторную обертку, предотвращая появление вложенных `(function(){(function(){...})()})();`.
@@ -119,16 +123,15 @@ web/
 |---|---|---|---|
 | **`boot/custom-elements-guard.js`** | IIFE | ~514 B | Предотвращает краш при повторной регистрации Custom Elements в overlay-бандлах. |
 | **`boot/theme-bootstrap.js`** | IIFE | ~1.3 KB | Мгновенно применяет `light`/`dark` до первого рендера, предотвращая мигание экрана. |
-| **`bridge.core.js`** | IIFE | ~26.0 KB | Полифиллы (`onLine`, `Notification` -> `Android.showAgentNotification`, `window.process`), конфигурация, CSRF, discovery эндпоинтов, рерайтер `fetch` и восстановление потоков при резюме хоста. |
+| **`bridge.core.js`** | IIFE | ~26.0 KB | Полифиллы (`onLine`, `Notification` -> `Android.showAgentNotification`, `window.process`), конфигурация, CSRF, discovery эндпоинтов, SWR-кэш `GetAuthStatus` (`boot-auth-cache.js`), рерайтер/ретраи `fetch` (включая loopback unary/streaming RPC) и восстановление потоков при резюме хоста. |
 | **`patches/web_optimizations.js`** | IIFE | ~40.6 KB | Отключение 300мс задержки тапа, фиксация `--agy-vvh`/`--agy-vvw`, складная обложка `<420px`, IME-деферрал `resize`/`ResizeObserver`, `terminal_scroll`, `code-readability` (PrismJS), `agent-notifications`, `sidebar-reconcile`, safe-area и BiDi CSS. |
 | **`patches/touch_model_menu.js`** | IIFE | ~11.5 KB | Адаптация hover-меню выбора моделей Base UI под сенсорный ввод. |
 | **`patches/theme_sync.js`** | IIFE | ~8.2 KB | MutationObserver за классами `<html>`/`<body>`, `<meta name="color-scheme">` и передача смены темы и цвета поверхности в нативный Android. |
 | **`patches/account_switcher.js`** | IIFE | ~15.4 KB | Экран управления аккаунтами Vault в Settings, статусы Quota Cooldown и однотапное переключение (`#ag-quota-banner`). |
 | **`patches/mobile_bridge.js`** | IIFE | ~103.5 KB | Мост Share Sheet, Extra-Keys Bar, `VoiceForegroundService`/диктовки/шим `navigator.permissions.query({name:'microphone'})`, вставки изображений из буфера, секция Backup & GitHub Sync и панель Android Tools в Settings/Drawer. |
-| **`patches/context_meter.js`** | IIFE | ~8.9 KB | Круговой SVG-индикатор заполнения контекста рядом с полем ввода и ручное/автоматическое сжатие (`/compact` при `85%`). |
-| **`patches/global_search.js`** | IIFE | ~8.5 KB | Глобальный поиск по транскриптам чатов (`Ctrl+K` / кнопка в шапке) с переходом к сообщению и подсветкой. |
 | **`patches/startup_ready.js`** | IIFE | ~5.0 KB | Детектор первого полезного рендера DOM (`#root`) / `[ConversationLoad]` и перехватчик JS-ошибок для `AndroidBridge`. |
-| **`main.js`** | Raw + Patch | ~12.6 MB | Рабочий бандл React UI, скопированный из `web/main.js` и пропатченный скриптом `patch_main.py`. |
+| **`main.js`** | Intermediate | ~12.6 MB | Промежуточный пропатченный бандл React UI (`web/generated/main.js`), исключается при стейджинге APK. |
+| **`main/main-00..11.js`** | AST Split (12) | ~0.6–1.6 MB × 12 | 12 классических `defer`-чанков, нарезанных `tools/split_main.cjs` с сохранением `'use strict'`, hoisting `FunctionDeclaration` и глобальных `var` для V8 code cache и параллельной компиляции. |
 
 ### Проверка валидности (Verification)
 После сборки `build.sh` запускает статический синтаксический анализатор V8 (`node --check`) для каждого сгенерированного файла. Если Node.js не установлен в окружении, проверка пропускается с информационным предупреждением.
@@ -167,7 +170,7 @@ web/
 
 ### Интерфейсы моста `window.Android`
 
-Все 48 `@JavascriptInterface` методов в `AndroidBridge` (34 из них защищены токеном `token`):
+Все 47 `@JavascriptInterface` методов в `AndroidBridge` (33 из них защищены токеном `token`):
 
 | Метод | Сигнатура | Назначение |
 |---|---|---|
@@ -218,7 +221,6 @@ web/
 | `configureGitHubSync` | `(token: string, repo: string, branch: string, path: string, pat: string) => string` | Сохраняет настройки GitHub Sync в хранилище `0600`. |
 | `runGitHubSyncPush` | `(token: string, scopesCsv: string) => string` | Отправляет scoped ZIP-архив в настроенный GitHub-репозиторий. |
 | `runGitHubSyncPull` | `(token: string) => string` | Скачивает и восстанавливает backup-архив из GitHub-репозитория. |
-| `searchConversations` | `(token: string, query: string) => string` | Выполняет ограниченный поиск по транскриптам диалогов через `ConversationSearchHelper`. |
 
 ---
 
@@ -278,10 +280,11 @@ web/
 ---
 
 ## Interface
-- `[src.manifest:bundle iife]` Declarative bundle manifest (`#`/`;` comments; `bundle iife`, `bundle`, `src/*`) assembling 11 bundles under `web/generated/**` from 52 fragments in `web/src/**`.
-- `[build.sh:MANIFEST]` / `[build.sh:GEN_DIR]` / `[build.sh:PYTHON_BIN]` / `[build.sh:is_already_iife]` / `[build.sh:emit_bundle]` Zero-argument Bash build pipeline compiling `src.manifest`, copying `main.js` into `web/generated/main.js`, running `patch_main.py`, and running `node --check` on generated outputs.
+- `[src.manifest:bundle iife]` Declarative bundle manifest (`#`/`;` comments; `bundle iife`, `bundle`, `src/*`) assembling 9 bundles under `web/generated/**` from 51 fragments in `web/src/**` (including `src/core/boot-auth-cache.js`).
+- `[build.sh:MANIFEST]` / `[build.sh:GEN_DIR]` / `[build.sh:PYTHON_BIN]` / `[build.sh:MAIN_CHUNKS]` / `[build.sh:is_already_iife]` / `[build.sh:emit_bundle]` Zero-argument Bash build pipeline compiling `src.manifest`, copying `main.js` into `web/generated/main.js`, running `patch_main.py`, splitting `generated/main.js` into `MAIN_CHUNKS=12` chunks under `web/generated/main/` via `tools/split_main.cjs` (with unsplit `main-00.js` + `'use strict'` stub fallback if `node` is absent), and running `node --check` on generated outputs.
+- `[tools/split_main.cjs:splitBundle]` CommonJS AST splitter (`acorn` v8.14.1) splitting `generated/main.js` into `N` classic `defer` chunks (`main-00.js`..`main-NN.js`) while preserving `'use strict'`, top-level `FunctionDeclaration` hoisting, and global `var` hoisting so every chunk fits Chromium/V8's per-entry disk code-cache limit.
 - `[patch_main.py:patch_main]` / `[patch_main.py:_detect_setting_components]` / `[patch_main.py:_identifier_declared]` / `[patch_main.py:_verify_js_syntax]` / `[patch_main.py:_disable_desktop_sandbox]` / `[patch_main.py:_inject_terminal_swipe_ignore]` / `[patch_main.py:_inject_swipe_dom_perf]` Python 3 CLI (`patch_main.py [file_path]`) and callable `patch_main(file_path) -> bool` injecting the Desktop Mode Appearance toggle, Account Switcher Settings section/screen + profile sync hook (`window.__agAccountSwitcher`), relaxed composer file attachment filters (`10MB` limit, extra code/config extensions, text MIME pass-through), terminal swipe-ignore hooks, direct-DOM swipe transform optimization, and disabling desktop `sandboxMode` for `Default` and `Auto` permission presets (`sandboxMode:!1`).
-- `[index.html:#root]` SPA shell (`title: 'Jetski Web'`) defining `#root`, dark/light CSS variables (`--bg-main`, `--bg-card`, `--accent-glow`, `--text-primary`, `--text-secondary`), BiDi rules, `<head>` boot scripts (`custom-elements-guard.js`, `theme-bootstrap.js`), and locked `<body>` runtime scripts ending with deferred `prism_bundle.js` and `generated/main.js`.
+- `[index.html:#root]` SPA shell (`title: 'Jetski Web'`) defining `#root`, dark/light CSS variables (`--bg-main`, `--bg-card`, `--accent-glow`, `--text-primary`, `--text-secondary`), BiDi rules, `<head>` boot scripts (`custom-elements-guard.js`, `theme-bootstrap.js`), and locked `<body>` runtime scripts ending with deferred `prism_bundle.js` and `generated/main/main-00..11.js`.
 - `[audio_processor.js:AudioStreamingProcessor]` / `[audio_processor.js:registerProcessor]` Registers `AudioWorkletProcessor` `'audio-streaming-processor'` (`TARGET_SAMPLE_RATE = 16000`, `CHUNK_SAMPLES = 640`) streaming mono `Int16Array` PCM transferable chunks over `this.port` and handling `'stop'` -> flush + `'done'`.
 - `[diff_worker.js:self.onmessage]` / `[diff_worker.js:computeDiffArrays]` / `[diff_worker.js:computeDiffStats]` Standalone Web Worker handling `{ id, type: 'diffArrays', oldArr, newArr, ignoreWhitespace }` and `{ id, type: 'diffStats', original, modified }` messages (returning `{ id, error }` on failure).
 - `[page_agent_bundle.js:globalThis.__agyBuildPageAgentScript]` / `[page_agent_bundle.js:globalThis.__agyPageAgentBundleVersion]` / `[page_agent_bundle.js:globalThis.__agyPageAgent]` Script builder (`version: "bafc0c57"`) producing an IIFE that installs the 40-method in-page DOM/ARIA/locator/action runtime (`snapshot`, `ariaSnapshot`, `queryLocator`, `readLocator`, `classifyHighStakes*`, `batch`, action executors, key-redirect hooks).
@@ -295,7 +298,7 @@ web/
 - `[build.sh:set -euo pipefail]` / `[build.sh:cp -f "$SCRIPT_DIR/main.js" "$GEN_DIR/main.js"]` Upstream `web/main.js` is never mutated in place; build aborts on missing inputs/fragments, missing Python 3, malformed manifest lines, zero bundles, `patch_main.py` failure, or `node --check` errors.
 - `[build.sh:is_already_iife]` / `[src.manifest:bundle iife]` Pre-wrapped IIFEs are emitted verbatim without double-wrapping; fragments within one bundle share that bundle's IIFE scope.
 - `[patch_main.py:patch_main]` / `[patch_main.py:_verify_js_syntax]` Idempotent (`"Desktop Mode"` / `"ag_desktop_mode"` guard), validates dynamically detected React component identifiers via `_identifier_declared`, verifies patched output with `node --check` (30s timeout) before atomic `os.replace`, and leaves the target untouched (returning `True`) if anchors or checks fail.
-- `[index.html:<script>]` `<body>` loads all runtime scripts with `defer` in locked order `web_optimizations.js` -> `touch_model_menu.js` -> `theme_sync.js` -> `account_switcher.js` -> `mobile_bridge.js` -> `bridge.core.js` -> `prism_bundle.js` -> `main.js` -> `context_meter.js` -> `global_search.js`; `startup_ready.js` is injected natively by Android and `bridge.cache.js` is removed.
+- `[index.html:<script>]` `<body>` loads all runtime scripts with `defer` in locked order `web_optimizations.js` -> `touch_model_menu.js` -> `theme_sync.js` -> `account_switcher.js` -> `mobile_bridge.js` -> `bridge.core.js` -> `prism_bundle.js` -> `main/main-00..11.js`; `startup_ready.js` is injected natively by Android and `bridge.cache.js` is removed.
 - `[audio_processor.js:TARGET_SAMPLE_RATE]` / `[audio_processor.js:CHUNK_SAMPLES]` / `[audio_processor.js:process]` Fixed 16 kHz / 640-sample clamped `[-1, 1]` `Int16Array` output across passthrough, box-average downsampling, and linear-interpolation upsampling; returns `false` once `this.stopped` is `true` and stays synchronized with `createMicWorkletKernel`.
 - `[diff_worker.js:splitLines]` / `[diff_worker.js:computeDiffArrays]` / `[diff_worker.js:computeDiffStats]` Zero external imports; `ignoreWhitespace` normalizes comparison copies only while slicing original array elements; `computeDiffStats` uses frontier-only Myers $O(ND)$ without backtracking history.
 - `[page_agent_bundle.js:ie]` / `[page_agent_bundle.js:Ea]` / `[page_agent_bundle.js:Ib]` / `[page_agent_bundle.js:Xa]` / `[page_agent_bundle.js:Ab]` Version-gated idempotent install with captured native DOM descriptors, fixpoint invisible-character/`<untrusted_page_content>` sanitization, `[REDACTED]` masking for passwords/hidden/token/card inputs, cross-origin iframe isolation, `data-agy-ignore`/inert exclusion, WeakRef-backed refs with `bindRefsToUrl` staleness checks, and 31-method non-nested `batch` whitelist.
@@ -311,9 +314,10 @@ web/
 - `[page_facade_bundle.js:globalThis.__agyBuildPageFacade]` / `[page_facade_bundle.js:Ma]` Publishes `__agyBuildPageFacade` / `__agyPageFacadeBundleVersion`, dispatches `host.*` and microtask-coalesced `pageAgent.call` RPCs via `callRpc`, invokes `onHalt` / user event listeners, and auto-dismisses unhandled dialogs.
 
 ## Verification
-- Run: `bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_web_patches.mjs`
+- Run: `bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_split_main.mjs && node web/tests/test_web_patches.mjs`
 
 Проверка выполняет:
-1. Сборку всех бандлов из `web/src.manifest` в `web/generated/**`, патчинг копии `main.js` и синтаксический контроль `node --check` (`web/build.sh`).
-2. Изолированную самодиагностику (`web/tests/selftest.sh`): копирование `web/`, фиксацию SHA-256 исходного `main.js`, прогон `build.sh`/`patch_main.py`, проверку неизменности `main.js`, проверку путей в `index.html` и отсутствие двойных IIFE-оберток.
-3. Юнит- и интеграционные тесты патчей (`web/tests/test_web_patches.mjs`).
+1. Сборку всех бандлов из `web/src.manifest` в `web/generated/**`, патчинг копии `main.js`, нарезку на 12 чанков `web/generated/main/main-00..11.js` и синтаксический контроль `node --check` (`web/build.sh`).
+2. Изолированную самодиагностику (`web/tests/selftest.sh`): копирование `web/`, фиксацию SHA-256 исходного `main.js`, прогон `build.sh`/`patch_main.py`/`split_main.cjs`, проверку неизменности `main.js`, проверку путей чанков в `index.html` и отсутствие двойных IIFE-оберток.
+3. Тесты AST-сплиттера (`web/tests/test_split_main.mjs`): семантическую эквивалентность hoisting/ASI в `node:vm` и проверку 12 чанков реального `generated/main.js` (< 2.5 МБ каждый).
+4. Юнит- и интеграционные тесты патчей (`web/tests/test_web_patches.mjs`).

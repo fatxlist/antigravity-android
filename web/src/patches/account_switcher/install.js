@@ -124,6 +124,10 @@ if (!global.__agAccountSwitcher) {
     } catch (_) {}
     var outgoing = buildProfilePayload(deps.userStatus, authContext);
 
+    if (typeof window.__agClearBootAuthCache === 'function') {
+      try { window.__agClearBootAuthCache(); } catch (_) {}
+    }
+
     var res = {};
     try {
       res = JSON.parse(String(bridge.switchSavedAccount(getBridgeToken(), acc.id, JSON.stringify(outgoing)) || '{}'));

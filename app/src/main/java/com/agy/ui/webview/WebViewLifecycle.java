@@ -11,6 +11,19 @@ public final class WebViewLifecycle {
     private WebViewLifecycle() {
     }
 
+    /** Unpauses process-global WebView timers without emitting a host-resume event. */
+    public static void ensureResumed(WebView webView) {
+        if (webView == null) {
+            return;
+        }
+        try {
+            webView.onResume();
+            webView.resumeTimers();
+        } catch (Exception e) {
+            Log.w(TAG, "failed to ensureResumed webView", e);
+        }
+    }
+
     /** Resume the page and tell it the host is back in front. */
     public static void resume(WebView webView) {
         if (webView == null) {

@@ -68,18 +68,46 @@ public final class AppHtmlInjector {
     public static String inject(String html, AndroidBridge bridge, ThemeManager theme,
                                 int topDp, int bottomDp, int leftDp, int rightDp,
                                 boolean extraKeysVisible, String assetVersion) {
+        try {
+            String hostTheme = theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_DARK ? "dark"
+                    : (theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_LIGHT ? "light" : "system");
+            String resolvedTheme = theme != null ? theme.getTheme() : "light";
+            JSONObject endpoints = new JSONObject();
+            String base = bridge.getEngineBaseUrl();
+            endpoints.put("core", base);
+            endpoints.put("core_http", base);
+            endpoints.put("enginePort", bridge.getEnginePort());
+            return injectWithValues(
+                    html,
+                    new JSONObject(bridge.getConfig()),
+                    endpoints,
+                    bridge.getCsrfToken(),
+                    hostTheme,
+                    resolvedTheme,
+                    bridge.getBlobBridgeToken(),
+                    topDp,
+                    bottomDp,
+                    leftDp,
+                    rightDp,
+                    extraKeysVisible,
+                    assetVersion);
+        } catch (Exception e) {
+            Log.w(TAG, "config injection failed", e);
+            return html;
+        }
+    }
+
+    /** Injects pre-resolved boot config values ahead of the app UI (pure-JVM testable). */
+    public static String injectWithValues(String html, JSONObject config, JSONObject endpoints,
+                                          String csrfToken, String hostTheme, String resolvedTheme,
+                                          String bridgeToken, int topDp, int bottomDp, int leftDp,
+                                          int rightDp, boolean extraKeysVisible, String assetVersion) {
         int safeTop = Math.max(0, topDp);
         int safeBottom = extraKeysVisible ? 0 : Math.max(0, bottomDp);
         int safeLeft = Math.max(0, leftDp);
         int safeRight = Math.max(0, rightDp);
         String boot;
         try {
-            JSONObject config = new JSONObject(bridge.getConfig());
-            JSONObject endpoints = new JSONObject();
-            String base = bridge.getEngineBaseUrl();
-            endpoints.put("core", base);
-            endpoints.put("core_http", base);
-            endpoints.put("enginePort", bridge.getEnginePort());
             String insetStyle = (safeTop > 0 || safeBottom > 0 || safeLeft > 0 || safeRight > 0 || extraKeysVisible)
                     ? "<style id=\"ag-initial-insets\">:root{"
                     + "--agy-inset-top:" + safeTop + "px;"
@@ -95,17 +123,14 @@ public final class AppHtmlInjector {
                     + insetStyle
                     + "<script>(function(){"
                     + extraClass
-                    + "window.__APP_CONFIG__=" + config.toString() + ";"
-                    + "window.__AG_ENDPOINTS__=" + endpoints.toString() + ";"
-                    + "window.__AG_CSRF__=" + JSONObject.quote(bridge.getCsrfToken()) + ";"
-                    + "window.__AG_HOST_THEME__="
-                    + JSONObject.quote(theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_DARK ? "dark"
-                            : (theme != null && theme.mode() == com.agy.theme.ThemeColors.MODE_LIGHT ? "light" : "system")) + ";"
-                    + "window.__AG_RESOLVED_THEME__="
-                    + JSONObject.quote(theme != null ? theme.getTheme() : "light") + ";"
-                    + "window.__AG_NATIVE_BRIDGE_TOKEN__="
-                    + JSONObject.quote(bridge.getBlobBridgeToken()) + ";"
+                    + "window.__APP_CONFIG__=" + (config != null ? config.toString() : "{}") + ";"
+                    + "window.__AG_ENDPOINTS__=" + (endpoints != null ? endpoints.toString() : "{}") + ";"
+                    + "window.__AG_CSRF__=" + JSONObject.quote(csrfToken != null ? csrfToken : "") + ";"
+                    + "window.__AG_HOST_THEME__=" + JSONObject.quote(hostTheme != null ? hostTheme : "system") + ";"
+                    + "window.__AG_RESOLVED_THEME__=" + JSONObject.quote(resolvedTheme != null ? resolvedTheme : "light") + ";"
+                    + "window.__AG_NATIVE_BRIDGE_TOKEN__=" + JSONObject.quote(bridgeToken != null ? bridgeToken : "") + ";"
                     + "window.AndroidBridge=window.Android;"
+                    + "try{var u=new URL(window.location.href);if(!u.searchParams.has('useWebSocket')){u.searchParams.set('useWebSocket','false');window.history.replaceState(window.history.state,'',u.pathname+u.search+u.hash);}}catch(e){}"
                     + "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker();}else{resolve(null);}});}};"
                     + "})();</script>"
                     // Signals first paint back to native (AndroidBridge.onUiReady)

@@ -14,7 +14,24 @@ after="$(sha256sum "$TMP/web/main.js" | cut -d' ' -f1)"
 [ -s "$TMP/web/generated/main.js" ] || { echo "generated/main.js missing" >&2; exit 1; }
 [ -s "$TMP/web/generated/patches/mobile_bridge.js" ] || { echo "generated/patches/mobile_bridge.js missing" >&2; exit 1; }
 grep -Fq 'src="./generated/patches/mobile_bridge.js"' "$TMP/web/index.html"
-grep -Fq 'src="./generated/main.js"' "$TMP/web/index.html"
+if grep -Fq 'src="./generated/main.js"' "$TMP/web/index.html"; then
+    echo "index.html still references unsplit ./generated/main.js" >&2
+    exit 1
+fi
+chunk_count=0
+for f in "$TMP"/web/generated/main/main-*.js; do
+    [ -s "$f" ] || { echo "empty or missing main chunk: $f" >&2; exit 1; }
+    chunk_count=$((chunk_count + 1))
+done
+[ "$chunk_count" -eq 12 ] || { echo "expected 12 main chunks, got $chunk_count" >&2; exit 1; }
+i=0
+while [ "$i" -lt 12 ]; do
+    chunk_name="$(printf 'main-%02d.js' "$i")"
+    [ -s "$TMP/web/generated/main/$chunk_name" ] || { echo "missing chunk: $chunk_name" >&2; exit 1; }
+    grep -Fq "src=\"./generated/main/$chunk_name\"" "$TMP/web/index.html" \
+        || { echo "index.html missing script tag for $chunk_name" >&2; exit 1; }
+    i=$((i + 1))
+done
 
 # Verify no double IIFE wrappers in generated bundles (excluding vendor main.js)
 for f in "$TMP"/web/generated/boot/*.js "$TMP"/web/generated/patches/*.js; do

@@ -71,10 +71,5 @@ global.__AGY_VERIFIED_AGENT_OBSERVE__ = function (state) {
     if (prev !== next || (before !== undefined && before !== snapshot)) {
       recheckVerifiedAgents();
     }
-    try {
-      global.dispatchEvent && global.dispatchEvent(new global.CustomEvent('ag:agent-status', {
-        detail: { conversationId: id, status: next, fullyIdle: next === 1 }
-      }));
-    } catch (_) {}
   } catch (_) {}
 };

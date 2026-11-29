@@ -75,8 +75,9 @@
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
       -> account_switcher.js -> mobile_bridge.js -> bridge.core.js
-      -> prism_bundle.js -> main.js -> context_meter.js -> global_search.js
+      -> prism_bundle.js -> main/main-00..11.js
 
+      Chunk count (12) must match MAIN_CHUNKS in web/build.sh.
       All scripts use defer so HTML parsing is non-blocking while execution
       order remains strictly preserved before DOMContentLoaded.
 
@@ -90,8 +91,17 @@
     <script defer src="./generated/patches/mobile_bridge.js"></script>
     <script defer src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
-    <script defer src="./generated/main.js"></script>
-    <script defer src="./generated/patches/context_meter.js"></script>
-    <script defer src="./generated/patches/global_search.js"></script>
+    <script defer src="./generated/main/main-00.js"></script>
+    <script defer src="./generated/main/main-01.js"></script>
+    <script defer src="./generated/main/main-02.js"></script>
+    <script defer src="./generated/main/main-03.js"></script>
+    <script defer src="./generated/main/main-04.js"></script>
+    <script defer src="./generated/main/main-05.js"></script>
+    <script defer src="./generated/main/main-06.js"></script>
+    <script defer src="./generated/main/main-07.js"></script>
+    <script defer src="./generated/main/main-08.js"></script>
+    <script defer src="./generated/main/main-09.js"></script>
+    <script defer src="./generated/main/main-10.js"></script>
+    <script defer src="./generated/main/main-11.js"></script>
   </body>
 </html>

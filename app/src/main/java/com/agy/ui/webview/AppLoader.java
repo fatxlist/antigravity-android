@@ -65,7 +65,7 @@ public final class AppLoader {
             rightDp = (int) Math.ceil(initialInsets.right / density);
         }
         String origin = "https://127.0.0.1:" + port + "/";
-        String historyUrl = origin + "?hostTheme=" + hostTheme;
+        String historyUrl = origin + "?hostTheme=" + hostTheme + "&useWebSocket=false";
         String assetVersion = resolveAssetVersion(context);
         webView.loadDataWithBaseURL(origin,
                 AppHtmlInjector.inject(html, bridge, theme, topDp, bottomDp, leftDp, rightDp,

@@ -24,6 +24,7 @@ src/core/config.js
 src/core/csrf.js
 src/core/endpoints.js
 src/core/resume-stream-recovery.js
+src/core/boot-auth-cache.js
 src/core/fetch-rewrite.js
 src/core/public-api.js
 
@@ -69,12 +70,6 @@ src/patches/mobile_bridge/controls.js
 src/patches/mobile_bridge/backup_sync.js
 src/patches/mobile_bridge/paths.js
 src/patches/mobile_bridge/public-api.js
-
-bundle iife patches/context_meter.js
-src/patches/context_meter/install.js
-
-bundle iife patches/global_search.js
-src/patches/global_search/install.js
 
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js

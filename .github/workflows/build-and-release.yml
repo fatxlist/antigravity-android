@@ -133,6 +133,7 @@ jobs:
           bash env/tests/invariant
           bash web/build.sh
           bash web/tests/selftest.sh
+          node web/tests/test_split_main.mjs
           node web/tests/test_web_patches.mjs
           bash app/src/test/run_java_tests.sh
 

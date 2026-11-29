@@ -639,10 +639,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
       if (!isEndStream
           && jsonStr.indexOf('"conversationId"') === -1
           && jsonStr.indexOf('"summaries"') === -1
-          && jsonStr.indexOf('"trajectorySummaries"') === -1
-          && jsonStr.indexOf('TokenCount') === -1
-          && jsonStr.indexOf('tokenUsage') === -1
-          && jsonStr.indexOf('trajectorySlice') === -1) {
+          && jsonStr.indexOf('"trajectorySummaries"') === -1) {
         return;
       }
       var obj = JSON.parse(jsonStr);
@@ -669,11 +666,6 @@ function wrapStreamingFetch(origFetch, url, opts) {
         if (pairs.length && typeof global.__AGY_NOTIFY_SUMMARIES__ === 'function') {
           global.__AGY_NOTIFY_SUMMARIES__(pairs);
         }
-      }
-      if (jsonStr.indexOf('TokenCount') !== -1 || jsonStr.indexOf('tokenUsage') !== -1 || jsonStr.indexOf('trajectorySlice') !== -1) {
-        try {
-          global.dispatchEvent && global.dispatchEvent(new global.CustomEvent('ag:context-usage', { detail: { url: streamUrlStr, payload: obj } }));
-        } catch (_) {}
       }
     } catch (_) {}
   }
@@ -787,6 +779,432 @@ function wrapStreamingFetch(origFetch, url, opts) {
 }
 
 /**
+ * core/boot-auth-cache.js - Stale-While-Revalidate cache for boot ConnectRPC calls.
+ *
+ * Supports both gRPC-Web JSON (`application/grpc-web+json`, 5-byte framed) and
+ * plain JSON (`application/json`). Caches `GetAuthStatus` (gated on local
+ * `HasAuthToken`), `GetMendelFlags`, `GetLocalUserInfo`, and
+ * `GetServerConfiguration` (version-tagged by appVersionCode + coreVersion) so
+ * warm launches resolve `lce()` and auth state immediately and revalidate in
+ * the background.
+ */
+var BOOT_AUTH_KEY = 'agy_boot_auth_status_v1';
+var BOOT_MENDEL_KEY = 'agy_boot_mendel_v1';
+var BOOT_USERINFO_KEY = 'agy_boot_userinfo_v1';
+var BOOT_SERVERCFG_KEY = 'agy_boot_servercfg_v1';
+var BOOT_AUTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+var sessionHasToken = false;
+var servedMap = {
+  GetAuthStatus: false,
+  GetMendelFlags: false,
+  GetLocalUserInfo: false,
+  GetServerConfiguration: false
+};
+
+function getAppVerTag() {
+  var verCode = (typeof CONFIG !== 'undefined' && CONFIG && CONFIG.appVersionCode != null)
+    ? String(CONFIG.appVersionCode) : '';
+  var coreVer = (typeof CONFIG !== 'undefined' && CONFIG && CONFIG.coreVersion != null)
+    ? String(CONFIG.coreVersion) : '';
+  return verCode + '_' + coreVer;
+}
+
+function removeCacheKey(key) {
+  try {
+    if (global.localStorage && typeof global.localStorage.removeItem === 'function') {
+      global.localStorage.removeItem(key);
+    }
+  } catch (_) {}
+}
+
+function clearBootAuthCache() {
+  removeCacheKey(BOOT_AUTH_KEY);
+  removeCacheKey(BOOT_MENDEL_KEY);
+}
+
+global.__agClearBootAuthCache = clearBootAuthCache;
+
+function isBootRpcUrl(url, methodName) {
+  if (!url) return false;
+  var s = String(url);
+  var re = new RegExp(
+    '(?:^|/)(?:exa\\.language_server_pb\\.LanguageServerService/|LanguageServerService/)'
+      + methodName + '(?:[?#]|$)',
+    'i'
+  );
+  return re.test(s);
+}
+
+function isAuthInvalidatingRpcUrl(url) {
+  if (!url) return false;
+  var s = String(url);
+  return /(?:\/|^)(?:exa\.|jetski\.|[^?#]*Service\/)[^?#]*(?:Logout|SignOut|ClearAuth|RevokeAuth|SwitchAccount|DeleteAllUserData)(?:[?#]|$)/i.test(s);
+}
+
+function encodeUtf8(str) {
+  var TE = global.TextEncoder || (typeof TextEncoder === 'function' ? TextEncoder : null);
+  if (TE) {
+    return new TE().encode(str);
+  }
+  var utf8 = unescape(encodeURIComponent(str));
+  var out = new Uint8Array(utf8.length);
+  for (var i = 0; i < utf8.length; i++) {
+    out[i] = utf8.charCodeAt(i);
+  }
+  return out;
+}
+
+function decodeUtf8(bytes) {
+  var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
+  if (TD) {
+    return new TD('utf-8').decode(bytes);
+  }
+  var raw = '';
+  var chunk = 0x2000;
+  for (var i = 0; i < bytes.length; i += chunk) {
+    raw += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return decodeURIComponent(escape(raw));
+}
+
+function bytesToBase64(bytes) {
+  var btoaFn = global.btoa || (typeof btoa === 'function' ? btoa : null);
+  if (!btoaFn) return null;
+  var bin = '';
+  var chunk = 0x2000;
+  for (var i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoaFn(bin);
+}
+
+function base64ToBytes(b64) {
+  var atobFn = global.atob || (typeof atob === 'function' ? atob : null);
+  if (!atobFn) return null;
+  var bin = atobFn(b64);
+  var out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function parseRpcPayload(bytes, contentType) {
+  try {
+    if (!bytes || !bytes.length) return null;
+    var isGrpc = typeof contentType === 'string'
+      && contentType.toLowerCase().indexOf('grpc-web') !== -1;
+    if (!isGrpc) {
+      var plainText = decodeUtf8(bytes);
+      return { json: JSON.parse(plainText), isGrpcWeb: false, plainText: plainText };
+    }
+    var pos = 0;
+    var dataJson = null;
+    var hasOkTrailer = false;
+    while (pos < bytes.length) {
+      if (pos + 5 > bytes.length) return null;
+      var flags = bytes[pos];
+      if ((flags & 1) !== 0) return null;
+      var len = ((bytes[pos + 1] << 24)
+        | (bytes[pos + 2] << 16)
+        | (bytes[pos + 3] << 8)
+        | bytes[pos + 4]) >>> 0;
+      pos += 5;
+      if (pos + len > bytes.length) return null;
+      var frameBytes = bytes.subarray(pos, pos + len);
+      pos += len;
+      if ((flags & 0x80) !== 0) {
+        var trailerText = decodeUtf8(frameBytes);
+        if (/grpc-status:\s*0(?:\r|\n|$)/i.test(trailerText)) {
+          hasOkTrailer = true;
+        } else if (/grpc-status:/i.test(trailerText)) {
+          return null;
+        }
+      } else if (dataJson === null) {
+        dataJson = JSON.parse(decodeUtf8(frameBytes));
+      }
+    }
+    if (!hasOkTrailer || dataJson === null) return null;
+    return { json: dataJson, isGrpcWeb: true };
+  } catch (_) {
+    return null;
+  }
+}
+
+function readResponseBytes(resp) {
+  try {
+    if (!resp || !resp.ok || typeof resp.clone !== 'function') {
+      return Promise.resolve(null);
+    }
+    var cloned = resp.clone();
+    if (typeof cloned.arrayBuffer === 'function') {
+      return cloned.arrayBuffer().then(function (buf) {
+        return new Uint8Array(buf);
+      }).catch(function () { return null; });
+    }
+    if (typeof cloned.text === 'function') {
+      return cloned.text().then(function (txt) {
+        return encodeUtf8(txt);
+      }).catch(function () { return null; });
+    }
+    return Promise.resolve(null);
+  } catch (_) {
+    return Promise.resolve(null);
+  }
+}
+
+function makeCachedRpcResponse(entry) {
+  var ct = entry.contentType || 'application/json';
+  var bytes = entry.encoding === 'base64' ? base64ToBytes(entry.body) : null;
+  if (typeof global.Response === 'function') {
+    var init = {
+      status: 200,
+      statusText: 'OK',
+      headers: { 'content-type': ct }
+    };
+    return bytes
+      ? new global.Response(bytes, init)
+      : new global.Response(entry.body, init);
+  }
+  var bufBytes = bytes || encodeUtf8(entry.body);
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    headers: {
+      get: function (name) {
+        return String(name || '').toLowerCase() === 'content-type' ? ct : null;
+      }
+    },
+    arrayBuffer: function () {
+      return Promise.resolve(
+        bufBytes.buffer.slice(bufBytes.byteOffset, bufBytes.byteOffset + bufBytes.byteLength)
+      );
+    },
+    text: function () {
+      return Promise.resolve(bytes ? decodeUtf8(bytes) : entry.body);
+    },
+    json: function () {
+      return Promise.resolve(JSON.parse(bytes ? decodeUtf8(bytes) : entry.body));
+    },
+    clone: function () { return makeCachedRpcResponse(entry); }
+  };
+}
+
+function readBootCacheEntry(spec) {
+  try {
+    if (!global.localStorage || typeof global.localStorage.getItem !== 'function') {
+      return null;
+    }
+    var raw = global.localStorage.getItem(spec.key);
+    if (!raw) return null;
+    var parsed = JSON.parse(raw);
+    var now = Date.now();
+    if (!parsed || typeof parsed.ts !== 'number' || typeof parsed.body !== 'string') {
+      removeCacheKey(spec.key);
+      return null;
+    }
+    if ((now - parsed.ts) > BOOT_AUTH_TTL_MS || parsed.ts > (now + 60000)) {
+      removeCacheKey(spec.key);
+      return null;
+    }
+    if (spec.requiresAppVer && parsed.appVer !== getAppVerTag()) {
+      removeCacheKey(spec.key);
+      return null;
+    }
+    var ct = typeof parsed.contentType === 'string' && parsed.contentType
+      ? parsed.contentType
+      : 'application/json';
+    var encoding = parsed.encoding === 'base64' ? 'base64' : 'utf8';
+    var bytes = encoding === 'base64' ? base64ToBytes(parsed.body) : encodeUtf8(parsed.body);
+    var decoded = parseRpcPayload(bytes, ct);
+    if (!decoded || !spec.validate(decoded.json)) {
+      removeCacheKey(spec.key);
+      return null;
+    }
+    return {
+      ts: parsed.ts,
+      appVer: parsed.appVer || '',
+      contentType: ct,
+      encoding: encoding,
+      body: parsed.body
+    };
+  } catch (_) {
+    removeCacheKey(spec.key);
+    return null;
+  }
+}
+
+function storeBootCacheEntry(spec, bytes, parsed, contentType) {
+  try {
+    if (!global.localStorage || typeof global.localStorage.setItem !== 'function') {
+      return;
+    }
+    var encoding = parsed.isGrpcWeb ? 'base64' : 'utf8';
+    var bodyStr = parsed.isGrpcWeb ? bytesToBase64(bytes) : parsed.plainText;
+    if (typeof bodyStr !== 'string') return;
+    var record = {
+      ts: Date.now(),
+      contentType: contentType || 'application/json',
+      encoding: encoding,
+      body: bodyStr
+    };
+    if (spec.requiresAppVer) {
+      record.appVer = getAppVerTag();
+    }
+    global.localStorage.setItem(spec.key, JSON.stringify(record));
+  } catch (_) {}
+}
+
+function handleBootAuthInvalidated() {
+  clearBootAuthCache();
+  try {
+    if (typeof global.__agOnBootAuthInvalidated === 'function') {
+      global.__agOnBootAuthInvalidated();
+      return;
+    }
+    if (global.location && typeof global.location.reload === 'function') {
+      global.location.reload();
+    }
+  } catch (_) {}
+}
+
+function writeBootCacheFromResponse(spec, resp) {
+  var ct = (resp && resp.headers && typeof resp.headers.get === 'function' && resp.headers.get('content-type'))
+    || 'application/json';
+  return readResponseBytes(resp).then(function (bytes) {
+    if (!bytes) return;
+    var parsed = parseRpcPayload(bytes, ct);
+    if (!parsed) return;
+    if (spec.validate(parsed.json)) {
+      storeBootCacheEntry(spec, bytes, parsed, ct);
+    } else if (spec.isExplicitlyInvalid && spec.isExplicitlyInvalid(parsed.json)) {
+      removeCacheKey(spec.key);
+    }
+  });
+}
+
+function revalidateBootRpcInBackground(spec, doRealFetch) {
+  Promise.resolve().then(doRealFetch).then(function (resp) {
+    if (!resp || !resp.ok) return;
+    var ct = (resp.headers && typeof resp.headers.get === 'function' && resp.headers.get('content-type'))
+      || 'application/json';
+    return readResponseBytes(resp).then(function (bytes) {
+      if (!bytes) return;
+      var parsed = parseRpcPayload(bytes, ct);
+      if (!parsed) return;
+      if (spec.validate(parsed.json)) {
+        storeBootCacheEntry(spec, bytes, parsed, ct);
+      } else if (spec.onBackgroundInvalid) {
+        spec.onBackgroundInvalid(parsed.json);
+      }
+    });
+  }).catch(function () {});
+}
+
+function observeHasAuthTokenResponse(resp) {
+  var ct = (resp && resp.headers && typeof resp.headers.get === 'function' && resp.headers.get('content-type'))
+    || 'application/json';
+  return readResponseBytes(resp).then(function (bytes) {
+    if (!bytes) return;
+    var parsed = parseRpcPayload(bytes, ct);
+    if (!parsed || !parsed.json || typeof parsed.json !== 'object') return;
+    sessionHasToken = !!parsed.json.hasToken;
+    if (parsed.json.hasToken === false) {
+      clearBootAuthCache();
+    }
+  }).catch(function () {});
+}
+
+var BOOT_CACHE_SPECS = [
+  {
+    method: 'GetAuthStatus',
+    key: BOOT_AUTH_KEY,
+    requiresSessionToken: true,
+    requiresAppVer: false,
+    validate: function (json) {
+      return !!(json && json.authResult && json.authResult.hasValidAuth === true);
+    },
+    isExplicitlyInvalid: function (json) {
+      return !!(json && json.authResult && json.authResult.hasValidAuth === false);
+    },
+    onBackgroundInvalid: function (json) {
+      if (json && json.authResult && json.authResult.hasValidAuth === false) {
+        handleBootAuthInvalidated();
+      }
+    }
+  },
+  {
+    method: 'GetMendelFlags',
+    key: BOOT_MENDEL_KEY,
+    requiresSessionToken: false,
+    requiresAppVer: true,
+    validate: function (json) {
+      return !!(json && typeof json === 'object' && json.experimentConfig);
+    }
+  },
+  {
+    method: 'GetLocalUserInfo',
+    key: BOOT_USERINFO_KEY,
+    requiresSessionToken: false,
+    requiresAppVer: true,
+    validate: function (json) {
+      return !!(json && typeof json.homeDirUri === 'string' && json.homeDirUri.length > 0);
+    }
+  },
+  {
+    method: 'GetServerConfiguration',
+    key: BOOT_SERVERCFG_KEY,
+    requiresSessionToken: false,
+    requiresAppVer: true,
+    validate: function (json) {
+      return !!(json && json.config && typeof json.config === 'object');
+    }
+  }
+];
+
+function handleBootAuthFetch(urlStr, doRealFetch) {
+  if (isAuthInvalidatingRpcUrl(urlStr)) {
+    clearBootAuthCache();
+    return doRealFetch();
+  }
+  if (isBootRpcUrl(urlStr, 'HasAuthToken')) {
+    return doRealFetch().then(function (resp) {
+      if (!resp || !resp.ok) return resp;
+      return observeHasAuthTokenResponse(resp).then(function () {
+        return resp;
+      });
+    });
+  }
+  for (var i = 0; i < BOOT_CACHE_SPECS.length; i++) {
+    var spec = BOOT_CACHE_SPECS[i];
+    if (!isBootRpcUrl(urlStr, spec.method)) continue;
+
+    if (!servedMap[spec.method] && (!spec.requiresSessionToken || sessionHasToken)) {
+      var cached = readBootCacheEntry(spec);
+      if (cached) {
+        servedMap[spec.method] = true;
+        try {
+          console.info('[AGY Startup] SWR cache hit: ' + spec.method);
+        } catch (_) {}
+        revalidateBootRpcInBackground(spec, doRealFetch);
+        return Promise.resolve(makeCachedRpcResponse(cached));
+      }
+    }
+    return (function (s) {
+      return doRealFetch().then(function (resp) {
+        if (!resp || !resp.ok) return resp;
+        return writeBootCacheFromResponse(s, resp).then(function () {
+          return resp;
+        });
+      });
+    })(spec);
+  }
+  return null;
+}
+
+/**
  * core/fetch-rewrite.js - file:// WebView -> core origin fetch rewrite.
  *
  * Combines ConnectRPC file:// origin rewriting, cold-boot /voice/health retries,
@@ -825,13 +1243,19 @@ function rpcPathFrom(url) {
   return s.slice(best).replace(/^\/+/, '') || null;
 }
 
+function isLoopbackConnectRpcUrl(url) {
+  if (!url) return false;
+  var s = String(url);
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/.*(?:exa\.language_server_pb\.|exa\.host_bridge_pb\.|\/exa\.|\/jetski\.)/i.test(s);
+}
+
 function isRetrySafeCall(url, opts, isStream) {
   var method = String((opts && opts.method) || (url && typeof url === 'object' && url.method) || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   if (isStream) return true;
   // Read-only ConnectRPC queries (all sent over HTTP POST) that are safe to retry on cold-boot socket errors.
   var u = String((url && typeof url === 'object' && url.url) || url || '');
-  return /\/(?:Get|List|Check|Heartbeat|Stream|Subscribe)[A-Za-z0-9_]*(?:[?#]|$)/.test(u);
+  return /\/(?:Get|List|Check|Has|Heartbeat|Stream|Subscribe)[A-Za-z0-9_]*(?:[?#]|$)/.test(u);
 }
 
 function isAbortedError(err, opts) {
@@ -850,7 +1274,7 @@ function installFetchRewrite() {
     // Allow a brief grace period (up to 4 network retries @ 400ms) for non-idempotent
     // calls across Wi-Fi <-> cellular handoffs; never retry aborted calls or HTTP errors.
     var attempts = safeCall ? retries : Math.min(retries, 4);
-    var retryDelay = safeCall ? 120 : 400;
+    var retryDelay = safeCall ? 60 : 400;
     var doCall = (isStream && typeof wrapStreamingFetch === 'function')
       ? function () { return wrapStreamingFetch(origFetch, u, opts); }
       : function () { return origFetch(u, opts); };
@@ -941,9 +1365,25 @@ function installFetchRewrite() {
                 signal: reqSignal
               };
               var streamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(rpath);
-              return fetchWithStartupRetry(targetUrl, nextOpts, 30, streamCall);
+              var runRetry = function () {
+                return fetchWithStartupRetry(targetUrl, nextOpts, 60, streamCall);
+              };
+              var authHandled = typeof handleBootAuthFetch === 'function'
+                ? handleBootAuthFetch(targetUrl, runRetry)
+                : null;
+              return authHandled || runRetry();
             });
           } catch (e) { warn('fetch rewrite (Request)', e); }
+        }
+        if (isLoopbackConnectRpcUrl(resource.url)) {
+          var reqStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(resource.url);
+          var runReqLoopback = function () {
+            return fetchWithStartupRetry(resource, init, 60, reqStreamCall);
+          };
+          var reqAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(resource.url, runReqLoopback)
+            : null;
+          return reqAuthHandled || runReqLoopback();
         }
         if (typeof isLoopbackRpcUrl === 'function' && typeof wrapStreamingFetch === 'function' && isLoopbackRpcUrl(resource.url)) {
           return wrapStreamingFetch(origFetch, resource, init);
@@ -973,7 +1413,23 @@ function installFetchRewrite() {
           next.headers = headers;
 
           var strStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(path);
-          return fetchWithStartupRetry(url, next, 30, strStreamCall);
+          var runStrRetry = function () {
+            return fetchWithStartupRetry(url, next, 60, strStreamCall);
+          };
+          var strAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(url, runStrRetry)
+            : null;
+          return strAuthHandled || runStrRetry();
+        }
+        if (isLoopbackConnectRpcUrl(resource)) {
+          var lbStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(resource);
+          var runLbRetry = function () {
+            return fetchWithStartupRetry(resource, init, 60, lbStreamCall);
+          };
+          var lbAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(resource, runLbRetry)
+            : null;
+          return lbAuthHandled || runLbRetry();
         }
         if (typeof isLoopbackRpcUrl === 'function' && typeof wrapStreamingFetch === 'function' && isLoopbackRpcUrl(resource)) {
           return wrapStreamingFetch(origFetch, resource, init);

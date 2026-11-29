@@ -6,6 +6,7 @@ import com.agy.core.ConnectFrameReader;
 import com.agy.core.CoreEnvironment;
 import com.agy.core.CoreEventWatcher;
 import com.agy.core.CoreLogWriter;
+import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServerService;
 import com.agy.core.VoiceForegroundService;
 import com.agy.gateway.SystemGatewayServer;
@@ -31,7 +32,6 @@ import com.agy.ui.webview.AppHtmlInjector;
 import com.agy.install.BootstrapExtractor;
 import com.agy.util.AppFileProvider;
 import com.agy.util.BackupRestoreHelper;
-import com.agy.util.ConversationSearchHelper;
 import com.agy.util.DocumentsContractHelper;
 import com.agy.util.HostActivityResolver;
 import com.agy.util.SafPathResolver;
@@ -437,6 +437,23 @@ public final class UnitTests {
                 + "<script src=\"https://example.com/ext.js\"></script>"
                 + "</head>";
         checkEquals("appendAssetVersion local js/css only", expected, versioned);
+
+        String injected = AppHtmlInjector.injectWithValues(
+                "<!doctype html><html><head><script src=\"./generated/main/main-00.js\"></script></head></html>",
+                new org.json.JSONObject(),
+                new org.json.JSONObject(),
+                "csrf-1",
+                "dark",
+                "dark",
+                "tok-1",
+                0, 0, 0, 0, false,
+                "20700_2.36.0_1");
+        check("injectWithValues sets useWebSocket=false default",
+                injected.contains("u.searchParams.set('useWebSocket','false')")
+                        && injected.contains("window.history.replaceState"));
+        check("injectWithValues versions startup_ready and main-00",
+                injected.contains("./generated/patches/startup_ready.js?v=20700_2.36.0_1")
+                        && injected.contains("./generated/main/main-00.js?v=20700_2.36.0_1"));
     }
 
     private static void testCoreEnvironmentMobileGoTuning() {
@@ -798,7 +815,7 @@ public final class UnitTests {
         check("background chat posts headsUp", posted.size() == 2 && "chat-bg:true".equals(posted.get(1)));
     }
 
-    private static void testPhase5MultiAccountBackupAndSearch() throws Exception {
+    private static void testPhase5MultiAccountAndBackup() throws Exception {
         File tmpDir = createTempTestDir("agy_p5_test_");
         try {
             // 1. AccountVaultStore quota cooldown + findNextHealthyAccount
@@ -854,12 +871,6 @@ public final class UnitTests {
                     && imp.optInt("restoredCount", 0) == 1 && imp.optInt("skippedCount", 0) == 2);
             check("zip-slip did not write evil.txt", !new File(restoreFiles, ".gemini/evil.txt").exists());
             check("restored SKILL.md present", new File(restoreFiles, ".gemini/config/skills/demo/SKILL.md").isFile());
-
-            // 3. ConversationSearchHelper transcript search
-            JSONArray hits = ConversationSearchHelper.searchInFilesDir(filesDir, "resolver timeout", 10);
-            check("ConversationSearchHelper finds transcript match", hits.length() == 1);
-            checkEquals("ConversationSearchHelper conversationId", "conv-uuid-1",
-                    hits.getJSONObject(0).optString("conversationId", ""));
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -894,6 +905,20 @@ public final class UnitTests {
         }
     }
 
+    private static void testCoreRuntimeStateCsrfToken() {
+        CoreRuntimeState.resetCsrfToken();
+        String first = CoreRuntimeState.getOrCreateCsrfToken();
+        check("getOrCreateCsrfToken non-empty", first != null && first.length() >= 32);
+        String second = CoreRuntimeState.getOrCreateCsrfToken();
+        check("getOrCreateCsrfToken returns identical token within session", first.equals(second));
+
+        CoreRuntimeState.resetCsrfToken();
+        String rotated = CoreRuntimeState.getOrCreateCsrfToken();
+        check("resetCsrfToken rotates to new non-empty token",
+                rotated != null && rotated.length() >= 32 && !rotated.equals(first));
+        CoreRuntimeState.resetCsrfToken();
+    }
+
     public static void main(String[] args) throws Exception {
         testGatewayAuth();
         testOAuthTokenStore();
@@ -923,8 +948,9 @@ public final class UnitTests {
         testVpnSafeDnsAndNetworkWriter();
         testManagedDocRefreshAndBootstrapCleanup();
         testNativeObserverComponents();
-        testPhase5MultiAccountBackupAndSearch();
+        testPhase5MultiAccountAndBackup();
         testCoreInstallerWarmLaunchFastPath();
+        testCoreRuntimeStateCsrfToken();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 }

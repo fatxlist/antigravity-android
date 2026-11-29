@@ -37,6 +37,7 @@ public final class WebViewFactory {
         });
 
         WebSettingsFactory.configure(view);
+        WebViewLifecycle.ensureResumed(view);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {

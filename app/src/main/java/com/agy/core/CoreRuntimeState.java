@@ -2,12 +2,14 @@ package com.agy.core;
 
 import com.agy.runtime.RuntimeConfig;
 
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Cross-component state shared by the service, the bridge and the UI. */
 public final class CoreRuntimeState {
 
     private static final CopyOnWriteArrayList<Runnable> STATE_LISTENERS = new CopyOnWriteArrayList<>();
+    private static final Object CSRF_LOCK = new Object();
 
     private CoreRuntimeState() {
     }
@@ -16,6 +18,29 @@ public final class CoreRuntimeState {
     public static volatile String serverUrl = null;
     public static volatile int httpsPort = RuntimeConfig.DEFAULT_HTTPS_PORT;
     public static volatile String csrfToken = null;
+
+    /** Returns the active session CSRF token, generating one atomically if unset. */
+    public static String getOrCreateCsrfToken() {
+        String existing = csrfToken;
+        if (existing != null && !existing.isEmpty()) {
+            return existing;
+        }
+        synchronized (CSRF_LOCK) {
+            existing = csrfToken;
+            if (existing == null || existing.isEmpty()) {
+                existing = UUID.randomUUID().toString();
+                csrfToken = existing;
+            }
+            return existing;
+        }
+    }
+
+    /** Clears the session CSRF token so a subsequent service lifecycle rotates it. */
+    public static void resetCsrfToken() {
+        synchronized (CSRF_LOCK) {
+            csrfToken = null;
+        }
+    }
 
     /** Fail-closed startup error, surfaced to the UI instead of a hung splash. */
     public static volatile String lastError = null;

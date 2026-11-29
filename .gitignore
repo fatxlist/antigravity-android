@@ -17,6 +17,7 @@ cache/
 !modules/core/pristine/language_server.tar.gz
 env/bootstrap/bootstrap.tar.gz
 web/generated/main.js
+web/generated/main/
 web.old_backup/
 env/dist/
 native/agy/target/

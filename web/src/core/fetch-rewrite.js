@@ -37,13 +37,19 @@ function rpcPathFrom(url) {
   return s.slice(best).replace(/^\/+/, '') || null;
 }
 
+function isLoopbackConnectRpcUrl(url) {
+  if (!url) return false;
+  var s = String(url);
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/.*(?:exa\.language_server_pb\.|exa\.host_bridge_pb\.|\/exa\.|\/jetski\.)/i.test(s);
+}
+
 function isRetrySafeCall(url, opts, isStream) {
   var method = String((opts && opts.method) || (url && typeof url === 'object' && url.method) || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   if (isStream) return true;
   // Read-only ConnectRPC queries (all sent over HTTP POST) that are safe to retry on cold-boot socket errors.
   var u = String((url && typeof url === 'object' && url.url) || url || '');
-  return /\/(?:Get|List|Check|Heartbeat|Stream|Subscribe)[A-Za-z0-9_]*(?:[?#]|$)/.test(u);
+  return /\/(?:Get|List|Check|Has|Heartbeat|Stream|Subscribe)[A-Za-z0-9_]*(?:[?#]|$)/.test(u);
 }
 
 function isAbortedError(err, opts) {
@@ -62,7 +68,7 @@ function installFetchRewrite() {
     // Allow a brief grace period (up to 4 network retries @ 400ms) for non-idempotent
     // calls across Wi-Fi <-> cellular handoffs; never retry aborted calls or HTTP errors.
     var attempts = safeCall ? retries : Math.min(retries, 4);
-    var retryDelay = safeCall ? 120 : 400;
+    var retryDelay = safeCall ? 60 : 400;
     var doCall = (isStream && typeof wrapStreamingFetch === 'function')
       ? function () { return wrapStreamingFetch(origFetch, u, opts); }
       : function () { return origFetch(u, opts); };
@@ -153,9 +159,25 @@ function installFetchRewrite() {
                 signal: reqSignal
               };
               var streamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(rpath);
-              return fetchWithStartupRetry(targetUrl, nextOpts, 30, streamCall);
+              var runRetry = function () {
+                return fetchWithStartupRetry(targetUrl, nextOpts, 60, streamCall);
+              };
+              var authHandled = typeof handleBootAuthFetch === 'function'
+                ? handleBootAuthFetch(targetUrl, runRetry)
+                : null;
+              return authHandled || runRetry();
             });
           } catch (e) { warn('fetch rewrite (Request)', e); }
+        }
+        if (isLoopbackConnectRpcUrl(resource.url)) {
+          var reqStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(resource.url);
+          var runReqLoopback = function () {
+            return fetchWithStartupRetry(resource, init, 60, reqStreamCall);
+          };
+          var reqAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(resource.url, runReqLoopback)
+            : null;
+          return reqAuthHandled || runReqLoopback();
         }
         if (typeof isLoopbackRpcUrl === 'function' && typeof wrapStreamingFetch === 'function' && isLoopbackRpcUrl(resource.url)) {
           return wrapStreamingFetch(origFetch, resource, init);
@@ -185,7 +207,23 @@ function installFetchRewrite() {
           next.headers = headers;
 
           var strStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(path);
-          return fetchWithStartupRetry(url, next, 30, strStreamCall);
+          var runStrRetry = function () {
+            return fetchWithStartupRetry(url, next, 60, strStreamCall);
+          };
+          var strAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(url, runStrRetry)
+            : null;
+          return strAuthHandled || runStrRetry();
+        }
+        if (isLoopbackConnectRpcUrl(resource)) {
+          var lbStreamCall = typeof isStreamingRpc === 'function' && isStreamingRpc(resource);
+          var runLbRetry = function () {
+            return fetchWithStartupRetry(resource, init, 60, lbStreamCall);
+          };
+          var lbAuthHandled = typeof handleBootAuthFetch === 'function'
+            ? handleBootAuthFetch(resource, runLbRetry)
+            : null;
+          return lbAuthHandled || runLbRetry();
         }
         if (typeof isLoopbackRpcUrl === 'function' && typeof wrapStreamingFetch === 'function' && isLoopbackRpcUrl(resource)) {
           return wrapStreamingFetch(origFetch, resource, init);

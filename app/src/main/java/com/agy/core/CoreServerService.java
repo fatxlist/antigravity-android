@@ -312,6 +312,7 @@ public final class CoreServerService extends Service {
             runtime.stopNetworkMonitor();
         }
         CoreRuntimeState.serverUrl = null;
+        CoreRuntimeState.resetCsrfToken();
         CoreRuntimeState.lastError = null;
         CoreRuntimeState.restarting = false;
         CoreRuntimeState.notifyStateChanged();

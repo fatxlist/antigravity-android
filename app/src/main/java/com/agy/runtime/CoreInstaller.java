@@ -131,6 +131,22 @@ public final class CoreInstaller {
     private static void unpackWeb(Context ctx, RuntimeManager rm) {
         try {
             AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
+            String[] legacyWebFiles = {
+                "generated/main.js",
+                "generated/patches/context_meter.js",
+                "generated/patches/global_search.js"
+            };
+            for (String rel : legacyWebFiles) {
+                File legacyFile = new File(rm.getWebDir(), rel);
+                if (legacyFile.isFile()) {
+                    try {
+                        if (legacyFile.delete()) {
+                            Log.i(TAG, "removed legacy web/" + rel);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
             writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER);
         } catch (IOException e) {
             throw new IllegalStateException(
@@ -190,9 +206,12 @@ public final class CoreInstaller {
         }
     }
 
-    private static boolean isWebExtracted(RuntimeManager rm) {
+    public static boolean isWebExtracted(RuntimeManager rm) {
+        if (rm == null) {
+            return false;
+        }
         File marker = new File(rm.getWebDir(), RuntimePaths.WEB_MARKER);
-        if (!marker.isFile() || !new File(rm.getWebDir(), "generated/main.js").isFile()) {
+        if (!marker.isFile() || !new File(rm.getWebDir(), "generated/main/main-00.js").isFile()) {
             return false;
         }
         try {
