@@ -10,6 +10,7 @@ import android.webkit.JavascriptInterface;
 
 import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
+import com.agy.fs.ProjectFolderDeleter;
 import com.agy.gateway.handlers.NotificationHandler;
 import com.agy.oauth.AccountVaultStore;
 import com.agy.runtime.RuntimeManager;
@@ -30,6 +31,9 @@ import java.lang.ref.WeakReference;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * Minimal, low-privilege JavaScript bridge for the app UI. It is visible to
@@ -52,6 +56,15 @@ public final class AndroidBridge {
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
     private volatile WeakReference<MainActivity> activityRef;
+    private final ExecutorService authExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
+        private int idx;
+        @Override
+        public synchronized Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "AgyBridgeAuth-" + (++idx));
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     public AndroidBridge(Context context, RuntimeManager runtime,
                          ShizukuBridge shizuku, ThemeManager theme) {
@@ -666,6 +679,71 @@ public final class AndroidBridge {
         return BackupRestoreHelper.pullGitHubSync(appContext).toString();
     }
 
+    /** Starts GitHub OAuth 2.0 Device Flow (RFC 8628) asynchronously and invokes JS callback. */
+    @JavascriptInterface
+    public void startGitHubDeviceAuth(String token, final String reqId, final String scope) {
+        if (!matchesNativeBridgeToken(token) || reqId == null || reqId.isEmpty()) {
+            return;
+        }
+        authExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSONObject res = com.agy.oauth.GitHubDeviceAuth.startDeviceFlow(scope);
+                deliverGitHubAuthCallback(reqId, res != null ? res.toString() : "{}");
+            }
+        });
+    }
+
+    /** Polls GitHub OAuth 2.0 Device Flow access_token endpoint once asynchronously. */
+    @JavascriptInterface
+    public void pollGitHubDeviceAuth(String token, final String reqId, final String deviceCode) {
+        if (!matchesNativeBridgeToken(token) || reqId == null || reqId.isEmpty()) {
+            return;
+        }
+        authExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                JSONObject res = com.agy.oauth.GitHubDeviceAuth.pollDeviceFlow(deviceCode);
+                deliverGitHubAuthCallback(reqId, res != null ? res.toString() : "{}");
+            }
+        });
+    }
+
+    /** Opens GitHub device verification URL in external browser. */
+    @JavascriptInterface
+    public boolean openGitHubDevicePage(String token, String verificationUri) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.oauth.GitHubDeviceAuth.openVerificationUrl(appContext, verificationUri);
+    }
+
+    /** Copies short GitHub verification user code to Android clipboard. */
+    @JavascriptInterface
+    public boolean copyGitHubDeviceCode(String token, String userCode) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.oauth.GitHubDeviceAuth.copyUserCode(appContext, userCode);
+    }
+
+    private void deliverGitHubAuthCallback(final String reqId, final String jsonResult) {
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act == null) {
+            return;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.evaluateBridgeScript(
+                        "window.__agGitHubDeviceAuthCallback&&window.__agGitHubDeviceAuthCallback("
+                                + JSONObject.quote(reqId) + ","
+                                + JSONObject.quote(jsonResult != null ? jsonResult : "{}")
+                                + ");");
+            }
+        });
+    }
+
     private AgentNotifications getAgentNotifications() {
         AgentNotifications existing = agentNotifications;
         if (existing != null) {
@@ -727,6 +805,22 @@ public final class AndroidBridge {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    @JavascriptInterface
+    public boolean saveAccountQuotaSnapshot(String token, String snapshotJson) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return AccountVaultStore.updateQuotaSnapshot(appContext, "", snapshotJson);
+    }
+
+    @JavascriptInterface
+    public String deleteProjectFolder(String token, String rawPath) {
+        if (!matchesNativeBridgeToken(token)) {
+            return ProjectFolderDeleter.buildJson(false, "", "Unauthorized");
+        }
+        return ProjectFolderDeleter.deleteProjectFolder(appContext, rawPath);
     }
 
     private boolean matchesNativeBridgeToken(String candidate) {

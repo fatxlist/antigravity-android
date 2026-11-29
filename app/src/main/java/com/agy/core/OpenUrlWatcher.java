@@ -78,40 +78,73 @@ public final class OpenUrlWatcher {
 
     /** Detects stdout OPEN_URL prefixes or auth URLs; called by the stream reader. */
     public void handleStreamLine(String line) {
-        if (line == null) {
-            return;
+        String candidate = extractLaunchableUrl(line);
+        if (candidate != null) {
+            Log.i(TAG, "stream detected launchable URL: "
+                    + SensitiveDataRedactor.safeUrl(candidate));
+            dispatchIfValid(candidate);
+        }
+    }
+
+    /**
+     * Pure-JVM testable filter extracting an external browser/OAuth URL from a log line
+     * while ignoring Go HTTP error diagnostics and unrelated Google API URLs.
+     */
+    public static String extractLaunchableUrl(String line) {
+        if (line == null || line.isEmpty()) {
+            return null;
         }
         for (String prefix : new String[]{"AGY_OPEN_URL=", "ANTIGRAVITY_OPEN_URL:", "ANTIGRAVITY_OPEN_URL="}) {
             int at = line.indexOf(prefix);
             if (at >= 0) {
-                String url = line.substring(at + prefix.length()).trim();
-                dispatchIfValid(url);
-                return;
+                String explicit = line.substring(at + prefix.length()).trim();
+                return isAllowedExternalUrl(explicit) ? explicit : null;
             }
         }
-        // Fallback: detect OAuth or login URLs emitted by language_server / openBrowser
-        if (line.contains("accounts.google.com")
+        // Ignore Go net/http client failure logs (e.g. Post "https://...", dial tcp, TLS errors)
+        if (line.contains("Get \"http")
+                || line.contains("Post \"http")
+                || line.contains("Put \"http")
+                || line.contains("Delete \"http")
+                || line.contains("Head \"http")
+                || line.contains("dial tcp")
+                || line.contains("TLS handshake")
+                || line.contains("context deadline exceeded")
+                || line.contains("i/o timeout")
+                || line.contains(": EOF")) {
+            return null;
+        }
+        if (line.contains("accounts.google.com/o/oauth2/")
+                || line.contains("accounts.google.com/signin/oauth")
+                || line.contains("antigravity.google/auth")
                 || (line.contains("/auth/callback") && line.contains("http"))) {
             Matcher m = URL_PATTERN.matcher(line);
             while (m.find()) {
                 String candidate = m.group();
-                if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
-                    // Ignore internal backend API endpoints and userinfo requests
-                    if (candidate.contains("googleapis.com/oauth2/v2/userinfo")
-                            || candidate.contains("googleapis.com/auth")
-                            || candidate.contains("daily-cloudcode-pa.googleapis.com")) {
-                        continue;
-                    }
-                    if (candidate.contains("accounts.google.com")
-                            || candidate.contains("/auth/callback")
-                            || candidate.contains("antigravity.google/auth")) {
-                        Log.i(TAG, "stream regex detected auth URL: "
-                                + SensitiveDataRedactor.safeUrl(candidate));
-                        dispatchIfValid(candidate);
-                    }
+                if (!isAllowedExternalUrl(candidate)) {
+                    continue;
+                }
+                if (candidate.contains("accounts.google.com/o/oauth2/")
+                        || candidate.contains("accounts.google.com/signin/oauth")
+                        || candidate.contains("antigravity.google/auth")
+                        || candidate.contains("/auth/callback")) {
+                    return candidate;
                 }
             }
         }
+        return null;
+    }
+
+    private static boolean isAllowedExternalUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            return false;
+        }
+        return !url.contains("googleapis.com/oauth2/v2/userinfo")
+                && !url.contains("googleapis.com/auth")
+                && !url.contains("daily-cloudcode-pa.googleapis.com");
     }
 
     public void dispatchIfValid(String url) {

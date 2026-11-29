@@ -29,6 +29,10 @@ public final class AppLifecycle {
         WebViewLifecycle.pause(webView);
     }
 
+    public static void setRendererPriority(WebView webView, boolean important) {
+        WebViewLifecycle.setRendererPriority(webView, important);
+    }
+
     public static void trimMemory(int level, Handler handler, final WebViewHost host) {
         if (host == null) {
             return;

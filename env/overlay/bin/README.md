@@ -1,7 +1,7 @@
 # env/overlay/bin
 
 ## Overview
-Executable CLI utilities and zero-dependency stdio MCP servers overlaid into `$PREFIX/bin`. Provides native Android host/gateway MCP tools (`agy-mcp-android`), Chrome DevTools-compatible Android WebView MCP automation (`agy-mcp-browser`), background task scheduling (`agy-daemon`), Android notification dispatch (`agy-notify`), state backup/restore and APK upgrades (`agy-upgrade`), prefix/shebang rewriting (`agy-fix-paths`), Shizuku privileged shell execution (`rish`), and a language-server lookup stub (`cs`).
+Executable CLI utilities and zero-dependency stdio MCP servers overlaid into `$PREFIX/bin`. Provides native Android host/gateway MCP tools (`agy-mcp-android`), Chrome DevTools-compatible Android WebView MCP automation (`agy-mcp-browser`), plugin API-key credential bridge & Git credential helper (`agy-plugin-env`, `agy-git-credential`), background task scheduling (`agy-daemon`), Android notification dispatch (`agy-notify`), state backup/restore and APK upgrades (`agy-upgrade`), prefix/shebang rewriting (`agy-fix-paths`), Shizuku privileged shell execution (`rish`), and a language-server lookup stub (`cs`).
 
 ## Interface
 - `[agy-mcp-android:main]` Python 3 JSON-RPC 2.0 / MCP stdio server (`SERVER_NAME='android-device'`, `SERVER_VERSION='1.0.0'`, flags `--version`/`-v`, `--help`/`-h`) handling `initialize`, `ping`, `tools/list`, `tools/call`, and `notifications/*`.

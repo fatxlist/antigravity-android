@@ -8,6 +8,7 @@ import com.agy.core.CoreEventWatcher;
 import com.agy.core.CoreLogWriter;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServerService;
+import com.agy.core.OpenUrlWatcher;
 import com.agy.core.VoiceForegroundService;
 import com.agy.gateway.SystemGatewayServer;
 import com.agy.gateway.handlers.DoctorHandler;
@@ -17,6 +18,8 @@ import com.agy.log.CrashRecorder;
 import com.agy.log.LogRingBuffer;
 import com.agy.net.DnsCollector;
 import com.agy.oauth.AccountVaultStore;
+import com.agy.oauth.GitHubDeviceAuth;
+import com.agy.oauth.GoogleOAuthUrlRewriter;
 import com.agy.oauth.OAuthTokenStore;
 import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.NetworkConfigWriter;
@@ -29,6 +32,11 @@ import com.agy.ui.UpdateChecker;
 import com.agy.ui.download.FileDownloader;
 import com.agy.ui.extra.VoiceDictationController;
 import com.agy.ui.webview.AppHtmlInjector;
+import com.agy.ui.webview.LoopbackSidecarProxy;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import com.agy.install.BootstrapExtractor;
 import com.agy.util.AppFileProvider;
 import com.agy.util.BackupRestoreHelper;
@@ -548,6 +556,44 @@ public final class UnitTests {
         checkEquals("pickApkAssetUrl rejects non-https asset url",
                 "https://github.com/fatxlist/antigravity-android/releases/tag/v2.6.0",
                 UpdateChecker.pickApkAssetUrl(httpRelease));
+
+        // Changelog preview + SHA-256 checksum extraction
+        String md = "<!-- hidden -->\n## Highlights\n- **Faster** [OTA](https://example.com) sync\n"
+                + "```bash\necho ok\n```\n`v2.7.0` ready\n\n\nExtra details";
+        String preview = UpdateChecker.extractChangelogPreview(md, 120);
+        check("extractChangelogPreview strips comments and links",
+                !preview.contains("hidden") && !preview.contains("https://example.com")
+                        && !preview.contains("```") && preview.contains("Highlights")
+                        && preview.contains("Faster OTA sync"));
+        check("extractChangelogPreview honors maxChars",
+                UpdateChecker.extractChangelogPreview(md, 20).length() <= 20);
+
+        String validHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        JSONObject digestRel = new JSONObject();
+        JSONObject digestApk = new JSONObject();
+        digestApk.put("name", "antigravity.apk");
+        digestApk.put("browser_download_url", "https://example.com/antigravity.apk");
+        digestApk.put("digest", "sha256:" + validHex.toUpperCase(java.util.Locale.US));
+        digestRel.put("assets", new JSONArray().put(digestApk));
+        checkEquals("extractAssetSha256 reads GitHub asset digest",
+                validHex, UpdateChecker.extractAssetSha256(digestRel, "antigravity.apk"));
+
+        JSONObject bodyRel = new JSONObject();
+        JSONObject bodyApk = new JSONObject();
+        bodyApk.put("name", "antigravity.apk");
+        bodyApk.put("browser_download_url", "https://example.com/antigravity.apk");
+        JSONObject shaAsset = new JSONObject();
+        shaAsset.put("name", "antigravity.apk.sha256");
+        shaAsset.put("browser_download_url", "https://example.com/antigravity.apk.sha256");
+        bodyRel.put("assets", new JSONArray().put(bodyApk).put(shaAsset));
+        bodyRel.put("body", "Checksum:\n" + validHex + "  antigravity.apk\n");
+        checkEquals("extractAssetSha256 parses body checksum",
+                validHex, UpdateChecker.extractAssetSha256(bodyRel, "antigravity.apk"));
+        checkEquals("pickChecksumAssetUrl finds .sha256 sidecar asset",
+                "https://example.com/antigravity.apk.sha256",
+                UpdateChecker.pickChecksumAssetUrl(bodyRel, "antigravity.apk"));
+        check("extractAssetSha256 returns null when absent",
+                UpdateChecker.extractAssetSha256(release, "antigravity.apk") == null);
     }
 
     private static void testAccountVaultStore() throws Exception {
@@ -841,20 +887,56 @@ public final class UnitTests {
             projDir.mkdirs();
 
             Files.write(new File(filesDir, ".gemini/config/skills/demo/SKILL.md").toPath(), "demo skill".getBytes(StandardCharsets.UTF_8));
+            new File(filesDir, ".agents/skills/helper").mkdirs();
+            Files.write(new File(filesDir, ".agents/skills/helper/SKILL.md").toPath(), "agent skill".getBytes(StandardCharsets.UTF_8));
+            new File(filesDir, ".gemini/config/plugins/github/assets").mkdirs();
+            Files.write(new File(filesDir, ".gemini/config/plugins/github/plugin.json").toPath(), "{\"name\":\"github\"}".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/config/plugins/github/auth.json").toPath(), "{\"providers\":{}}".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/config/plugins/github/plugin-secrets.json").toPath(), "{\"secret\":1}".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/config/plugins/github/.env").toPath(), "TOKEN=x".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/config/plugins/github/priv.pem").toPath(), "KEY".getBytes(StandardCharsets.UTF_8));
             Files.write(new File(filesDir, ".gemini/config/mcp_config.json").toPath(), "{\"mcpServers\":{}}".getBytes(StandardCharsets.UTF_8));
             Files.write(new File(filesDir, ".gemini/antigravity-app/oauth_token.json").toPath(), "{\"secret\":true}".getBytes(StandardCharsets.UTF_8));
             Files.write(new File(filesDir, ".gemini/antigravity-app/brain/conv-uuid-1/.system_generated/logs/transcript.jsonl").toPath(),
                     "{\"role\":\"assistant\",\"text\":\"Fixed the Bionic DNS resolver timeout bug\"}\n".getBytes(StandardCharsets.UTF_8));
 
+            JSONObject invBefore = BackupRestoreHelper.getInventory(filesDir, projDir);
+            check("inventory counts .agents/skills + config skills", invBefore.optInt("skillsCount", 0) == 2);
+
             java.io.ByteArrayOutputStream zipBaos = new java.io.ByteArrayOutputStream();
             JSONObject exp = BackupRestoreHelper.exportBackupToStream(filesDir, projDir, zipBaos, "skills,conversations,configs");
-            check("backup export ok", exp.optBoolean("ok", false) && exp.optInt("fileCount", 0) >= 3);
+            check("backup export ok", exp.optBoolean("ok", false) && exp.optInt("fileCount", 0) >= 6);
+
+            // Verify exported ZIP contains .agents skill & plugin metadata, never secrets
+            Set<String> zipNames = new HashSet<>();
+            try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(
+                    new java.io.ByteArrayInputStream(zipBaos.toByteArray()))) {
+                java.util.zip.ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    zipNames.add(ze.getName());
+                }
+            }
+            check("export includes skills/agents/helper/SKILL.md", zipNames.contains("skills/agents/helper/SKILL.md"));
+            check("export includes configs/plugins/github/plugin.json", zipNames.contains("configs/plugins/github/plugin.json"));
+            check("export includes configs/plugins/github/auth.json", zipNames.contains("configs/plugins/github/auth.json"));
+            check("export excludes plugin-secrets.json", !zipNames.contains("configs/plugins/github/plugin-secrets.json"));
+            check("export excludes .env", !zipNames.contains("configs/plugins/github/.env"));
+            check("export excludes .pem", !zipNames.contains("configs/plugins/github/priv.pem"));
 
             // Inject a zip-slip entry and secret file into a malicious ZIP to verify restore rejects them
             java.io.ByteArrayOutputStream malBaos = new java.io.ByteArrayOutputStream();
             try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(malBaos)) {
                 zos.putNextEntry(new java.util.zip.ZipEntry("skills/config/demo/SKILL.md"));
                 zos.write("restored skill".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("skills/agents/helper/SKILL.md"));
+                zos.write("restored agent skill".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("configs/plugins/github/plugin.json"));
+                zos.write("{\"name\":\"github\"}".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("configs/plugins/github/my_token.json"));
+                zos.write("secret".getBytes(StandardCharsets.UTF_8));
                 zos.closeEntry();
                 zos.putNextEntry(new java.util.zip.ZipEntry("skills/config/../../evil.txt"));
                 zos.write("pwn".getBytes(StandardCharsets.UTF_8));
@@ -867,10 +949,28 @@ public final class UnitTests {
             restoreFiles.mkdirs();
             JSONObject imp = BackupRestoreHelper.importBackupFromStream(restoreFiles, projDir,
                     new java.io.ByteArrayInputStream(malBaos.toByteArray()));
-            check("restore ok and skips unsafe entries", imp.optBoolean("ok", false)
-                    && imp.optInt("restoredCount", 0) == 1 && imp.optInt("skippedCount", 0) == 2);
+            check("restore ok and skips unsafe/secret entries", imp.optBoolean("ok", false)
+                    && imp.optInt("restoredCount", 0) == 3 && imp.optInt("skippedCount", 0) == 3);
             check("zip-slip did not write evil.txt", !new File(restoreFiles, ".gemini/evil.txt").exists());
             check("restored SKILL.md present", new File(restoreFiles, ".gemini/config/skills/demo/SKILL.md").isFile());
+            check("restored .agents SKILL.md present", new File(restoreFiles, ".agents/skills/helper/SKILL.md").isFile());
+            check("restored plugin.json present", new File(restoreFiles, ".gemini/config/plugins/github/plugin.json").isFile());
+            check("skipped my_token.json", !new File(restoreFiles, ".gemini/config/plugins/github/my_token.json").exists());
+
+            // 3. CoreInstaller non-destructive builtin plugin overlay
+            File srcOverlay = new File(tmpDir, "overlay_src");
+            File dstBuiltin = new File(tmpDir, "builtin_swarm");
+            new File(srcOverlay, "sidecars/swarm_board").mkdirs();
+            new File(dstBuiltin, "sidecars/swarm_board").mkdirs();
+            Files.write(new File(srcOverlay, "sidecars/swarm_board/app.js").toPath(), "patched".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(dstBuiltin, "sidecars/swarm_board/app.js").toPath(), "orig".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(dstBuiltin, "sidecars/swarm_board/main.mjs").toPath(), "keep-me".getBytes(StandardCharsets.UTF_8));
+            int overlaid = CoreInstaller.overlayDirectory(srcOverlay, dstBuiltin);
+            check("overlayDirectory copied 1 file", overlaid == 1);
+            checkEquals("overlayDirectory updated app.js", "patched",
+                    new String(Files.readAllBytes(new File(dstBuiltin, "sidecars/swarm_board/app.js").toPath()), StandardCharsets.UTF_8));
+            checkEquals("overlayDirectory preserved untouched main.mjs", "keep-me",
+                    new String(Files.readAllBytes(new File(dstBuiltin, "sidecars/swarm_board/main.mjs").toPath()), StandardCharsets.UTF_8));
         } finally {
             deleteRecursively(tmpDir);
         }
@@ -897,7 +997,7 @@ public final class UnitTests {
             check("warm fast path false with env when .agy-bridges missing",
                     !CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, true));
 
-            Files.write(new File(binDir, ".agy-bridges").toPath(), "6\n".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(binDir, ".agy-bridges").toPath(), "7\n".getBytes(StandardCharsets.UTF_8));
             check("warm fast path true with env when .agy-bridges present",
                     CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, true));
         } finally {
@@ -951,6 +1051,314 @@ public final class UnitTests {
         testPhase5MultiAccountAndBackup();
         testCoreInstallerWarmLaunchFastPath();
         testCoreRuntimeStateCsrfToken();
+        testLoopbackSidecarProxyAndCsp();
+        testPhase2OAuthAndUrlFilters();
+        testNativeObserverCapacityAndEviction();
+        testPhase4QuotaDashboardAndSafeDelete();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
+    }
+
+    private static void testLoopbackSidecarProxyAndCsp() throws Exception {
+        // 1. Verify AppHtmlInjector CSP allows loopback images for sidecar assets
+        String injected = AppHtmlInjector.injectWithValues(
+                "<!doctype html><html><head></head><body></body></html>",
+                new JSONObject(),
+                new JSONObject(),
+                "csrf-tok",
+                "dark",
+                "dark",
+                "bridge-tok",
+                0, 0, 0, 0, false, "1");
+        check("CSP img-src permits 127.0.0.1 & localhost",
+                injected.contains("img-src 'self' https: data: blob: http://127.0.0.1:* http://localhost:*"));
+
+        // 2. Verify LoopbackSidecarProxy captures ?token= & Set-Cookie and replays X-Sidecar-Token
+        final java.util.List<String> seenTokens = new java.util.ArrayList<>();
+        final java.util.List<String> seenCookies = new java.util.ArrayList<>();
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        int port = srv.getAddress().getPort();
+        srv.createContext("/", new HttpHandler() {
+            @Override
+            public void handle(HttpExchange ex) throws java.io.IOException {
+                seenTokens.add(ex.getRequestHeaders().getFirst("X-Sidecar-Token"));
+                seenCookies.add(ex.getRequestHeaders().getFirst("Cookie"));
+                if ("/".equals(ex.getRequestURI().getPath())) {
+                    ex.getResponseHeaders().add("Set-Cookie", "sid=cookie42; Path=/; HttpOnly");
+                }
+                byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "text/plain");
+                ex.sendResponseHeaders(200, body.length);
+                try (java.io.OutputStream os = ex.getResponseBody()) {
+                    os.write(body);
+                }
+            }
+        });
+        srv.start();
+        try {
+            LoopbackSidecarProxy proxy = new LoopbackSidecarProxy();
+            checkEquals("query token extraction", "sec_tok_1",
+                    LoopbackSidecarProxy.extractSidecarTokenFromQuery("a=1&token=sec_tok_1&b=2"));
+
+            // Non-loopback host rejected
+            check("non-loopback rejected",
+                    proxy.fetchUpstream("https://example.com:" + port + "/", "GET", null, 45157) == null);
+            // Core engine port excluded
+            check("core engine port excluded",
+                    proxy.fetchUpstream("http://127.0.0.1:" + port + "/", "GET", null, port) == null);
+
+            // First request with ?token=... captures token & Set-Cookie
+            LoopbackSidecarProxy.ProxyOutcome out1 = proxy.fetchUpstream(
+                    "http://127.0.0.1:" + port + "/?token=sidecar_abc", "GET", null, 45157);
+            check("first proxied request succeeds", out1 != null && out1.status == 200);
+            if (out1 != null && out1.bodyStream != null) {
+                out1.bodyStream.close();
+            }
+
+            // Follow-up subresource request without ?token= receives X-Sidecar-Token + Cookie
+            LoopbackSidecarProxy.ProxyOutcome out2 = proxy.fetchUpstream(
+                    "http://127.0.0.1:" + port + "/app.js", "GET", null, 45157);
+            check("second proxied request succeeds", out2 != null && out2.status == 200);
+            if (out2 != null && out2.bodyStream != null) {
+                out2.bodyStream.close();
+            }
+
+            check("two upstream requests observed", seenTokens.size() == 2);
+            checkEquals("first request sends X-Sidecar-Token", "sidecar_abc", seenTokens.get(0));
+            checkEquals("second request replays X-Sidecar-Token", "sidecar_abc", seenTokens.get(1));
+            check("second request replays cookie",
+                    seenCookies.get(1) != null && seenCookies.get(1).contains("sid=cookie42"));
+
+            // Explicit X-Sidecar-Token header overrides cached port token
+            Map<String, String> customHdr = new HashMap<>();
+            customHdr.put("x-sidecar-token", "override_xyz");
+            LoopbackSidecarProxy.ProxyOutcome out3 = proxy.fetchUpstream(
+                    "http://localhost:" + port + "/api/data", "GET", customHdr, 45157);
+            check("third request succeeds", out3 != null && out3.status == 200);
+            if (out3 != null && out3.bodyStream != null) {
+                out3.bodyStream.close();
+            }
+            checkEquals("explicit X-Sidecar-Token preserved", "override_xyz", seenTokens.get(2));
+
+            proxy.reset();
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    private static void testPhase2OAuthAndUrlFilters() {
+        checkEquals(
+                "adds prompt=select_account when missing",
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&prompt=select_account#frag",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc#frag"));
+        checkEquals(
+                "merges select_account into existing prompt",
+                "https://accounts.google.com/signin/oauth/consent?prompt=consent%20select_account",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://accounts.google.com/signin/oauth/consent?prompt=consent"));
+        checkEquals(
+                "keeps existing select_account idempotently",
+                "https://accounts.google.com/o/oauth2/auth?prompt=consent%20select_account",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://accounts.google.com/o/oauth2/auth?prompt=consent%20select_account"));
+        checkEquals(
+                "leaves non-Google OAuth URLs unchanged",
+                "https://github.com/login/oauth/authorize?client_id=1",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://github.com/login/oauth/authorize?client_id=1"));
+
+        check("rejects Go Post deadline error log",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "ERROR Post \"https://accounts.google.com/o/oauth2/token\": context deadline exceeded") == null);
+        check("rejects Go dial tcp error log",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "Get \"https://accounts.google.com/o/oauth2/v2/auth\": dial tcp 142.250.1.1:443: i/o timeout") == null);
+        check("rejects Go TLS handshake error log",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "Get \"https://accounts.google.com/o/oauth2/v2/auth\": net/http: TLS handshake timeout") == null);
+        check("rejects Go EOF error log",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "Post \"https://accounts.google.com/o/oauth2/token\": EOF") == null);
+        check("ignores Google API userinfo endpoint",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "fetching https://www.googleapis.com/oauth2/v2/userinfo") == null);
+        checkEquals(
+                "extracts Google OAuth launch URL",
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=123",
+                OpenUrlWatcher.extractLaunchableUrl(
+                        "please visit https://accounts.google.com/o/oauth2/v2/auth?client_id=123 to continue"));
+        checkEquals(
+                "extracts explicit AGY_OPEN_URL",
+                "https://github.com/login/device",
+                OpenUrlWatcher.extractLaunchableUrl("AGY_OPEN_URL=https://github.com/login/device"));
+
+        checkEquals(
+                "allows canonical GitHub device URI",
+                "https://github.com/login/device?user_code=ABCD-1234",
+                GitHubDeviceAuth.sanitizeVerificationUri("https://github.com/login/device?user_code=ABCD-1234"));
+        checkEquals(
+                "rejects '@' userinfo spoof in device URI",
+                GitHubDeviceAuth.DEFAULT_VERIFICATION_URI,
+                GitHubDeviceAuth.sanitizeVerificationUri("https://github.com/login/device?x=@evil.com"));
+        checkEquals(
+                "rejects untrusted device URI origin",
+                GitHubDeviceAuth.DEFAULT_VERIFICATION_URI,
+                GitHubDeviceAuth.sanitizeVerificationUri("https://evil.example/login/device"));
+    }
+
+    private static void testNativeObserverCapacityAndEviction() {
+        check("NativeAgentStateObserver MAX_WATCHES optimized to 4",
+                com.agy.core.NativeAgentStateObserver.MAX_WATCHES == 4);
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
+        map.put("c1", "w1");
+        map.put("c2", "w2");
+        map.put("c3", "w3");
+        check("does not evict below capacity",
+                com.agy.core.NativeAgentStateObserver.evictOldestIfAtCapacity(
+                        map, com.agy.core.NativeAgentStateObserver.MAX_WATCHES) == null);
+        map.put("c4", "w4");
+        String evicted = com.agy.core.NativeAgentStateObserver.evictOldestIfAtCapacity(
+                map, com.agy.core.NativeAgentStateObserver.MAX_WATCHES);
+        checkEquals("evicts oldest watch when at MAX_WATCHES", "c1", evicted);
+        check("evicted entry removed cleanly", map.size() == 3 && !map.containsKey("c1"));
+    }
+
+    private static void testPhase4QuotaDashboardAndSafeDelete() throws Exception {
+        File tmpDir = createTempTestDir("agy_p4_test_");
+        try {
+            // 1. AccountVaultStore quota snapshot, reset recovery, bestAvailable, ranking
+            File tokenFile = new File(tmpDir, "oauth_token.json");
+            File vaultFile = new File(tmpDir, "agy-account-vault.json");
+            Files.write(tokenFile.toPath(), "{\"token\":{\"refresh_token\":\"rt-1\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(tokenFile, vaultFile, "{\"email\":\"one@example.com\",\"name\":\"One\"}");
+            long now = System.currentTimeMillis();
+            JSONObject lowSnap = new JSONObject();
+            lowSnap.put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "5h limit").put("window", "5h")
+                            .put("remainingFraction", 0.15).put("resetAtMs", now + 3600_000L))
+                    .put(new JSONObject().put("label", "7d limit").put("window", "7d")
+                            .put("remainingFraction", 0.70).put("resetAtMs", now + 86400_000L)));
+            check("updateQuotaSnapshot saves for active one@example.com",
+                    AccountVaultStore.updateQuotaSnapshot(tokenFile, vaultFile, "", lowSnap.toString()));
+
+            Files.write(tokenFile.toPath(), "{\"token\":{\"refresh_token\":\"rt-2\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(tokenFile, vaultFile, "{\"email\":\"two@example.com\",\"name\":\"Two\"}");
+            JSONObject midSnap = new JSONObject();
+            midSnap.put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "5h limit").put("window", "5h")
+                            .put("remainingFraction", 0.45).put("resetAtMs", now + 3600_000L)));
+            check("updateQuotaSnapshot saves for active two@example.com",
+                    AccountVaultStore.updateQuotaSnapshot(tokenFile, vaultFile, "", midSnap.toString()));
+
+            Files.write(tokenFile.toPath(), "{\"token\":{\"refresh_token\":\"rt-3\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(tokenFile, vaultFile, "{\"email\":\"three@example.com\",\"name\":\"Three\"}");
+            JSONObject highSnap = new JSONObject();
+            highSnap.put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "5h limit").put("window", "5h")
+                            .put("remainingFraction", 0.90).put("resetAtMs", now + 3600_000L)));
+            check("updateQuotaSnapshot saves for active three@example.com",
+                    AccountVaultStore.updateQuotaSnapshot(tokenFile, vaultFile, "", highSnap.toString()));
+
+            // Switch back active to one@example.com (15% < 25% threshold) -> three@example.com (90%) should be bestAvailable!
+            AccountVaultStore.activateAccount(tokenFile, vaultFile, "one@example.com", "{}");
+            JSONArray listed = new JSONArray(AccountVaultStore.listAccountsJson(tokenFile, vaultFile));
+            boolean sawBestThree = false;
+            boolean sawWrongBest = false;
+            for (int i = 0; i < listed.length(); i++) {
+                JSONObject a = listed.getJSONObject(i);
+                if ("three@example.com".equals(a.optString("email"))) {
+                    sawBestThree = a.optBoolean("bestAvailable", false);
+                    JSONObject qs = a.optJSONObject("quotaSnapshot");
+                    check("three has effectiveRemaining 0.90",
+                            qs != null && qs.opt("effectiveRemaining") instanceof Number
+                                    && Math.abs(((Number) qs.opt("effectiveRemaining")).doubleValue() - 0.90) < 1e-6);
+                } else if (a.optBoolean("bestAvailable", false)) {
+                    sawWrongBest = true;
+                }
+            }
+            check("bestAvailable badge strictly on three@example.com", sawBestThree && !sawWrongBest);
+
+            JSONObject bestNext = new JSONObject(AccountVaultStore.findNextHealthyAccount(
+                    tokenFile, vaultFile, System.currentTimeMillis()));
+            checkEquals("findNextHealthyAccount ranks highest remaining quota first",
+                    "three@example.com", bestNext.optString("email", ""));
+
+            // Reset recovery: once resetAtMs is in the past, computeEffectiveRemaining recovers to 1.0
+            JSONObject fakeItem = new JSONObject();
+            fakeItem.put("quota_snapshot", new JSONObject().put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "5h").put("remainingFraction", 0.0)
+                            .put("resetAtMs", now - 1000L))));
+            check("expired resetAtMs recovers computeEffectiveRemaining to 1.0",
+                    Math.abs(AccountVaultStore.computeEffectiveRemaining(fakeItem, now) - 1.0) < 1e-6);
+
+            // 2. ProjectFolderDeleter allowlist/denylist + no-follow symlink safety
+            File filesDir = new File(tmpDir, "app_files");
+            File extDir = new File(tmpDir, "ext_storage");
+            File outsideDir = new File(tmpDir, "outside_sensitive");
+            new File(filesDir, "projects/demo-app/nested").mkdirs();
+            new File(filesDir, ".gemini/secret").mkdirs();
+            new File(filesDir, "logs").mkdirs();
+            new File(extDir, "Documents/my-proj").mkdirs();
+            new File(extDir, "Android/data/pkg").mkdirs();
+            outsideDir.mkdirs();
+
+            File keepOutside = new File(outsideDir, "keep.txt");
+            Files.write(keepOutside.toPath(), "safe".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, "projects/demo-app/nested/a.txt").toPath(), "x".getBytes(StandardCharsets.UTF_8));
+            Files.createSymbolicLink(new File(filesDir, "projects/demo-app/escape_link").toPath(), outsideDir.toPath());
+
+            JSONObject delOk = new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                    filesDir, extDir, new File(filesDir, "projects/demo-app").getAbsolutePath()));
+            check("deletes allowed project in filesDir/projects", delOk.optBoolean("ok", false));
+            check("demo-app removed", !new File(filesDir, "projects/demo-app").exists());
+            check("symlink target outsideDir preserved untouched", keepOutside.isFile());
+
+            JSONObject extOk = new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                    filesDir, extDir, "file://" + new File(extDir, "Documents/my-proj").getAbsolutePath()));
+            check("deletes allowed project via file:// URI in extDir/Documents", extOk.optBoolean("ok", false));
+            check("ext my-proj removed", !new File(extDir, "Documents/my-proj").exists());
+
+            check("rejects protected projects container",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, new File(filesDir, "projects").getAbsolutePath())).optBoolean("ok", false));
+            check("rejects .gemini hidden dir",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, new File(filesDir, ".gemini/secret").getAbsolutePath())).optBoolean("ok", false));
+            check("rejects external Documents root",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, new File(extDir, "Documents").getAbsolutePath())).optBoolean("ok", false));
+            check("rejects external Android/data",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, new File(extDir, "Android/data/pkg").getAbsolutePath())).optBoolean("ok", false));
+            check("rejects traversal ..",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, new File(extDir, "Documents/../Documents/x").getAbsolutePath())).optBoolean("ok", false));
+            check("rejects remote URL",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, "https://github.com/org/repo")).optBoolean("ok", false));
+
+            File topSymlink = new File(filesDir, "projects/sym-proj");
+            Files.createSymbolicLink(topSymlink.toPath(), outsideDir.toPath());
+            check("rejects top-level symlink project",
+                    !new JSONObject(com.agy.fs.ProjectFolderDeleter.deleteProjectFolder(
+                            filesDir, extDir, topSymlink.getAbsolutePath())).optBoolean("ok", false));
+            check("outsideDir intact after top-level symlink rejection", keepOutside.isFile());
+
+            // 3. BootCompletedReceiver.hasPendingTasks
+            File daemonDir = new File(filesDir, ".gemini/antigravity-app/daemon");
+            daemonDir.mkdirs();
+            check("hasPendingTasks false when tasks.json missing",
+                    !com.agy.core.BootCompletedReceiver.hasPendingTasks(filesDir));
+            File tasksFile = new File(daemonDir, "tasks.json");
+            Files.write(tasksFile.toPath(), "[{\"id\":\"t1\",\"enabled\":false}]".getBytes(StandardCharsets.UTF_8));
+            check("hasPendingTasks false when only disabled tasks",
+                    !com.agy.core.BootCompletedReceiver.hasPendingTasks(filesDir));
+            Files.write(tasksFile.toPath(),
+                    "[{\"id\":\"t1\",\"enabled\":true,\"trigger\":{\"type\":\"delay\",\"run_at\":2000000000}}]".getBytes(StandardCharsets.UTF_8));
+            check("hasPendingTasks true with active scheduled task",
+                    com.agy.core.BootCompletedReceiver.hasPendingTasks(filesDir));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
     }
 }

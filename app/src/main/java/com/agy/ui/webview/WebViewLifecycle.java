@@ -1,5 +1,6 @@
 package com.agy.ui.webview;
 
+import android.os.Build;
 import android.util.Log;
 import android.webkit.WebView;
 
@@ -50,6 +51,22 @@ public final class WebViewLifecycle {
             webView.pauseTimers();
         } catch (Exception e) {
             Log.w(TAG, "failed to pause webView", e);
+        }
+    }
+
+    /**
+     * Adjusts WebView renderer scheduling importance on API 26+ so active agents can
+     * continue running cleanly while idle background tabs yield CPU/RAM pressure.
+     */
+    public static void setRendererPriority(WebView webView, boolean important) {
+        if (webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        try {
+            webView.setRendererPriorityPolicy(
+                    important ? WebView.RENDERER_PRIORITY_IMPORTANT : WebView.RENDERER_PRIORITY_WAIVED,
+                    !important);
+        } catch (Throwable ignored) {
         }
     }
 

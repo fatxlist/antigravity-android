@@ -9,6 +9,8 @@ import com.agy.bridge.AgentTaskTracker;
 import com.agy.ui.MainActivity;
 
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,8 +27,13 @@ import java.util.regex.Pattern;
  */
 public final class NativeAgentStateObserver {
 
+    /** Listener notified on main or background thread when active watched agents transition empty <-> non-empty. */
+    public interface ActiveStateListener {
+        void onActiveStateChanged(boolean hasActiveAgents);
+    }
+
     private static final String TAG = "NativeAgentObserver";
-    private static final int MAX_WATCHES = 12;
+    public static final int MAX_WATCHES = 4;
     private static final long RECENT_NATIVE_FINISH_MS = 4000L;
     private static final String PREFS = "agy_native_task_observer";
     private static final String ACTIVE = "active_conversations";
@@ -36,10 +43,14 @@ public final class NativeAgentStateObserver {
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
     private static volatile NativeAgentStateObserver instance;
+    private static final Object LISTENER_LOCK = new Object();
+    private static volatile ActiveStateListener activeStateListener;
+    private static boolean lastNotifiedActive = false;
 
     private final Context context;
     private final ExecutorService pool;
-    private final Map<String, Watch> watches = new ConcurrentHashMap<>();
+    private final Map<String, Watch> watches = new LinkedHashMap<>();
+    private volatile int activeWatchCount = 0;
     private final Map<String, Long> recentNativeFinish = new ConcurrentHashMap<>();
     private final AgentNotifications notifications;
     private volatile boolean stopped = false;
@@ -90,16 +101,69 @@ public final class NativeAgentStateObserver {
         Log.i(TAG, "native observer started; restored=" + pending.size());
     }
 
-    public synchronized void stop() {
-        stopped = true;
-        if (instance == this) {
-            instance = null;
-        }
-        for (Watch watch : watches.values()) {
-            watch.cancel();
+    public void stop() {
+        synchronized (this) {
+            stopped = true;
+            if (instance == this) {
+                instance = null;
+            }
+            for (Watch watch : watches.values()) {
+                watch.cancel();
+            }
+            watches.clear();
+            activeWatchCount = 0;
         }
         pool.shutdownNow();
+        notifyActiveStateChanged();
         Log.i(TAG, "native observer stopped");
+    }
+
+    /** Registers a listener for transitions between 0 and >=1 actively watched agents. */
+    public static void setActiveStateListener(ActiveStateListener listener) {
+        boolean current = hasActiveAgents();
+        synchronized (LISTENER_LOCK) {
+            activeStateListener = listener;
+            lastNotifiedActive = current;
+        }
+    }
+
+    /** Returns true while any agent conversation stream is actively being observed. */
+    public static boolean hasActiveAgents() {
+        NativeAgentStateObserver observer = instance;
+        return observer != null && !observer.stopped && observer.activeWatchCount > 0;
+    }
+
+    private static void notifyActiveStateChanged() {
+        boolean nowActive = hasActiveAgents();
+        ActiveStateListener target = null;
+        synchronized (LISTENER_LOCK) {
+            if (activeStateListener != null && nowActive != lastNotifiedActive) {
+                lastNotifiedActive = nowActive;
+                target = activeStateListener;
+            } else if (activeStateListener == null) {
+                lastNotifiedActive = nowActive;
+            }
+        }
+        if (target != null) {
+            target.onActiveStateChanged(nowActive);
+        }
+    }
+
+    /**
+     * Pure-JVM testable FIFO/LRU eviction helper for bounded watch maps.
+     * Evicts the oldest entry when {@code map.size() >= maxSize} and returns its key.
+     */
+    public static <V> String evictOldestIfAtCapacity(Map<String, V> map, int maxSize) {
+        if (map == null || maxSize <= 0 || map.size() < maxSize) {
+            return null;
+        }
+        Iterator<String> it = map.keySet().iterator();
+        if (!it.hasNext()) {
+            return null;
+        }
+        String oldestKey = it.next();
+        it.remove();
+        return oldestKey;
     }
 
     /** Called when WebView reports agent state transitions. */
@@ -149,36 +213,60 @@ public final class NativeAgentStateObserver {
         return id != null && UUID_PATTERN.matcher(id).matches();
     }
 
-    private synchronized void watch(final String id) {
-        if (stopped || !valid(id) || watches.containsKey(id) || watches.size() >= MAX_WATCHES) {
-            return;
-        }
-        if (recentNativeFinish.size() > 32) {
-            long now = System.currentTimeMillis();
-            for (Map.Entry<String, Long> item : recentNativeFinish.entrySet()) {
-                if ((now - item.getValue()) >= RECENT_NATIVE_FINISH_MS) {
-                    recentNativeFinish.remove(item.getKey(), item.getValue());
+    private void watch(final String id) {
+        synchronized (this) {
+            if (stopped || !valid(id)) {
+                return;
+            }
+            if (watches.containsKey(id)) {
+                Watch existing = watches.remove(id);
+                if (existing != null) {
+                    watches.put(id, existing);
+                }
+                return;
+            }
+            if (watches.size() >= MAX_WATCHES) {
+                Iterator<Map.Entry<String, Watch>> it = watches.entrySet().iterator();
+                if (it.hasNext()) {
+                    Map.Entry<String, Watch> oldest = it.next();
+                    it.remove();
+                    oldest.getValue().cancel();
+                    Log.i(TAG, "evicted oldest watch due to MAX_WATCHES=" + MAX_WATCHES);
                 }
             }
-        }
-        final Watch watch = new Watch(id);
-        watches.put(id, watch);
-        persist();
-        pool.execute(new Runnable() {
-            @Override
-            public void run() {
-                observe(watch);
+            if (recentNativeFinish.size() > 32) {
+                long now = System.currentTimeMillis();
+                for (Map.Entry<String, Long> item : recentNativeFinish.entrySet()) {
+                    if ((now - item.getValue()) >= RECENT_NATIVE_FINISH_MS) {
+                        recentNativeFinish.remove(item.getKey(), item.getValue());
+                    }
+                }
             }
-        });
+            final Watch watch = new Watch(id);
+            watches.put(id, watch);
+            activeWatchCount = watches.size();
+            persist();
+            pool.execute(new Runnable() {
+                @Override
+                public void run() {
+                    observe(watch);
+                }
+            });
+        }
+        notifyActiveStateChanged();
     }
 
-    private synchronized void unwatch(String id) {
-        Watch watch = watches.remove(id);
-        if (watch == null) {
-            return;
+    private void unwatch(String id) {
+        synchronized (this) {
+            Watch watch = watches.remove(id);
+            if (watch == null) {
+                return;
+            }
+            watch.cancel();
+            activeWatchCount = watches.size();
+            persist();
         }
-        watch.cancel();
-        persist();
+        notifyActiveStateChanged();
     }
 
     private void persist() {

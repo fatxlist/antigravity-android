@@ -9,7 +9,159 @@ var global = typeof window !== 'undefined' ? window : this;
 
 if (!global.__agAccountSwitcher) {
   var lastSyncedSignature = '';
+  var lastQuotaSignature = '';
+  var lastQuotaSentAtMs = 0;
   var ACCOUNTS_EVENT = 'ag:accounts-updated';
+
+  function parseResetAtMs(rawReset) {
+    if (!rawReset) return 0;
+    if (typeof rawReset === 'number' && isFinite(rawReset)) {
+      return rawReset > 1e12 ? Math.floor(rawReset) : Math.floor(rawReset * 1000);
+    }
+    if (typeof rawReset === 'string') {
+      var trimmed = rawReset.trim();
+      if (!trimmed) return 0;
+      if (/^\d+$/.test(trimmed)) {
+        var n = Number(trimmed);
+        return n > 1e12 ? n : n * 1000;
+      }
+      var parsed = Date.parse(trimmed);
+      return isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    if (typeof rawReset === 'object' && rawReset.seconds !== undefined) {
+      var secs = Number(rawReset.seconds);
+      if (isFinite(secs) && secs > 0) return Math.floor(secs * 1000);
+    }
+    return 0;
+  }
+
+  function readBucketFraction(bucket) {
+    if (!bucket || typeof bucket !== 'object') return -1;
+    if (typeof bucket.remainingFraction === 'number' && isFinite(bucket.remainingFraction)) {
+      return Math.max(0, Math.min(1, bucket.remainingFraction));
+    }
+    if (bucket.remaining && bucket.remaining.case === 'remainingFraction' &&
+        typeof bucket.remaining.value === 'number' && isFinite(bucket.remaining.value)) {
+      return Math.max(0, Math.min(1, bucket.remaining.value));
+    }
+    return -1;
+  }
+
+  function extractQuotaSnapshot(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    var root = payload.response || payload.userStatus || payload;
+    if (!root || typeof root !== 'object') return null;
+
+    var buckets = [];
+    var nowMs = Date.now();
+    var minFrac = 2;
+    var earliestReset = 0;
+
+    if (Array.isArray(root.groups)) {
+      for (var i = 0; i < root.groups.length && buckets.length < 6; i++) {
+        var grp = root.groups[i];
+        if (!grp || typeof grp !== 'object') continue;
+        var grpBuckets = Array.isArray(grp.buckets) ? grp.buckets : [];
+        for (var j = 0; j < grpBuckets.length && buckets.length < 6; j++) {
+          var b = grpBuckets[j];
+          var rem = readBucketFraction(b);
+          if (rem < 0) continue;
+          var win = b.window ? String(b.window).trim() : '';
+          var lbl = String(b.displayName || grp.displayName || win || 'Quota').trim();
+          var rAt = parseResetAtMs(b.resetTime || b.resetAtMs);
+          buckets.push({
+            label: lbl.slice(0, 64),
+            window: win.slice(0, 32),
+            remainingFraction: rem,
+            resetAtMs: rAt
+          });
+          if (rem < minFrac) minFrac = rem;
+          if (rAt > nowMs && (earliestReset === 0 || rAt < earliestReset)) earliestReset = rAt;
+        }
+      }
+    }
+
+    if (buckets.length === 0) {
+      var mConfigs = (root.cascadeModelConfigData && Array.isArray(root.cascadeModelConfigData.clientModelConfigs))
+        ? root.cascadeModelConfigData.clientModelConfigs
+        : (Array.isArray(root.clientModelConfigs) ? root.clientModelConfigs : null);
+      if (mConfigs && mConfigs.length > 0) {
+        var cfgMin = 2;
+        var cfgReset = 0;
+        var foundCfg = false;
+        for (var k = 0; k < mConfigs.length; k++) {
+          var cfg = mConfigs[k];
+          var qi = cfg && cfg.quotaInfo;
+          if (!qi || typeof qi.remainingFraction !== 'number' || !isFinite(qi.remainingFraction)) continue;
+          var frac = Math.max(0, Math.min(1, qi.remainingFraction));
+          var rt = parseResetAtMs(qi.resetTime);
+          foundCfg = true;
+          if (frac < cfgMin) cfgMin = frac;
+          if (rt > nowMs && (cfgReset === 0 || rt < cfgReset)) cfgReset = rt;
+        }
+        if (foundCfg) {
+          buckets.push({
+            label: 'Models quota',
+            window: '',
+            remainingFraction: cfgMin,
+            resetAtMs: cfgReset
+          });
+          minFrac = cfgMin;
+          earliestReset = cfgReset;
+        }
+      }
+    }
+
+    if (buckets.length === 0) return null;
+    return {
+      updatedAtMs: nowMs,
+      minRemainingFraction: minFrac > 1 ? 1 : minFrac,
+      earliestResetAtMs: earliestReset,
+      buckets: buckets
+    };
+  }
+
+  function formatResetCountdown(resetAtMs) {
+    if (!resetAtMs || resetAtMs <= Date.now()) return '';
+    var totalMins = Math.max(1, Math.floor((resetAtMs - Date.now()) / 60000));
+    var days = Math.floor(totalMins / 1440);
+    var hours = Math.floor((totalMins % 1440) / 60);
+    var mins = totalMins % 60;
+    if (days > 0) return hours > 0 ? ('Resets in ' + days + 'd ' + hours + 'h') : ('Resets in ' + days + 'd');
+    if (hours > 0) return mins > 0 ? ('Resets in ' + hours + 'h ' + mins + 'm') : ('Resets in ' + hours + 'h');
+    return 'Resets in ' + mins + 'm';
+  }
+
+  function quotaBarColor(frac) {
+    if (frac >= 0.5) return '#4ade80';
+    if (frac >= 0.2) return '#fbbf24';
+    return '#f87171';
+  }
+
+  function reportModelQuota(payload) {
+    try {
+      var snap = extractQuotaSnapshot(payload);
+      if (!snap) return false;
+      var coreSig = JSON.stringify({ b: snap.buckets, m: snap.minRemainingFraction, r: snap.earliestResetAtMs });
+      var now = Date.now();
+      if (coreSig === lastQuotaSignature && (now - lastQuotaSentAtMs) < 5000) {
+        return false;
+      }
+      if (coreSig !== lastQuotaSignature && (now - lastQuotaSentAtMs) < 1200 && lastQuotaSentAtMs > 0) {
+        // Still allow updated values after 1.2s without flooding JNI
+      }
+      var bridge = getBridge();
+      var tok = getBridgeToken();
+      if (!bridge || !tok || typeof bridge.saveAccountQuotaSnapshot !== 'function') return false;
+      lastQuotaSignature = coreSig;
+      lastQuotaSentAtMs = now;
+      if (bridge.saveAccountQuotaSnapshot(tok, JSON.stringify(snap))) {
+        emitAccountsUpdated();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
 
   function getBridge() {
     return global.Android || global.AndroidBridge || null;
@@ -76,6 +228,7 @@ if (!global.__agAccountSwitcher) {
     }
     lastSyncedSignature = sig;
     var updated = parseJsonArray(bridge.syncCurrentAccount(getBridgeToken(), sig));
+    reportModelQuota(userStatus);
     emitAccountsUpdated();
     return updated;
   }
@@ -246,6 +399,19 @@ if (!global.__agAccountSwitcher) {
           }
         }, 'Active'));
       } else {
+        if (acc.bestAvailable) {
+          actions.push(React.createElement('span', {
+            key: 'best-badge',
+            style: {
+              fontSize: '11px',
+              fontWeight: 600,
+              padding: '2px 8px',
+              borderRadius: '9999px',
+              background: 'rgba(59,130,246,0.18)',
+              color: '#60a5fa'
+            }
+          }, 'Best available'));
+        }
         if (acc.healthy === false) {
           actions.push(React.createElement('span', {
             key: 'quota-badge',
@@ -281,13 +447,57 @@ if (!global.__agAccountSwitcher) {
         }
       }, 'Remove'));
 
+      var descNode = descText;
+      var qSnap = acc.quotaSnapshot;
+      if (qSnap && ((Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0) ||
+          (typeof qSnap.effectiveRemaining === 'number' && qSnap.effectiveRemaining >= 0))) {
+        var bucketList = (Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0)
+          ? qSnap.buckets.slice(0, 3)
+          : [{ label: 'Quota', remainingFraction: qSnap.effectiveRemaining, resetAtMs: qSnap.earliestResetAtMs || 0 }];
+        var barNodes = bucketList.map(function (b, idx) {
+          var pct = Math.round(Math.max(0, Math.min(1, b.remainingFraction || 0)) * 100);
+          var resetTxt = formatResetCountdown(b.resetAtMs || qSnap.earliestResetAtMs || 0);
+          var barColor = quotaBarColor(b.remainingFraction || 0);
+          return React.createElement('div', {
+            key: 'qbar-' + idx,
+            style: { display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '4px' }
+          },
+            React.createElement('div', {
+              style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', opacity: 0.85, gap: '8px' }
+            },
+              React.createElement('span', null, (b.label || 'Quota') + ' (' + pct + '%)'),
+              resetTxt ? React.createElement('span', { style: { opacity: 0.75 } }, resetTxt) : null
+            ),
+            React.createElement('div', {
+              style: {
+                height: '4px',
+                borderRadius: '9999px',
+                background: 'rgba(148,163,184,0.22)',
+                overflow: 'hidden'
+              }
+            }, React.createElement('div', {
+              style: {
+                height: '100%',
+                width: pct + '%',
+                borderRadius: '9999px',
+                background: barColor
+              }
+            }))
+          );
+        });
+        descNode = React.createElement('div', { style: { display: 'flex', flexDirection: 'column', width: '100%' } },
+          React.createElement('span', null, descText),
+          barNodes
+        );
+      }
+
       return React.createElement(OU, {
         key: acc.id,
         label: React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
           renderAvatar(React, Dgb, acc),
           React.createElement('div', { style: { fontWeight: 500, wordBreak: 'break-word' } }, titleText)
         ),
-        description: descText,
+        description: descNode,
         rightElement: React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, actions)
       });
     });
@@ -407,10 +617,13 @@ if (!global.__agAccountSwitcher) {
     } catch (_) {}
   };
 
+  global.__agReportModelQuota = reportModelQuota;
+
   global.__agAccountSwitcher = {
     syncProfile: syncProfile,
     renderSection: renderSection,
     renderScreen: renderScreen,
-    listAccounts: readSavedAccounts
+    listAccounts: readSavedAccounts,
+    extractQuotaSnapshot: extractQuotaSnapshot
   };
 }

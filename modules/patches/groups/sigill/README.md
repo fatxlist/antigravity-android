@@ -1,7 +1,7 @@
 # SIGILL Handler Patch Group
 
 ## Overview
-Binary patch module (`sigill_handler.py`) that patches Go's `rt_sigaction` routine to skip overwriting the `LD_PRELOAD` `SIGILL` (signal 4) handler used by `liblse_compat.so`.
+Binary patch modules (`sigill_handler.py` and `sigprocmask.py`) ensuring `liblse_compat.so` stays active: `sigill_handler` patches Go's `rt_sigaction` routine to skip overwriting the `LD_PRELOAD` `SIGILL` (signal 4) handler, and `sigprocmask` patches `posix_spawn` signal mask clearing (`and x9, x9, #~8` -> `mov x9, x9`) so child processes preserve `SIGILL` unblocked.
 
 ## Interface
 - `[sigill_handler.py:SCRIPT_DIR]` / `[sigill_handler.py:PATCHES_ROOT]` — module paths used to locate `modules/patches/engine`.

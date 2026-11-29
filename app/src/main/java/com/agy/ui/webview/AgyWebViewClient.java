@@ -58,11 +58,16 @@ public final class AgyWebViewClient extends WebViewClient {
         Log.i(TAG, "shouldOverrideUrlLoading url="
                 + SensitiveDataRedactor.safeUrl(uri.toString()));
         if (!request.isForMainFrame()) {
-            // The web UI intentionally embeds HTTPS previews and loopback HTTP
-            // dev-server previews. Keep those working while refusing arbitrary
-            // external HTTP, file/javascript/intent, and other non-web subframes.
+            // The web UI embeds HTTPS previews, loopback HTTP dev-server/sidecar previews,
+            // and inline blob:/data: artifact or chart frames inside subframes.
+            // Keep external HTTP and file/javascript/intent schemes blocked.
             String scheme = uri.getScheme();
-            if ("https".equalsIgnoreCase(scheme) || "about".equalsIgnoreCase(scheme)) {
+            if ("blob".equalsIgnoreCase(scheme)
+                    || "data".equalsIgnoreCase(scheme)
+                    || "about".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            if ("https".equalsIgnoreCase(scheme)) {
                 return false;
             }
             if ("http".equalsIgnoreCase(scheme) && isLoopbackHost(uri)) {
@@ -181,11 +186,15 @@ public final class AgyWebViewClient extends WebViewClient {
         if (url == null) {
             return null;
         }
+        int enginePort = bridge.getEnginePort();
         try {
-            return assetServer.intercept(context, Uri.parse(url), "GET", bridge.getEnginePort());
-        } catch (Exception e) {
-            return null;
+            WebResourceResponse asset = assetServer.intercept(context, Uri.parse(url), "GET", enginePort);
+            if (asset != null) {
+                return asset;
+            }
+        } catch (Exception ignored) {
         }
+        return sidecarProxy.interceptUrl(url, "GET", null, enginePort);
     }
 
     @Override

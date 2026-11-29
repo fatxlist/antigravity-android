@@ -15,14 +15,17 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "sigill"))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "resolv"))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "failfast"))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "pty_shell"))
+sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "sandbox"))
 
 import faccessat
 import fchmodat
 import pidfd
 import sigill_handler
+import sigprocmask
 import resolv_redirect
 import crash_suppressor
 import pty_shell
+import sandbox_bypass
 import reporter
 
 ACTIVE_MODULES = [
@@ -30,9 +33,11 @@ ACTIVE_MODULES = [
     fchmodat,
     pidfd,
     sigill_handler,
+    sigprocmask,
     resolv_redirect,
     crash_suppressor,
-    pty_shell
+    pty_shell,
+    sandbox_bypass,
 ]
 
 def sha256_bytes(b: bytes) -> str:

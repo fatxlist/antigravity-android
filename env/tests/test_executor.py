@@ -92,6 +92,7 @@ class TestDaemonExecutor(unittest.TestCase):
         os.makedirs(os.path.join(self.prefix_dir, "bin"), exist_ok=True)
         os.makedirs(os.path.join(self.home_dir, "logs"), exist_ok=True)
 
+        self._orig_sched_resolv = scheduler.RESOLV_CONF_PATH
         self._orig = {
             "PREFIX": executor.PREFIX,
             "HOME": executor.HOME,
@@ -112,6 +113,7 @@ class TestDaemonExecutor(unittest.TestCase):
         executor.BASH_BIN = os.path.join(self.prefix_dir, "bin", "bash")
         executor.RISH_BIN = os.path.join(self.prefix_dir, "bin", "rish")
         executor.AGY_APPLICATION_ID = executor.application_id_from_prefix(self.prefix_dir)
+        scheduler.RESOLV_CONF_PATH = os.path.join(self.home_dir, "etc", "resolv.conf")
 
         _MockConnectRpcHandler.recorded_requests = []
         _MockConnectRpcHandler.fail_mode = False
@@ -123,6 +125,7 @@ class TestDaemonExecutor(unittest.TestCase):
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
+        scheduler.RESOLV_CONF_PATH = self._orig_sched_resolv
         for k, v in self._orig.items():
             setattr(executor, k, v)
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
@@ -459,6 +462,71 @@ class TestDaemonExecutor(unittest.TestCase):
         # Imminent delay task -> wakes in ~4s
         tasks = [{"enabled": True, "trigger": {"type": "delay", "run_at": now + 4.0}}]
         self.assertAlmostEqual(scheduler._compute_sleep_seconds(tasks, now, {}), 4.0)
+
+    def test_guard_resolv_conf_preserves_vpn_dns_and_restores_missing(self):
+        resolv_path = scheduler.RESOLV_CONF_PATH
+        os.makedirs(os.path.dirname(resolv_path), exist_ok=True)
+        vpn_content = "options timeout:2 attempts:3\nnameserver 10.8.0.1\n"
+        with open(resolv_path, "w", encoding="utf-8") as f:
+            f.write(vpn_content)
+
+        state = {}
+        scheduler._guard_resolv_conf(state)
+        with open(resolv_path, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), vpn_content)
+
+        # Missing or empty resolv.conf gets clean fallback without rotate
+        with open(resolv_path, "w", encoding="utf-8") as f:
+            f.write("options timeout:2 attempts:3\n")
+        state.clear()
+        scheduler._guard_resolv_conf(state)
+        with open(resolv_path, "r", encoding="utf-8") as f:
+            restored = f.read()
+        self.assertIn("nameserver 1.1.1.1", restored)
+        self.assertIn("nameserver 8.8.8.8", restored)
+        self.assertNotIn("rotate", restored)
+
+        os.remove(resolv_path)
+        state.clear()
+        scheduler._guard_resolv_conf(state)
+        self.assertTrue(os.path.isfile(resolv_path))
+        with open(resolv_path, "r", encoding="utf-8") as f:
+            self.assertIn("nameserver 1.1.1.1", f.read())
+
+    def test_doze_alarm_compute_and_gateway_sync(self):
+        now = 1700000000.0
+        self.assertEqual(scheduler._compute_next_alarm_epoch_ms([], now=now), 0)
+
+        tasks = [
+            {"id": "disabled", "enabled": False, "trigger": {"type": "delay", "run_at": now + 10}},
+            {"id": "iv", "enabled": True, "trigger": {"type": "interval", "interval_sec": 300, "last_run": now - 100}},
+            {"id": "once", "enabled": True, "trigger": {"type": "once", "run_at": now + 120}},
+        ]
+        # earliest is now + 120s (< now + 200s from interval)
+        self.assertEqual(scheduler._compute_next_alarm_epoch_ms(tasks, now=now), int((now + 120.0) * 1000))
+
+        _MockConnectRpcHandler.recorded_requests = []
+        _MockConnectRpcHandler.fail_mode = False
+        logs_dir = os.path.join(self.home_dir, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
+        with open(os.path.join(logs_dir, "gateway.port"), "w", encoding="utf-8") as f:
+            f.write(str(self.port))
+        with open(os.path.join(logs_dir, "gateway.token"), "w", encoding="utf-8") as f:
+            f.write("gw-tok-doze")
+
+        state = {}
+        target_ms = int((now + 120.0) * 1000)
+        self.assertTrue(scheduler._sync_doze_alarm(state, target_ms, now=now))
+        # Repeated close timestamp (<5s drift) should hit cache without duplicate HTTP call
+        self.assertFalse(scheduler._sync_doze_alarm(state, target_ms + 1000, now=now + 1))
+        # Meaningful change (e.g. cancelled -> 0) syncs again
+        self.assertTrue(scheduler._sync_doze_alarm(state, 0, now=now + 2))
+
+        gw_reqs = [r for r in _MockConnectRpcHandler.recorded_requests if r["path"] == "/gateway"]
+        self.assertEqual(len(gw_reqs), 2)
+        self.assertEqual(gw_reqs[0]["body"]["command"], "daemon_alarm_sync")
+        self.assertEqual(gw_reqs[0]["body"]["payload"]["trigger_at_ms"], target_ms)
+        self.assertEqual(gw_reqs[1]["body"]["payload"]["trigger_at_ms"], 0)
 
 
 if __name__ == "__main__":

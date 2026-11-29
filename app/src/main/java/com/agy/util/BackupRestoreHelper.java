@@ -52,7 +52,15 @@ public final class BackupRestoreHelper {
             "gateway.token",
             "core.state.json",
             "approvals.json",
-            "sync-github.json"
+            "sync-github.json",
+            "plugin-secrets.json",
+            "plugin_secrets.json",
+            "credentials.json",
+            "credential-user-scope",
+            ".env",
+            ".env.local",
+            ".npmrc",
+            ".netrc"
     ));
 
     private BackupRestoreHelper() {
@@ -112,6 +120,7 @@ public final class BackupRestoreHelper {
             if (scopes.contains("skills")) {
                 addTree(zos, new File(filesDir, ".gemini/config/skills"), "skills/config/", fileCount, totalBytes, MAX_PROJECT_BYTES);
                 addTree(zos, new File(filesDir, ".gemini/skills"), "skills/user/", fileCount, totalBytes, MAX_PROJECT_BYTES);
+                addTree(zos, new File(filesDir, ".agents/skills"), "skills/agents/", fileCount, totalBytes, MAX_PROJECT_BYTES);
             }
             if (scopes.contains("conversations")) {
                 addTree(zos, new File(filesDir, ".gemini/antigravity-app/conversations"), "conversations/db/", fileCount, totalBytes, MAX_PROJECT_BYTES);
@@ -121,6 +130,7 @@ public final class BackupRestoreHelper {
                 addSingleIfSafe(zos, new File(filesDir, ".gemini/config/mcp_config.json"), "configs/mcp_config.json", fileCount, totalBytes);
                 addSingleIfSafe(zos, new File(filesDir, ".gemini/config/AGENTS.md"), "configs/AGENTS.md", fileCount, totalBytes);
                 addSingleIfSafe(zos, new File(filesDir, ".gemini/antigravity-app/mcp_config.json"), "configs/app_mcp_config.json", fileCount, totalBytes);
+                addTree(zos, new File(filesDir, ".gemini/config/plugins"), "configs/plugins/", fileCount, totalBytes, MAX_PROJECT_BYTES);
             }
             if (scopes.contains("projects") && projectsDir != null && projectsDir.isDirectory()) {
                 addTree(zos, projectsDir, "projects/", fileCount, totalBytes, MAX_PROJECT_BYTES);
@@ -232,6 +242,9 @@ public final class BackupRestoreHelper {
         } else if (entryName.startsWith("skills/user/")) {
             root = new File(filesDir, ".gemini/skills");
             rel = entryName.substring("skills/user/".length());
+        } else if (entryName.startsWith("skills/agents/")) {
+            root = new File(filesDir, ".agents/skills");
+            rel = entryName.substring("skills/agents/".length());
         } else if (entryName.startsWith("conversations/db/")) {
             root = new File(filesDir, ".gemini/antigravity-app/conversations");
             rel = entryName.substring("conversations/db/".length());
@@ -247,6 +260,9 @@ public final class BackupRestoreHelper {
         } else if ("configs/app_mcp_config.json".equals(entryName)) {
             root = new File(filesDir, ".gemini/antigravity-app");
             rel = "mcp_config.json";
+        } else if (entryName.startsWith("configs/plugins/")) {
+            root = new File(filesDir, ".gemini/config/plugins");
+            rel = entryName.substring("configs/plugins/".length());
         } else if (entryName.startsWith("projects/") && projectsDir != null) {
             root = projectsDir;
             rel = entryName.substring("projects/".length());
@@ -266,10 +282,21 @@ public final class BackupRestoreHelper {
     }
 
     private static boolean isExcludedSecret(String fileName) {
-        if (fileName == null) {
+        if (fileName == null || fileName.isEmpty()) {
             return true;
         }
-        return EXCLUDED_SECRET_NAMES.contains(fileName.toLowerCase(Locale.US));
+        String lower = fileName.toLowerCase(Locale.US);
+        if (EXCLUDED_SECRET_NAMES.contains(lower)) {
+            return true;
+        }
+        if (lower.startsWith(".env.")) {
+            return true;
+        }
+        if (lower.endsWith(".key") || lower.endsWith(".pem") || lower.endsWith(".p12")
+                || lower.endsWith(".jks") || lower.endsWith(".keystore")) {
+            return true;
+        }
+        return lower.contains("secret") || lower.contains("token");
     }
 
     private static void addSingleIfSafe(ZipOutputStream zos, File src, String zipPath,
@@ -597,7 +624,7 @@ public final class BackupRestoreHelper {
             return 0;
         }
         Set<String> names = new HashSet<>();
-        for (String rel : new String[]{".gemini/config/skills", ".gemini/skills"}) {
+        for (String rel : new String[]{".gemini/config/skills", ".gemini/skills", ".agents/skills"}) {
             File d = new File(filesDir, rel);
             File[] list = d.listFiles();
             if (list != null) {

@@ -1,6 +1,5 @@
 package com.agy.ui.webview;
 
-import android.net.Uri;
 import android.util.Log;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -14,7 +13,9 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +28,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * rules withhold cookies set by http://localhost iframes embedded inside the
  * https://127.0.0.1 core UI, causing sidecar gateways to return 401 for CSS,
  * JS, and API subresources. This proxy captures Set-Cookie across 200 and 3xx
- * responses per loopback port and replays them on subsequent GET/HEAD requests,
+ * responses per loopback port, captures `?token=` parameters, and replays
+ * cookies plus `X-Sidecar-Token` on subsequent GET/HEAD requests while
  * preserving streaming SSE (text/event-stream) responses.
  */
 public final class LoopbackSidecarProxy {
@@ -41,27 +43,81 @@ public final class LoopbackSidecarProxy {
 
     private final ConcurrentHashMap<Integer, ConcurrentHashMap<String, String>> cookiesByPort =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, String> portTokens =
+            new ConcurrentHashMap<>();
+
+    public void reset() {
+        cookiesByPort.clear();
+        portTokens.clear();
+    }
 
     public WebResourceResponse intercept(WebResourceRequest request, int coreEnginePort) {
         if (request == null || request.getUrl() == null) {
             return null;
         }
-        String method = request.getMethod();
+        return interceptUrl(request.getUrl().toString(), request.getMethod(),
+                request.getRequestHeaders(), coreEnginePort);
+    }
+
+    public WebResourceResponse interceptUrl(String rawUrl, String method,
+                                            Map<String, String> reqHeaders, int coreEnginePort) {
+        ProxyOutcome outcome = fetchUpstream(rawUrl, method, reqHeaders, coreEnginePort);
+        if (outcome == null) {
+            return null;
+        }
+        return new WebResourceResponse(
+                outcome.mimeType,
+                outcome.encoding,
+                outcome.status,
+                outcome.reason,
+                outcome.respHeaders,
+                outcome.bodyStream);
+    }
+
+    public static final class ProxyOutcome {
+        public final String mimeType;
+        public final String encoding;
+        public final int status;
+        public final String reason;
+        public final Map<String, String> respHeaders;
+        public final InputStream bodyStream;
+
+        public ProxyOutcome(String mimeType, String encoding, int status, String reason,
+                            Map<String, String> respHeaders, InputStream bodyStream) {
+            this.mimeType = mimeType;
+            this.encoding = encoding;
+            this.status = status;
+            this.reason = reason;
+            this.respHeaders = respHeaders;
+            this.bodyStream = bodyStream;
+        }
+    }
+
+    public ProxyOutcome fetchUpstream(String rawUrl, String method,
+                                      Map<String, String> reqHeaders, int coreEnginePort) {
+        if (rawUrl == null || rawUrl.isEmpty()) {
+            return null;
+        }
         if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
             return null;
         }
-        Uri uri = request.getUrl();
+        URI uri;
+        try {
+            uri = URI.create(rawUrl);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
         if (!isEligibleSidecarUri(uri, coreEnginePort)) {
             return null;
         }
 
         final int port = uri.getPort();
         final String originalHost = uri.getHost();
-        final Map<String, String> reqHeaders = request.getRequestHeaders();
         final boolean requestExpectsSse = acceptsEventStream(reqHeaders);
 
-        Uri currentUri = uri;
+        URI currentUri = uri;
         for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+            captureQueryToken(currentUri, port);
             HttpURLConnection conn = null;
             boolean handedOffStream = false;
             try {
@@ -75,13 +131,14 @@ public final class LoopbackSidecarProxy {
 
                 copyRequestHeaders(conn, reqHeaders, originalHost, port);
                 attachCookies(conn, reqHeaders, port);
+                attachSidecarToken(conn, reqHeaders, port);
 
                 int status = conn.getResponseCode();
                 captureSetCookies(conn, port);
 
                 if (isRedirectStatus(status)) {
                     String location = conn.getHeaderField("Location");
-                    Uri nextUri = resolveSamePortRedirect(currentUri, location, port);
+                    URI nextUri = resolveSamePortRedirect(currentUri, location, port);
                     if (nextUri != null && hop < MAX_REDIRECT_HOPS) {
                         drainAndDisconnect(conn);
                         currentUri = nextUri;
@@ -90,7 +147,7 @@ public final class LoopbackSidecarProxy {
                 }
 
                 String rawContentType = conn.getContentType();
-                String mimeType = extractMimeType(rawContentType, currentUri.getPath());
+                String mimeType = extractMimeType(rawContentType, currentUri.getRawPath());
                 String encoding = extractCharset(rawContentType, mimeType);
                 boolean isSse = "text/event-stream".equalsIgnoreCase(mimeType);
                 if (isSse) {
@@ -118,12 +175,12 @@ public final class LoopbackSidecarProxy {
                     }
                 }
 
-                return new WebResourceResponse(mimeType, encoding, status, reason, respHeaders, bodyStream);
+                return new ProxyOutcome(mimeType, encoding, status, reason, respHeaders, bodyStream);
             } catch (IOException e) {
                 if (conn != null && !handedOffStream) {
                     conn.disconnect();
                 }
-                Log.w(TAG, "loopback proxy failed for port=" + port + " path=" + currentUri.getPath()
+                Log.w(TAG, "loopback proxy failed for port=" + port + " path=" + currentUri.getRawPath()
                         + ": " + e.getMessage());
                 return null;
             } catch (Throwable t) {
@@ -137,8 +194,8 @@ public final class LoopbackSidecarProxy {
         return null;
     }
 
-    private static boolean isEligibleSidecarUri(Uri uri, int coreEnginePort) {
-        if (uri == null || uri.getUserInfo() != null) {
+    static boolean isEligibleSidecarUri(URI uri, int coreEnginePort) {
+        if (uri == null || uri.getRawUserInfo() != null) {
             return false;
         }
         if (!"http".equalsIgnoreCase(uri.getScheme())) {
@@ -172,19 +229,74 @@ public final class LoopbackSidecarProxy {
         return activeGw > 0 && port == activeGw;
     }
 
-    private static URL toLoopbackUrl(Uri uri, String host, int port) throws IOException {
+    private static URL toLoopbackUrl(URI uri, String host, int port) throws IOException {
         String safeHost = "127.0.0.1".equals(host) ? "127.0.0.1" : "localhost";
-        String encodedPath = uri.getEncodedPath();
+        String encodedPath = uri.getRawPath();
         if (encodedPath == null || encodedPath.isEmpty()) {
             encodedPath = "/";
         }
-        String encodedQuery = uri.getEncodedQuery();
+        String encodedQuery = uri.getRawQuery();
         StringBuilder sb = new StringBuilder();
         sb.append("http://").append(safeHost).append(':').append(port).append(encodedPath);
         if (encodedQuery != null) {
             sb.append('?').append(encodedQuery);
         }
         return new URL(sb.toString());
+    }
+
+    private void captureQueryToken(URI uri, int port) {
+        String token = extractSidecarTokenFromQuery(uri != null ? uri.getRawQuery() : null);
+        if (token != null && !token.isEmpty()) {
+            if (portTokens.size() >= MAX_TRACKED_PORTS && !portTokens.containsKey(port)) {
+                portTokens.clear();
+            }
+            portTokens.put(port, token);
+        }
+    }
+
+    public static String extractSidecarTokenFromQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return null;
+        }
+        String[] pairs = rawQuery.split("&");
+        for (String pair : pairs) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = pair.substring(0, eq);
+            if ("token".equals(key)) {
+                String rawVal = pair.substring(eq + 1);
+                if (rawVal.isEmpty()) {
+                    return null;
+                }
+                try {
+                    String decoded = URLDecoder.decode(rawVal, "UTF-8").trim();
+                    return decoded.isEmpty() ? null : decoded;
+                } catch (Exception ignored) {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void attachSidecarToken(HttpURLConnection conn, Map<String, String> reqHeaders, int port) {
+        if (reqHeaders != null) {
+            for (String key : reqHeaders.keySet()) {
+                if ("X-Sidecar-Token".equalsIgnoreCase(key)) {
+                    return;
+                }
+            }
+        }
+        String token = portTokens.get(port);
+        if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("X-Sidecar-Token", token);
+        }
+    }
+
+    String getCachedTokenForPort(int port) {
+        return portTokens.get(port);
     }
 
     private static void copyRequestHeaders(HttpURLConnection conn, Map<String, String> headers,
@@ -330,7 +442,7 @@ public final class LoopbackSidecarProxy {
         return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
     }
 
-    private static Uri resolveSamePortRedirect(Uri currentUri, String location, int port) {
+    private static URI resolveSamePortRedirect(URI currentUri, String location, int port) {
         if (location == null || location.trim().isEmpty()) {
             return null;
         }
@@ -338,11 +450,11 @@ public final class LoopbackSidecarProxy {
         try {
             if (loc.startsWith("/")) {
                 String host = currentUri.getHost() != null ? currentUri.getHost() : "localhost";
-                return Uri.parse("http://" + host + ":" + port + loc);
+                return URI.create("http://" + host + ":" + port + loc);
             }
-            Uri parsed = Uri.parse(loc);
+            URI parsed = URI.create(loc);
             if ("http".equalsIgnoreCase(parsed.getScheme())
-                    && parsed.getUserInfo() == null
+                    && parsed.getRawUserInfo() == null
                     && parsed.getPort() == port
                     && ("localhost".equalsIgnoreCase(parsed.getHost())
                         || "127.0.0.1".equals(parsed.getHost()))) {

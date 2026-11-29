@@ -22,6 +22,11 @@
       "expected": 1
     },
     {
+      "name": "sigprocmask",
+      "description": "Keep SIGILL (bit 3) unmasked across posix_spawn rt_sigprocmask",
+      "expected": 1
+    },
+    {
       "name": "resolv",
       "description": "Redirect /etc/resolv.conf",
       "expected": 1
@@ -37,6 +42,11 @@
     {
       "name": "pty_shell",
       "description": "Retarget hardcoded PTY shell path: /bin/bash -> /bin///sh to use Android /system/bin/sh",
+      "expected": 1
+    },
+    {
+      "name": "sandbox",
+      "description": "Disable desktop bwrap command sandboxing via RunCommandHandler.isSandboxEnabled",
       "expected": 1
     }
   ]

@@ -11,6 +11,7 @@ import glob
 import json
 import time
 import threading
+import urllib.request
 from datetime import datetime
 
 from .executor import (
@@ -19,6 +20,7 @@ from .executor import (
     load_tasks,
     save_tasks,
     execute_action_async,
+    _resolve_gateway_config,
     HOME,
     PID_FILE,
     TASKS_FILE,
@@ -41,28 +43,37 @@ def _post_gateway_notification(title, message, tag="agy_turn_done", channel="agy
 
 
 def _guard_resolv_conf(state):
-    """Ensure NetworkConfigWriter never leaves resolv.conf without 1.1.1.1 / 8.8.8.8."""
+    """Ensure etc/resolv.conf has at least one nameserver without overwriting VPN DNS."""
     try:
-        st = os.stat(RESOLV_CONF_PATH)
-        if st.st_mtime == state.get("resolv_mtime"):
+        try:
+            st = os.stat(RESOLV_CONF_PATH)
+        except OSError:
+            st = None
+
+        if st is not None and st.st_mtime == state.get("resolv_mtime"):
             return
-        with open(RESOLV_CONF_PATH, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read()
-        if "1.1.1.1" not in content or "timeout:1 attempts:1" in content:
-            lines = [
-                l.strip() for l in content.splitlines()
-                if l.strip().startswith("nameserver ") and "1.1.1.1" not in l and "8.8.8.8" not in l
-            ]
-            new_lines = [
-                "options timeout:2 attempts:3 rotate",
+
+        content = ""
+        if st is not None:
+            with open(RESOLV_CONF_PATH, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+
+        has_valid_nameserver = any(
+            re.match(r"^nameserver\s+\S+", line.strip())
+            for line in content.splitlines()
+        )
+        if not has_valid_nameserver:
+            os.makedirs(os.path.dirname(RESOLV_CONF_PATH), exist_ok=True)
+            fallback_lines = [
+                "options timeout:2 attempts:3",
                 "nameserver 1.1.1.1",
                 "nameserver 8.8.8.8",
-            ] + lines
+            ]
             tmp_path = RESOLV_CONF_PATH + ".agy_tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write("\n".join(new_lines) + "\n")
+                f.write("\n".join(fallback_lines) + "\n")
             os.replace(tmp_path, RESOLV_CONF_PATH)
-            log("Restored resilient DNS fallback (1.1.1.1, 8.8.8.8) in etc/resolv.conf")
+            log("Populated fallback DNS (1.1.1.1, 8.8.8.8) in empty/missing etc/resolv.conf")
         state["resolv_mtime"] = os.stat(RESOLV_CONF_PATH).st_mtime
     except Exception:
         pass
@@ -361,6 +372,95 @@ def _compute_sleep_seconds(tasks, now, watcher_state=None):
     return max(2.0, min(30.0, wait_sec))
 
 
+def _next_cron_epoch_sec(cron_expr, now_ts):
+    if not cron_expr or not isinstance(cron_expr, str):
+        return None
+    base_min = (int(now_ts // 60) + 1) * 60
+    for offset in range(1440):
+        cand_ts = base_min + offset * 60
+        if matches_cron(cron_expr, datetime.fromtimestamp(cand_ts)):
+            return float(cand_ts)
+    # Weekly / day-of-week crons may not match within 24h; search remaining 6 days cleanly.
+    for offset in range(1440, 7 * 1440, 1):
+        cand_ts = base_min + offset * 60
+        if matches_cron(cron_expr, datetime.fromtimestamp(cand_ts)):
+            return float(cand_ts)
+    return None
+
+
+def _compute_next_alarm_epoch_ms(tasks, now=None):
+    """Return the earliest upcoming due task timestamp in epoch ms, or 0 if none enabled."""
+    if not tasks:
+        return 0
+    now_ts = time.time() if now is None else float(now)
+    earliest = None
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        if not task.get("enabled", True) or task.get("paused", False):
+            continue
+        trigger = task.get("trigger") or {}
+        ttype = trigger.get("type", "delay")
+        cand = None
+        if ttype in ("once", "delay"):
+            run_at = float(trigger.get("run_at", 0) or 0)
+            if run_at > 0:
+                cand = max(now_ts + 1.0, run_at)
+        elif ttype == "interval":
+            interval = max(5.0, float(trigger.get("interval_sec", 300) or 300))
+            last_run = float(trigger.get("last_run", 0) or 0)
+            cand = max(now_ts + 1.0, (last_run + interval) if last_run > 0 else (now_ts + interval))
+        elif ttype == "cron":
+            cand = _next_cron_epoch_sec(trigger.get("cron", ""), now_ts)
+        elif ttype in ("watch_file", "github_pr", "github_issue", "battery"):
+            default_iv = 15 if ttype == "watch_file" else 180
+            interval = max(5.0, float(trigger.get("interval_sec", default_iv) or default_iv))
+            last_check = float(trigger.get("last_check_ts", 0) or 0)
+            cand = max(now_ts + 1.0, (last_check + interval) if last_check > 0 else (now_ts + interval))
+        if cand is not None and (earliest is None or cand < earliest):
+            earliest = cand
+    return int(earliest * 1000) if earliest is not None else 0
+
+
+def _sync_doze_alarm(state, next_epoch_ms, now=None):
+    """Push next wakeup timestamp to SystemGatewayServer (`daemon_alarm_sync`) when changed."""
+    if state is None:
+        state = {}
+    next_ms = max(0, int(next_epoch_ms or 0))
+    prev_ms = state.get("_last_alarm_ms")
+    now_ms = int((time.time() if now is None else float(now)) * 1000)
+    if prev_ms is not None:
+        if next_ms == 0 and prev_ms == 0:
+            return False
+        if next_ms > 0 and prev_ms > 0 and now_ms < prev_ms and abs(next_ms - prev_ms) < 5000:
+            return False
+
+    port, token = _resolve_gateway_config()
+    if not port or not token:
+        return False
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/gateway",
+        data=json.dumps({"command": "daemon_alarm_sync", "payload": {"trigger_at_ms": next_ms}}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Agy-Gateway-Token": token,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+            if data.get("ok"):
+                state["_last_alarm_ms"] = next_ms
+                return True
+    except Exception:
+        return False
+    return False
+
+
 def daemon_loop():
     """Main scheduler ticking loop."""
     log("Antigravity background micro-daemon loop started (with DNS guard & turn notifier).")
@@ -481,6 +581,7 @@ def daemon_loop():
                     cached_stat = None
 
             sleep_sec = _compute_sleep_seconds(tasks, now, watcher_state)
+            _sync_doze_alarm(watcher_state, _compute_next_alarm_epoch_ms(tasks, now), now=now)
 
         except Exception as e:
             log(f"Daemon scheduler error: {e}")

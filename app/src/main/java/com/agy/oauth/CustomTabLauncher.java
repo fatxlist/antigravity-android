@@ -59,9 +59,10 @@ public final class CustomTabLauncher {
         if (context == null || url == null || url.trim().isEmpty()) {
             return false;
         }
+        final String rewritten = GoogleOAuthUrlRewriter.ensureAccountChooser(url.trim());
         final Uri uri;
         try {
-            uri = Uri.parse(url.trim());
+            uri = Uri.parse(rewritten);
         } catch (Exception e) {
             Log.e(TAG, "bad url: " + SensitiveDataRedactor.safeUrl(url), e);
             return false;

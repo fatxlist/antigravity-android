@@ -19,7 +19,8 @@ modules/patches/
 │   └── patch_context.py     # Модель контекста выполнения
 ├── groups/                  # Функциональные группы патчей
 │   ├── syscalls/            # Замена seccomp-блокируемых faccessat2/fchmodat2/pidfd_open
-│   ├── sigill/              # Защита обработчика SIGILL (для liblse_compat)
+│   ├── sigill/              # Защита обработчика SIGILL (sigill_handler) и POSIX spawn sigprocmask (для liblse_compat)
+│   ├── sandbox/             # Нейтрализация isSandboxEnabled (bwrap не поддерживается на Android)
 │   ├── resolv/              # Редирект /etc/resolv.conf и /etc/hosts на относительные пути
 │   ├── failfast/            # Подавление проверок CPU ARMv8.0-A и preinit atomic
 │   └── pty_shell/           # Retarget PTY shell path (/bin/bash -> /bin///sh)
@@ -40,7 +41,8 @@ modules/patches/
 | **syscalls** | `faccessat` | `syscall.faccessat2` (sys_439: `0xd28036e0`) | Ретаргетинг на `faccessat` (sys_48: `0xd2800600`) |
 | **syscalls** | `fchmodat` | `syscall.fchmodat2` (sys_452: `0xd2803880`) | Ретаргетинг на `fchmodat` (sys_53: `0xd28006a0`) |
 | **syscalls** | `pidfd` | `pidfd_open` (sys_434 / `0x1b2` в `MOV W8, #imm`) | Динамический масочный матч + ретаргетинг на `ENOSYS` (`38`) для Android 7–9 |
-| **sigill** | `sigill_handler` | Вызов `rt_sigaction` в рантайме Go | Игнорирование сигнала `SIGILL` (4) для сохранения обработчика `liblse_compat.so` |
+| **sigill** | `sigill_handler`, `sigprocmask` | `rt_sigaction` и `posix_spawn` sigset в рантайме Go | Игнорирование `SIGILL` (4) / сохранение бита 3 (`SIGILL`) в sigmask для сохранения обработчика `liblse_compat.so` |
+| **sandbox** | `sandbox_bypass` | `isSandboxEnabled` в Go pclntab (динамический старт `.text`) | Замена на `mov w0, #0; ret` (отключение Linux bubblewrap sandbox в Android) |
 | **resolv** | `resolv_redirect` | Строки `/etc/resolv.conf` (16 байт) и `/etc/hosts` (10 байт) | Замена на `etc//resolv.conf` и `etc//hosts` без изменения длины (с фильтрацией ложных совпадений) |
 | **failfast** | `crash_suppressor` | Динамическое масочное `.text`-сканирование (AArch64-опкоды без привязки к смещениям) CPU feature check и 24/28-байтного preinit atomic | Замена на `REPLACEMENT_CPU` (`b +0x64` + NOP) и `ATOMIC_PATCHED_TAIL` (`ldr`/`str` с сохранением префикса `ADRP+ADD`) для ARMv8.0-A |
 | **pty_shell** | `pty_shell` | Строка `/bin/bash` (9 байт) | Замена на `/bin///sh` без изменения длины для совместимости PTY spawner с Android |

@@ -575,6 +575,44 @@ def _inject_swipe_dom_perf(content):
     return patched, True
 
 
+def _force_plugin_auth_redirect_mode(content):
+    """Force PLUGIN_AUTH_SIGN_IN_MODE_REDIRECT (1) so plugin OAuth avoids redirect_uri_mismatch."""
+    already_re = re.compile(
+        rf"function\s+({IDENT_RE})\(({IDENT_RE})\)\{{return 1\}}"
+    )
+    pattern = re.compile(
+        rf"function\s+({IDENT_RE})\(({IDENT_RE})\)\{{"
+        rf"\2=\2\?\.host;return\s+\2!==void 0&&\("
+        rf"{IDENT_RE}\({IDENT_RE}\.Web,\2\)\|\|{IDENT_RE}\({IDENT_RE}\.Extension\.Cider,\2\)"
+        rf"\)\?2:1\}}"
+    )
+    matches = list(pattern.finditer(content))
+    if not matches:
+        if already_re.search(content):
+            print("[web-patch] Plugin auth sign-in mode already forced to redirect (1)")
+        else:
+            print(
+                "[web-patch] WARNING: plugin auth sign-in mode anchor not matched; skipping.",
+                file=sys.stderr,
+            )
+        return content, False
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 plugin auth mode match, got {len(matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    patched = (
+        content[: m.start()]
+        + f"function {m.group(1)}({m.group(2)}){{return 1}}"
+        + content[m.end() :]
+    )
+    print(f"[web-patch] Forced plugin OAuth redirect mode (fn={m.group(1)})")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -592,6 +630,7 @@ def patch_main(file_path):
         _disable_desktop_sandbox,
         _inject_terminal_swipe_ignore,
         _inject_swipe_dom_perf,
+        _force_plugin_auth_redirect_mode,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

@@ -33,6 +33,7 @@ import com.agy.bridge.AgentNotifications;
 import com.agy.bridge.AndroidBridge;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
+import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.oauth.OAuthManager;
 import com.agy.oauth.OAuthTokenStore;
@@ -75,6 +76,7 @@ public class MainActivity extends Activity
     public static final int REQUEST_POST_NOTIFICATIONS = 1005;
     private static final String PREF_ASKED_NOTIFICATIONS = "asked_post_notifications";
     private static final long SPLASH_TIMEOUT_MS = 60000;
+    private static final long BACKGROUND_IDLE_GRACE_MS = 15000L;
 
     public static volatile MainActivity activeActivity;
 
@@ -133,6 +135,29 @@ public class MainActivity extends Activity
         }
     };
 
+    private final Runnable idleBackgroundPauseTask = new Runnable() {
+        @Override
+        public void run() {
+            if (destroying || activityResumed || webViewHost == null || webViewPaused) {
+                return;
+            }
+            if (shouldKeepWebViewAlive()) {
+                return;
+            }
+            WebView wv = webViewHost.getWebView();
+            AppLifecycle.setRendererPriority(wv, false);
+            AppLifecycle.pause(wv);
+            webViewPaused = true;
+            logStartup("idleBackgroundPause paused=true");
+        }
+    };
+
+    private boolean shouldKeepWebViewAlive() {
+        return VoiceForegroundService.isActive()
+                || (webViewHost != null && webViewHost.hasPendingAudioPermissionRequest())
+                || NativeAgentStateObserver.hasActiveAgents();
+    }
+
     private final Runnable coreStateListener = new Runnable() {
         @Override
         public void run() {
@@ -146,6 +171,26 @@ public class MainActivity extends Activity
             if (activityResumed) {
                 watchCore();
             }
+        }
+    };
+
+    private final Runnable networkChangeListener = new Runnable() {
+        @Override
+        public void run() {
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (destroying || !uiReady || webViewHost == null) {
+                        return;
+                    }
+                    WebView wv = webViewHost.getWebView();
+                    if (wv != null && !webViewPaused) {
+                        wv.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('agy:host-resume',{detail:{reason:'network'}}));",
+                                null);
+                    }
+                }
+            });
         }
     };
 
@@ -356,6 +401,24 @@ public class MainActivity extends Activity
             }
         };
         VoiceForegroundService.setStateListener(voiceServiceStateListener);
+        NativeAgentStateObserver.setActiveStateListener(new NativeAgentStateObserver.ActiveStateListener() {
+            @Override
+            public void onActiveStateChanged(final boolean hasActiveAgents) {
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        handler.removeCallbacks(idleBackgroundPauseTask);
+                        if (destroying || activityResumed || hasActiveAgents) {
+                            return;
+                        }
+                        if (webViewHost != null && !webViewPaused && !shouldKeepWebViewAlive()) {
+                            handler.postDelayed(idleBackgroundPauseTask, BACKGROUND_IDLE_GRACE_MS);
+                        }
+                    }
+                });
+            }
+        });
+        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
 
         handleSharedIntent(getIntent());
         handleNotificationIntent(getIntent());
@@ -819,6 +882,17 @@ public class MainActivity extends Activity
         wv.evaluateJavascript(js, null);
     }
 
+    /** Evaluates JavaScript in the host WebView on the main thread when available. */
+    public void evaluateBridgeScript(String js) {
+        if (destroying || js == null || js.isEmpty() || webViewHost == null) {
+            return;
+        }
+        WebView wv = webViewHost.getWebView();
+        if (wv != null) {
+            wv.evaluateJavascript(js, null);
+        }
+    }
+
     private void notifyExtraKeysVisibilityChanged(boolean visible) {
         WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
         if (wv == null) {
@@ -914,7 +988,10 @@ public class MainActivity extends Activity
         activityResumed = false;
         uiReady = false;
         CoreRuntimeState.removeStateListener(coreStateListener);
+        NativeAgentStateObserver.setActiveStateListener(null);
+        com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
+        handler.removeCallbacks(idleBackgroundPauseTask);
         handler.removeCallbacks(splashDeadlineTask);
         handler.removeCallbacks(splashWatchdog);
         dismissLocalPreview();
@@ -1023,13 +1100,19 @@ public class MainActivity extends Activity
             awaitingStorageSettingsReturn = false;
         }
         CoreRuntimeState.removeStateListener(coreStateListener);
+        com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
+        handler.removeCallbacks(idleBackgroundPauseTask);
         handler.removeCallbacks(splashDeadlineTask);
-        boolean keepWebViewAlive = VoiceForegroundService.isActive()
-                || (webViewHost != null && webViewHost.hasPendingAudioPermissionRequest());
-        if (webViewHost != null && !keepWebViewAlive) {
-            AppLifecycle.pause(webViewHost.getWebView());
-            webViewPaused = true;
+        if (webViewHost != null) {
+            WebView wv = webViewHost.getWebView();
+            if (shouldKeepWebViewAlive()) {
+                AppLifecycle.setRendererPriority(wv, true);
+            } else {
+                AppLifecycle.setRendererPriority(wv, false);
+                AppLifecycle.pause(wv);
+                webViewPaused = true;
+            }
         }
         logStartup("onPause paused=" + webViewPaused);
         super.onPause();
@@ -1049,12 +1132,15 @@ public class MainActivity extends Activity
         activeActivity = this;
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
+        handler.removeCallbacks(idleBackgroundPauseTask);
         if (webViewHost != null) {
+            WebView wv = webViewHost.getWebView();
+            AppLifecycle.setRendererPriority(wv, true);
             if (webViewPaused) {
-                AppLifecycle.resume(webViewHost.getWebView());
+                AppLifecycle.resume(wv);
                 webViewPaused = false;
             } else {
-                AppLifecycle.ensureResumed(webViewHost.getWebView());
+                AppLifecycle.ensureResumed(wv);
             }
         }
         logStartup("onResume wasPaused=" + wasPaused);
@@ -1142,17 +1228,21 @@ public class MainActivity extends Activity
     }
 
     private void handleBackNavigation() {
-        if (!BackNavigator.handle(this, webViewHost != null ? webViewHost.getWebView() : null)) {
-            finish();
-        }
+        BackNavigator.handleAsync(
+                this,
+                webViewHost != null ? webViewHost.getWebView() : null,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        finish();
+                    }
+                });
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (!BackNavigator.handle(this, webViewHost != null ? webViewHost.getWebView() : null)) {
-            super.onBackPressed();
-        }
+        handleBackNavigation();
     }
 
     private void requestStoragePermissions() {

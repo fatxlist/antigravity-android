@@ -4,6 +4,7 @@ import android.content.Context;
 
 import com.agy.net.NetworkMonitor;
 
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -13,8 +14,11 @@ import java.util.concurrent.TimeUnit;
 public final class NetworkMonitorHolder {
 
     private static final long DNS_WRITE_DEBOUNCE_MS = 500L;
+    private static final CopyOnWriteArrayList<Runnable> NETWORK_CHANGE_LISTENERS =
+            new CopyOnWriteArrayList<>();
 
     private final Context appContext;
+    private final Runnable onNetworkChanged;
     private final ScheduledExecutorService dnsExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "AgyDnsSync");
         t.setDaemon(true);
@@ -24,7 +28,26 @@ public final class NetworkMonitorHolder {
     private ScheduledFuture<?> pendingWrite;
 
     public NetworkMonitorHolder(Context context) {
+        this(context, null);
+    }
+
+    public NetworkMonitorHolder(Context context, Runnable onNetworkChanged) {
         this.appContext = context.getApplicationContext();
+        this.onNetworkChanged = onNetworkChanged;
+    }
+
+    /** Registers a process-wide listener notified after debounced network changes. */
+    public static void addNetworkChangeListener(Runnable listener) {
+        if (listener != null) {
+            NETWORK_CHANGE_LISTENERS.addIfAbsent(listener);
+        }
+    }
+
+    /** Unregisters a process-wide network change listener. */
+    public static void removeNetworkChangeListener(Runnable listener) {
+        if (listener != null) {
+            NETWORK_CHANGE_LISTENERS.remove(listener);
+        }
     }
 
     /** Registers the default-network callback once; refreshes DNS on changes. */
@@ -48,6 +71,18 @@ public final class NetworkMonitorHolder {
             @Override
             public void run() {
                 NetworkConfigWriter.write(appContext);
+                if (onNetworkChanged != null) {
+                    try {
+                        onNetworkChanged.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                for (Runnable listener : NETWORK_CHANGE_LISTENERS) {
+                    try {
+                        listener.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         }, DNS_WRITE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
     }

@@ -63,6 +63,9 @@ public final class OnboardingSeeder {
             // Non-destructively copy bundled Antigravity skills
             seedSkills(appContext, appData, configDir);
 
+            // Non-destructively seed bundled user plugins (e.g. GitHub Local)
+            seedPlugins(appContext, configDir);
+
             // The project store resolves its projects here; without the
             // pseudo-project file it logs project_store_get_file_missing.
             if (projects != null) {
@@ -287,6 +290,28 @@ public final class OnboardingSeeder {
         if (seededFromAssets > 0 || seededFromOverlay > 0) {
             Log.i(TAG, "seeded bundled skills (assets=" + seededFromAssets
                     + ", overlay=" + seededFromOverlay + ")");
+        }
+    }
+
+    private static void seedPlugins(Context appContext, File configDir) {
+        if (configDir == null) {
+            return;
+        }
+        File githubRoot = new File(configDir, "plugins/github");
+        List<File> targets = new ArrayList<>();
+        targets.add(githubRoot);
+        int written = 0;
+        try {
+            written = copySkillAssetsRecursive(
+                    appContext.getAssets(),
+                    RuntimePaths.PLUGINS_ASSET + "/github",
+                    "",
+                    targets);
+        } catch (Exception e) {
+            Log.w(TAG, "failed seeding github plugin: " + e.getMessage());
+        }
+        if (written > 0) {
+            Log.i(TAG, "seeded bundled github plugin files=" + written);
         }
     }
 

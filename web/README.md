@@ -90,6 +90,10 @@ web/
 │       ├── touch_model_menu.js
 │       ├── theme_sync.js
 │       ├── account_switcher.js
+│       ├── back_navigation.js
+│       ├── github_device_auth.js
+│       ├── swarm_pane_chip.js
+│       ├── project_delete_folder.js
 │       ├── mobile_bridge.js
 │       └── startup_ready.js
 ├── src/                          # Модульные исходники фрагментов бандлов (см. ./src/README.md)

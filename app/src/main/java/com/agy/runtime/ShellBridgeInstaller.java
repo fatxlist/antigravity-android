@@ -37,7 +37,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 6;
+    private static final int BRIDGE_FORMAT = 7;
 
     private ShellBridgeInstaller() {
     }
@@ -306,6 +306,7 @@ public final class ShellBridgeInstaller {
         sb.append("export GIT_EXEC_PATH=\"$PREFIX/libexec/git-core\"\n");
         sb.append("export PAGER=\"cat\"\n");
         appendStripGodebugNetdnsGo(sb, "");
+        appendPluginCredentialEnv(sb, "");
         sb.append("if [ -x \"$PREFIX/bin/").append(target).append("\" ]; then\n");
         sb.append("  exec \"$PREFIX/bin/").append(target).append("\" \"$@\"\n");
         sb.append("else\n");
@@ -535,6 +536,21 @@ public final class ShellBridgeInstaller {
         sb.append(indent).append("    fi\n");
         sb.append(indent).append("    ;;\n");
         sb.append(indent).append("esac\n");
+    }
+
+    /**
+     * Exposes plugin-backed credentials (e.g. GitHub Local tokens via {@code agy-plugin-env})
+     * to non-interactive bash subshells and {@code git} invocations without leaking secrets.
+     */
+    private static void appendPluginCredentialEnv(StringBuilder sb, String indent) {
+        sb.append(indent).append("if [ -f \"$PREFIX/etc/profile.d/05-plugin-env.sh\" ]; then\n");
+        sb.append(indent).append("  export BASH_ENV=\"$PREFIX/etc/profile.d/05-plugin-env.sh\"\n");
+        sb.append(indent).append("  . \"$PREFIX/etc/profile.d/05-plugin-env.sh\" >/dev/null 2>&1 || true\n");
+        sb.append(indent).append("elif [ -z \"${GIT_CONFIG_COUNT:-}\" ] && [ -x \"$PREFIX/bin/agy-git-credential\" ]; then\n");
+        sb.append(indent).append("  export GIT_CONFIG_COUNT=1\n");
+        sb.append(indent).append("  export GIT_CONFIG_KEY_0=\"credential.https://github.com.helper\"\n");
+        sb.append(indent).append("  export GIT_CONFIG_VALUE_0=\"$PREFIX/bin/agy-git-credential\"\n");
+        sb.append(indent).append("fi\n");
     }
 
     private static void writeScript(File bridge, String script) {

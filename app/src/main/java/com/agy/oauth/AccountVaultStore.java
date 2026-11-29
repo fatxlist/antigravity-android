@@ -32,6 +32,8 @@ public final class AccountVaultStore {
     private static final String VAULT_FILE = "agy-account-vault.json";
     private static final int VAULT_VERSION = 1;
     private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_SNAPSHOT_JSON_BYTES = 64 * 1024;
+    private static final int MAX_QUOTA_BUCKETS = 8;
     private static final Object LOCK = new Object();
 
     private AccountVaultStore() {
@@ -181,6 +183,105 @@ public final class AccountVaultStore {
         }
     }
 
+    /** Persists a normalized quota snapshot JSON payload onto the active or specified account. */
+    public static boolean updateQuotaSnapshot(Context context, String accountIdOrEmpty, String snapshotJson) {
+        return updateQuotaSnapshot(
+                OAuthTokenStore.tokenFile(context), vaultFile(context), accountIdOrEmpty, snapshotJson);
+    }
+
+    /** Pure-JVM testable overload persisting normalized quota buckets atomically ({@code 0600}). */
+    public static boolean updateQuotaSnapshot(File tokenFile, File vaultFile,
+                                              String accountIdOrEmpty, String snapshotJson) {
+        if (vaultFile == null || snapshotJson == null || snapshotJson.trim().isEmpty()
+                || snapshotJson.length() > MAX_SNAPSHOT_JSON_BYTES) {
+            return false;
+        }
+        synchronized (LOCK) {
+            try {
+                JSONObject raw = new JSONObject(snapshotJson);
+                long nowMs = System.currentTimeMillis();
+                JSONObject sanitized = sanitizeQuotaSnapshot(raw, nowMs);
+                if (sanitized == null) {
+                    return false;
+                }
+                JSONObject vault = readVaultLocked(vaultFile);
+                String targetId = accountIdOrEmpty != null ? accountIdOrEmpty.trim() : "";
+                if (targetId.isEmpty()) {
+                    targetId = resolveActiveAccountId(tokenFile, vault);
+                }
+                if (targetId.isEmpty()) {
+                    return false;
+                }
+                JSONArray accounts = vault.optJSONArray("accounts");
+                if (accounts == null) {
+                    return false;
+                }
+                for (int i = 0; i < accounts.length(); i++) {
+                    JSONObject item = accounts.optJSONObject(i);
+                    if (item != null && targetId.equals(item.optString("id", ""))) {
+                        item.put("quota_snapshot", sanitized);
+                        return writePrivateAtomic(vaultFile, vault.toString(2));
+                    }
+                }
+                return false;
+            } catch (Exception e) {
+                Log.w(TAG, "updateQuotaSnapshot failed: " + e.getMessage());
+                return false;
+            }
+        }
+    }
+
+    /**
+     * Computes effective minimum remaining quota fraction {@code [0.0, 1.0]} for an account
+     * at {@code nowMs}, accounting for active cooldowns and reset-time recovery, or
+     * {@code -1.0} if no quota telemetry has been recorded.
+     */
+    public static double computeEffectiveRemaining(JSONObject item, long nowMs) {
+        if (item == null) {
+            return -1.0d;
+        }
+        if (item.optLong("quota_limited_until_ms", 0L) > nowMs) {
+            return 0.0d;
+        }
+        JSONObject snap = item.optJSONObject("quota_snapshot");
+        if (snap == null) {
+            return -1.0d;
+        }
+        JSONArray buckets = snap.optJSONArray("buckets");
+        if (buckets != null && buckets.length() > 0) {
+            double minFrac = 2.0d;
+            boolean saw = false;
+            for (int i = 0; i < buckets.length(); i++) {
+                JSONObject b = buckets.optJSONObject(i);
+                if (b == null) {
+                    continue;
+                }
+                double rem = optDoubleOr(b, "remainingFraction", -1.0d);
+                if (Double.isNaN(rem) || Double.isInfinite(rem) || rem < 0.0d) {
+                    continue;
+                }
+                long resetAt = b.optLong("resetAtMs", 0L);
+                double eff = (resetAt > 0L && resetAt <= nowMs) ? 1.0d : clampUnit(rem);
+                if (eff < minFrac) {
+                    minFrac = eff;
+                }
+                saw = true;
+            }
+            if (saw) {
+                return minFrac;
+            }
+        }
+        double direct = optDoubleOr(snap, "minRemainingFraction", -1.0d);
+        if (!Double.isNaN(direct) && !Double.isInfinite(direct) && direct >= 0.0d) {
+            long earliestReset = snap.optLong("earliestResetAtMs", 0L);
+            if (earliestReset > 0L && earliestReset <= nowMs) {
+                return 1.0d;
+            }
+            return clampUnit(direct);
+        }
+        return -1.0d;
+    }
+
     /** Returns JSON for the next non-active healthy account, or "{}" if none is available. */
     public static String findNextHealthyAccount(Context context) {
         return findNextHealthyAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), System.currentTimeMillis());
@@ -198,28 +299,19 @@ public final class AccountVaultStore {
                 if (accounts == null) {
                     return "{}";
                 }
-                JSONObject best = null;
+                List<JSONObject> items = new ArrayList<>();
                 for (int i = 0; i < accounts.length(); i++) {
                     JSONObject item = accounts.optJSONObject(i);
-                    if (item == null) {
-                        continue;
-                    }
-                    String id = item.optString("id", "");
-                    if (id.isEmpty() || id.equals(activeId)) {
-                        continue;
-                    }
-                    if (!isValidTokenJson(item.optString("token_json", ""))) {
-                        continue;
-                    }
-                    long until = item.optLong("quota_limited_until_ms", 0L);
-                    if (until > nowMs) {
-                        continue;
-                    }
-                    if (best == null || item.optLong("last_used_at_ms", 0L) > best.optLong("last_used_at_ms", 0L)) {
-                        best = item;
+                    if (item != null && !item.optString("id", "").isEmpty()) {
+                        items.add(item);
                     }
                 }
-                return best != null ? toPublicAccount(best, activeId, nowMs).toString() : "{}";
+                JSONObject best = pickBestHealthyAlternative(items, activeId, nowMs);
+                if (best == null) {
+                    return "{}";
+                }
+                String bestId = best.optString("id", "");
+                return toPublicAccount(best, activeId, nowMs, bestId).toString();
             } catch (Exception e) {
                 Log.w(TAG, "findNextHealthyAccount failed: " + e.getMessage());
                 return "{}";
@@ -393,8 +485,9 @@ public final class AccountVaultStore {
                 }
             });
             long nowMs = System.currentTimeMillis();
+            String bestAvailableId = resolveBestAvailableId(items, activeId, nowMs);
             for (JSONObject item : items) {
-                out.put(toPublicAccount(item, activeId, nowMs));
+                out.put(toPublicAccount(item, activeId, nowMs, bestAvailableId));
             }
         } catch (Exception e) {
             Log.w(TAG, "listAccountsLocked failed: " + e.getMessage());
@@ -420,10 +513,13 @@ public final class AccountVaultStore {
         return vault.optString("active_account_id", "");
     }
 
-    private static JSONObject toPublicAccount(JSONObject item, String activeId, long nowMs) throws Exception {
+    private static JSONObject toPublicAccount(JSONObject item, String activeId,
+                                              long nowMs, String bestAvailableId) throws Exception {
         JSONObject pub = new JSONObject();
         String id = item.optString("id", "");
         long quotaUntil = item.optLong("quota_limited_until_ms", 0L);
+        boolean active = !id.isEmpty() && id.equals(activeId);
+        double effective = computeEffectiveRemaining(item, nowMs);
         pub.put("id", id);
         pub.put("email", item.optString("email", ""));
         pub.put("name", item.optString("name", ""));
@@ -436,9 +532,232 @@ public final class AccountVaultStore {
         pub.put("lastUsedAtMs", item.optLong("last_used_at_ms", 0L));
         pub.put("quotaLimitedUntilMs", quotaUntil);
         pub.put("lastErrorCode", item.optString("last_error_code", ""));
-        pub.put("healthy", quotaUntil <= nowMs);
-        pub.put("active", !id.isEmpty() && id.equals(activeId));
+        pub.put("healthy", quotaUntil <= nowMs && (effective < 0.0d || effective > 0.0d));
+        pub.put("active", active);
+        pub.put("bestAvailable", !active && !id.isEmpty() && id.equals(bestAvailableId));
+        JSONObject rawSnap = item.optJSONObject("quota_snapshot");
+        if (rawSnap != null || effective >= 0.0d) {
+            JSONObject pubSnap = new JSONObject();
+            pubSnap.put("buckets", buildPublicBuckets(rawSnap, nowMs));
+            pubSnap.put("effectiveRemaining", effective);
+            pubSnap.put("earliestResetAtMs", computeEarliestActiveResetMs(item, rawSnap, nowMs));
+            pubSnap.put("updatedAtMs", rawSnap != null ? rawSnap.optLong("updatedAtMs", 0L) : 0L);
+            pub.put("quotaSnapshot", pubSnap);
+        }
         return pub;
+    }
+
+    private static JSONArray buildPublicBuckets(JSONObject snap, long nowMs) throws Exception {
+        JSONArray out = new JSONArray();
+        if (snap == null) {
+            return out;
+        }
+        JSONArray buckets = snap.optJSONArray("buckets");
+        if (buckets == null) {
+            return out;
+        }
+        for (int i = 0; i < buckets.length(); i++) {
+            JSONObject b = buckets.optJSONObject(i);
+            if (b == null) {
+                continue;
+            }
+            double rem = optDoubleOr(b, "remainingFraction", -1.0d);
+            if (Double.isNaN(rem) || Double.isInfinite(rem) || rem < 0.0d) {
+                continue;
+            }
+            long resetAt = Math.max(0L, b.optLong("resetAtMs", 0L));
+            double eff = (resetAt > 0L && resetAt <= nowMs) ? 1.0d : clampUnit(rem);
+            JSONObject copy = new JSONObject();
+            copy.put("label", b.optString("label", ""));
+            copy.put("window", b.optString("window", ""));
+            copy.put("remainingFraction", eff);
+            copy.put("resetAtMs", resetAt > nowMs ? resetAt : 0L);
+            out.put(copy);
+        }
+        return out;
+    }
+
+    private static long computeEarliestActiveResetMs(JSONObject item, JSONObject snap, long nowMs) {
+        long earliest = Long.MAX_VALUE;
+        long cooldown = item.optLong("quota_limited_until_ms", 0L);
+        if (cooldown > nowMs) {
+            earliest = cooldown;
+        }
+        if (snap != null) {
+            JSONArray buckets = snap.optJSONArray("buckets");
+            if (buckets != null) {
+                for (int i = 0; i < buckets.length(); i++) {
+                    JSONObject b = buckets.optJSONObject(i);
+                    if (b == null) {
+                        continue;
+                    }
+                    long resetAt = b.optLong("resetAtMs", 0L);
+                    if (resetAt > nowMs && resetAt < earliest) {
+                        earliest = resetAt;
+                    }
+                }
+            }
+            long snapReset = snap.optLong("earliestResetAtMs", 0L);
+            if (snapReset > nowMs && snapReset < earliest) {
+                earliest = snapReset;
+            }
+        }
+        return earliest == Long.MAX_VALUE ? 0L : earliest;
+    }
+
+    private static String resolveBestAvailableId(List<JSONObject> items, String activeId, long nowMs) {
+        if (items == null || items.size() < 2) {
+            return "";
+        }
+        JSONObject activeItem = null;
+        for (JSONObject item : items) {
+            if (activeId.equals(item.optString("id", ""))) {
+                activeItem = item;
+                break;
+            }
+        }
+        JSONObject candidate = pickBestHealthyAlternative(items, activeId, nowMs);
+        if (candidate == null) {
+            return "";
+        }
+        double candEff = computeEffectiveRemaining(candidate, nowMs);
+        if (activeItem == null) {
+            return candidate.optString("id", "");
+        }
+        long activeCooldown = activeItem.optLong("quota_limited_until_ms", 0L);
+        double activeEff = computeEffectiveRemaining(activeItem, nowMs);
+        boolean activeUnhealthyOrLow = (activeCooldown > nowMs)
+                || (activeEff >= 0.0d && activeEff < 0.25d);
+        if (activeUnhealthyOrLow) {
+            return candidate.optString("id", "");
+        }
+        if (candEff >= 0.0d && (activeEff < 0.0d || candEff > activeEff + 1e-6d)) {
+            return candidate.optString("id", "");
+        }
+        return "";
+    }
+
+    private static JSONObject pickBestHealthyAlternative(List<JSONObject> items, String activeId, long nowMs) {
+        JSONObject best = null;
+        double bestScore = -2.0d;
+        for (JSONObject item : items) {
+            if (item == null) {
+                continue;
+            }
+            String id = item.optString("id", "");
+            if (id.isEmpty() || id.equals(activeId)) {
+                continue;
+            }
+            if (!isValidTokenJson(item.optString("token_json", ""))) {
+                continue;
+            }
+            long until = item.optLong("quota_limited_until_ms", 0L);
+            if (until > nowMs) {
+                continue;
+            }
+            double eff = computeEffectiveRemaining(item, nowMs);
+            if (eff == 0.0d) {
+                continue;
+            }
+            // Known positive quota > unknown (-1.0 maps to rank 0.0) so exhausted candidates lose.
+            double rankScore = eff >= 0.0d ? (1.0d + eff) : 0.0d;
+            if (best == null
+                    || rankScore > bestScore + 1e-6d
+                    || (Math.abs(rankScore - bestScore) <= 1e-6d
+                            && item.optLong("last_used_at_ms", 0L) > best.optLong("last_used_at_ms", 0L))) {
+                best = item;
+                bestScore = rankScore;
+            }
+        }
+        return best;
+    }
+
+    private static JSONObject sanitizeQuotaSnapshot(JSONObject raw, long nowMs) throws Exception {
+        if (raw == null) {
+            return null;
+        }
+        JSONArray cleanBuckets = new JSONArray();
+        double minRem = 2.0d;
+        long earliestReset = Long.MAX_VALUE;
+        JSONArray rawBuckets = raw.optJSONArray("buckets");
+        if (rawBuckets != null) {
+            for (int i = 0; i < rawBuckets.length() && cleanBuckets.length() < MAX_QUOTA_BUCKETS; i++) {
+                JSONObject b = rawBuckets.optJSONObject(i);
+                if (b == null) {
+                    continue;
+                }
+                double rem = optDoubleOr(b, "remainingFraction", -1.0d);
+                if (Double.isNaN(rem) || Double.isInfinite(rem) || rem < 0.0d) {
+                    continue;
+                }
+                double clamped = clampUnit(rem);
+                long resetAt = Math.max(0L, b.optLong("resetAtMs", 0L));
+                String window = truncateText(b.optString("window", ""), 32);
+                String label = truncateText(firstNonEmpty(b.optString("label", ""), window, "Quota"), 64);
+                JSONObject cb = new JSONObject();
+                cb.put("label", label);
+                cb.put("window", window);
+                cb.put("remainingFraction", clamped);
+                cb.put("resetAtMs", resetAt);
+                cleanBuckets.put(cb);
+                if (clamped < minRem) {
+                    minRem = clamped;
+                }
+                if (resetAt > nowMs && resetAt < earliestReset) {
+                    earliestReset = resetAt;
+                }
+            }
+        }
+        double directMin = optDoubleOr(raw, "minRemainingFraction", -1.0d);
+        if (cleanBuckets.length() == 0 && (Double.isNaN(directMin) || Double.isInfinite(directMin) || directMin < 0.0d)) {
+            return null;
+        }
+        double resolvedMin = (cleanBuckets.length() > 0) ? minRem : clampUnit(directMin);
+        long rawEarliest = Math.max(0L, raw.optLong("earliestResetAtMs", 0L));
+        long resolvedReset = earliestReset != Long.MAX_VALUE ? earliestReset : rawEarliest;
+        long updatedAt = raw.optLong("updatedAtMs", nowMs);
+        if (updatedAt <= 0L) {
+            updatedAt = nowMs;
+        }
+        JSONObject out = new JSONObject();
+        out.put("updatedAtMs", updatedAt);
+        out.put("minRemainingFraction", resolvedMin);
+        out.put("earliestResetAtMs", resolvedReset);
+        out.put("buckets", cleanBuckets);
+        return out;
+    }
+
+    private static double clampUnit(double v) {
+        if (Double.isNaN(v) || Double.isInfinite(v)) {
+            return 0.0d;
+        }
+        return Math.max(0.0d, Math.min(1.0d, v));
+    }
+
+    private static double optDoubleOr(JSONObject obj, String key, double fallback) {
+        if (obj == null || key == null || !obj.has(key) || obj.isNull(key)) {
+            return fallback;
+        }
+        Object raw = obj.opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).doubleValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Double.parseDouble(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    private static String truncateText(String s, int maxLen) {
+        if (s == null) {
+            return "";
+        }
+        String t = s.trim();
+        return t.length() > maxLen ? t.substring(0, maxLen) : t;
     }
 
     private static JSONObject readVaultLocked(File file) {

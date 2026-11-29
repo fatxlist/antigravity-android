@@ -4,9 +4,9 @@
 Persistent Account Vault UI and hot account switcher concatenated via `web/src.manifest` into `patches/account_switcher.js`. Consumes host Settings React primitives injected by `web/patch_main.py` (`{ LU, PU, NU, OU, BI, Dgb, Ew, eE }`) to sync signed-in profile metadata into `AccountVaultStore` (`window.Android.syncCurrentAccount`) and render the **Saved Accounts** section and **Accounts** settings sub-screen.
 
 ## Interface
-- `[install.js:window.__agAccountSwitcher]` Public singleton API exposing `{ syncProfile, renderSection, renderScreen, listAccounts }`.
-- `[install.js:syncProfile]` Normalizes `{ userStatus, authContext }` into `{ email, name, avatarUrl, tier, projectId, location, isGcpTos }`, deduplicates by payload signature, calls `Android.syncCurrentAccount(token, json)`, and dispatches `ag:accounts-updated`.
-- `[install.js:renderSection]` / `[install.js:renderScreen]` Renders `<AccountsListBody>` inside native Settings `PU`/`NU`/`OU`/`BI` rows or wrapped in a `LU` Settings screen (`title: 'Accounts'`) with per-account **Switch**, **Remove**, and **Add Account** actions.
+- `[install.js:window.__agAccountSwitcher]` Public singleton API exposing `{ syncProfile, renderSection, renderScreen, listAccounts, extractQuotaSnapshot }`, alongside `window.__agReportModelQuota(payload)` for RPC/userStatus quota reporting.
+- `[install.js:syncProfile]` Normalizes `{ userStatus, authContext }` into `{ email, name, avatarUrl, tier, projectId, location, isGcpTos }`, deduplicates by payload signature, calls `Android.syncCurrentAccount(token, json)` and `reportModelQuota(userStatus)`, and dispatches `ag:accounts-updated`.
+- `[install.js:renderSection]` / `[install.js:renderScreen]` Renders `<AccountsListBody>` inside native Settings `PU`/`NU`/`OU`/`BI` rows or wrapped in a `LU` Settings screen (`title: 'Accounts'`) with per-account quota progress bars, reset countdowns, `Best available` recommendation badges, and **Switch**, **Remove**, and **Add Account** actions.
 - `[install.js:listAccounts]` Parses JSON returned by `Android.listSavedAccounts(token)`.
 
 ## Invariants

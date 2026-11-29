@@ -87,5 +87,36 @@ class SandboxPatchTest(unittest.TestCase):
         self.assertEqual(out, missing_src)
 
 
+class PluginAuthRedirectPatchTest(unittest.TestCase):
+    PLUGIN_AUTH_UNPATCHED = (
+        '/* Desktop Mode */\n'
+        'function qUe(a){a=a?.host;return a!==void 0&&(kUe(x9.Web,a)||kUe(x9.Extension.Cider,a))?2:1}'
+    )
+
+    def test_forces_redirect_mode_for_plugin_oauth(self):
+        ok, out = _run_patch_main(self.PLUGIN_AUTH_UNPATCHED)
+        self.assertTrue(ok)
+        self.assertIn("function qUe(a){return 1}", out)
+        self.assertNotIn("x9.Extension.Cider", out)
+
+    def test_plugin_auth_patch_is_idempotent(self):
+        ok, out = _run_patch_main(self.PLUGIN_AUTH_UNPATCHED)
+        self.assertTrue(ok)
+        ok2, out2 = _run_patch_main(out)
+        self.assertTrue(ok2)
+        self.assertEqual(out, out2)
+
+    def test_unmatched_or_ambiguous_plugin_auth_leaves_untouched(self):
+        plain = "function foo(x){return x?2:1;}"
+        patched, changed = patch_main._force_plugin_auth_redirect_mode(plain)
+        self.assertFalse(changed)
+        self.assertEqual(patched, plain)
+
+        ambig = self.PLUGIN_AUTH_UNPATCHED + "\n" + self.PLUGIN_AUTH_UNPATCHED
+        patched2, changed2 = patch_main._force_plugin_auth_redirect_mode(ambig)
+        self.assertFalse(changed2)
+        self.assertEqual(patched2, ambig)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

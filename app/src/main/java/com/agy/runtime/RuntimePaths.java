@@ -9,6 +9,7 @@ public final class RuntimePaths {
 
     public static final String RUNTIME_ASSET = "runtime";
     public static final String WEB_ASSET = "web";
+    public static final String PLUGINS_ASSET = "plugins";
     public static final String MANIFEST_ASSET = RUNTIME_ASSET + "/manifest.json";
     public static final String SEED_ASSET = RUNTIME_ASSET + "/seed";
     /** Written after runtime extraction + manifest verification. Skips re-extract. */

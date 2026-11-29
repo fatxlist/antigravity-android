@@ -1,11 +1,12 @@
 # com.agy
 
 ## Overview
-Root Java package for the Antigravity Android native host shell (`com.agy` / `com.agy.dev`), organizing twelve top-level packages covering the WebView UI, JavaScript bridge, core `language_server` supervisor, loopback System Gateway, Bionic userspace installer, runtime lifecycle orchestration, OAuth handoff, Shizuku execution, networking, theming, logging, and shared platform utilities.
+Root Java package for the Antigravity Android native host shell (`com.agy` / `com.agy.dev`), organizing thirteen top-level packages covering the WebView UI, JavaScript bridge, core `language_server` supervisor, safe filesystem deletion, loopback System Gateway, Bionic userspace installer, runtime lifecycle orchestration, OAuth handoff, Shizuku execution, networking, theming, logging, and shared platform utilities.
 
 ## Subdirectories & Boundaries
 - `bridge`: [./bridge/README.md](./bridge/README.md) - Token-gated `AndroidBridge` WebView `@JavascriptInterface` surface and engine/theme/UI adapter bridges.
-- `core`: [./core/README.md](./core/README.md) - Foreground services (`CoreServerService`, `VoiceForegroundService`), `language_server` process supervisor, pinned-TLS readiness probe, stream/URL/event watchers, and interactive ConnectRPC `ApprovalActionReceiver`.
+- `core`: [./core/README.md](./core/README.md) - Foreground services (`CoreServerService`, `VoiceForegroundService`), `language_server` process supervisor, pinned-TLS readiness probe, stream/URL/event watchers, Doze/boot receivers (`DaemonAlarmReceiver`, `BootCompletedReceiver`), and interactive ConnectRPC `ApprovalActionReceiver`.
+- `fs`: [./fs/README.md](./fs/README.md) - Allowlist/denylist-guarded, non-following local project folder deletion (`ProjectFolderDeleter`).
 - `gateway`: [./gateway/README.md](./gateway/README.md) - Authenticated loopback-only `SystemGatewayServer` (`127.0.0.1`, default port `45160`), `GatewayDispatcher`, and domain handlers (`./gateway/handlers/README.md`).
 - `install`: [./install/README.md](./install/README.md) - Bionic/Termux userspace prefix installer (`EnvInstaller`), manifest verification, tar extraction, overlay/`pkg`/bus staging, Termux path/shebang/symlink/hook rewriters, and seed package installation.
 - `log`: [./log/README.md](./log/README.md) - Synchronized ring buffers for runtime logs (`LogRingBuffer`) and command audits (`CommandHistory`), secret redaction (`LogRedactor`), and crash snapshot persistence (`CrashRecorder`).

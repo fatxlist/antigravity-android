@@ -14,7 +14,7 @@
 
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
-  [![Release](https://img.shields.io/badge/App-v2.7.0-blueviolet?style=flat-square)](https://github.com/fatxlist/antigravity-android/releases)
+  [![Release](https://img.shields.io/badge/App-v2.8.0-blueviolet?style=flat-square)](https://github.com/fatxlist/antigravity-android/releases)
   [![Core](https://img.shields.io/badge/Core-v2.36.0-0A7EA4?style=flat-square)](modules/core)
   [![CI](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml)
   [![License](https://img.shields.io/badge/License-Apache_2.0-orange?style=flat-square)](LICENSE)
@@ -41,10 +41,10 @@ No PRoot, chroot, or virtualization overhead. Antigravity runs **bare-metal insi
 
 ### Highlights
 
-* **Core & Web v2.36.0:** Updated `language_server` core and web bundle with dynamic binary patching (`pidfd`, masked `crash_suppressor`, `/etc/hosts` redirection), scheduled CI auto-update (`auto-update.yml`), VPN-safe DNS (`resolv.conf` without `rotate`), and native ConnectRPC background turn-completion observer + sidebar reconciliation.
-* **Native MCP Servers:** Auto-seeded `agy-mcp-android` (device, UI, notifications, gateway tools) and `agy-mcp-browser` (`chrome_devtools`) in `~/.gemini/config/mcp_config.json` with bundled agent skills and upgrade-safe `AGENTS.md` marker refreshing.
-* **Mobile-First Agent UX:** Account Vault & cooldown-aware quota switcher, scoped Backup & Restore (SAF ZIP + optional GitHub Sync), terminal momentum touch scroll & direct-DOM swipe perf, Prism dark readability, foldable cover-screen layout, clickable local paths & APK install action card, voice dictation with foreground `WifiLock` audio stability, and double-back exit confirmation.
-* **Gateway & Micro-Daemon:** Multi-threaded `SystemGatewayServer` (`doctor`/`repair`, async `exec_*` tasks, clickable notifications), bounded `CrashRecorder` retention (`MAX_CRASH_REPORTS = 10`), and lightweight `agy-daemon` (`flock`-locked singleton, ConnectRPC task dispatch, cron/file/GitHub triggers, `resolv.conf` watchdog).
+* **Core & Web v2.36.0:** Updated `language_server` core and web bundle with dynamic binary patching (`pidfd`, `sigprocmask`, `sandbox_bypass`, masked `crash_suppressor`, `/etc/hosts` redirection), scheduled CI auto-update (`auto-update.yml`), VPN-safe DNS (`resolv.conf` without `rotate`), smart background WebView priority (`MAX_WATCHES = 4` + 15s grace timer), and native ConnectRPC background turn-completion observer + sidebar reconciliation.
+* **Native MCP Servers & Plugin Auth:** Auto-seeded `agy-mcp-android`, `agy-mcp-browser` (`chrome_devtools`), and `plugins/github` in `~/.gemini/config/` alongside `agy-plugin-env` / `agy-git-credential`, RFC 8628 GitHub Device Flow, redirect-mode Google OAuth (`prompt=select_account`), and non-destructive Swarm UI sidecar overlays (`plugins/swarm` + quick-open chip + `nodejs-lts`).
+* **Mobile-First Agent UX:** Multi-account Quota Dashboard (5h/7d progress bars, reset countdowns, `Best available` recommendation), expanded Backup & Restore (`.agents/skills`, plugins, strict secret exclusion), step-by-step Back navigation + 2s double-back guard, safe local project folder deletion (`ProjectFolderDeleter`), and direct SHA-256-verified in-app OTA APK installer (`UpdateChecker`).
+* **Gateway & Micro-Daemon:** Multi-threaded `SystemGatewayServer` (`doctor`/`repair`, async `exec_*`, `daemon_alarm_sync`, `daemon_boot_autostart`, clickable notifications), Doze wakeup & opt-in boot autostart (`DaemonAlarmReceiver`, `BootCompletedReceiver`), bounded `CrashRecorder` retention, and lightweight `agy-daemon` (`flock`-locked singleton, ConnectRPC task dispatch, cron/file/GitHub triggers, VPN-safe `resolv.conf` watchdog).
 * **Universal ARMv8.0-A Support:** Transparent atomic & SIMD emulation (`liblse_compat.so` with `SA_ONSTACK`), seccomp syscall compatibility (`faccessat`/`fchmodat`), and length-preserving PTY shell retargeting.
 * **Built-in `pkg` & Optional Shizuku:** Python-accelerated Termux package manager (`pkg_core.py`, `curl -Z --http2` parallel fetch, `--keep-cache`) plus optional ADB-level control (`uid=2000`) via Shizuku without root.
 

@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""
+agy-plugin-env - Android plugin CLI credential bridge for Antigravity (AGY v2).
+
+Because Android does not support Linux bubblewrap (bwrap) terminal sandboxing,
+Antigravity runs shell commands unsandboxed and skips sandboxproxy.CLIEnvForRules.
+This helper resolves local API-key plugin credentials (such as GitHub PATs from
+plugin-secrets.json) cleanly and securely without ever logging secret values.
+
+Subcommands:
+  sh                   Print POSIX sh export statements for resolved credentials.
+  exec [--] CMD [ARGS] Inject resolved credentials into env and exec CMD.
+  git-credential OP    Git credential helper (handles 'get' for GitHub hosts).
+"""
+
+import hashlib
+import json
+import os
+import shlex
+import sys
+from typing import Dict, List, Optional, Tuple
+
+sys.dont_write_bytecode = True
+
+DEFAULT_GITHUB_HASH = "579d39f8525a22cf"
+DEFAULT_GITHUB_DOMAINS = ("api.github.com", "github.com", "uploads.github.com")
+DEFAULT_GITHUB_ENV = {"GH_TOKEN": "{key}", "GITHUB_TOKEN": "{key}"}
+
+
+def _fingerprint(val: str) -> str:
+    return hashlib.sha256(val.encode("utf-8")).hexdigest()[:8]
+
+
+def _home_dir() -> str:
+    home = os.environ.get("HOME", "").strip()
+    if home:
+        return home
+    prefix = os.environ.get("PREFIX", "").strip()
+    if prefix:
+        return os.path.dirname(os.path.normpath(prefix))
+    return os.path.expanduser("~")
+
+
+def _config_dir() -> str:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return os.path.join(xdg, "antigravity")
+    return os.path.join(_home_dir(), ".config", "antigravity")
+
+
+def _secrets_path() -> str:
+    override = os.environ.get("AGY_PLUGIN_SECRETS_FILE", "").strip()
+    if override:
+        return override
+    return os.path.join(_config_dir(), "plugin-secrets.json")
+
+
+def _user_scope_path() -> str:
+    override = os.environ.get("AGY_CREDENTIAL_USER_SCOPE_FILE", "").strip()
+    if override:
+        return override
+    return os.path.join(_config_dir(), "credential-user-scope")
+
+
+def _plugins_dir() -> str:
+    override = os.environ.get("AGY_PLUGINS_DIR", "").strip()
+    if override:
+        return override
+    return os.path.join(_home_dir(), ".gemini", "config", "plugins")
+
+
+def _compute_apikey_hash(header: str, value_prefix: str, domains: List[str]) -> str:
+    canonical = sorted({d.strip().lower() for d in domains if isinstance(d, str) and d.strip()})
+    payload = f"apikey\n{header.strip().lower()}\n{value_prefix}\n{','.join(canonical)}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _load_github_provider_spec() -> Tuple[str, Dict[str, str], Tuple[str, ...]]:
+    auth_path = os.path.join(_plugins_dir(), "github", "auth.json")
+    try:
+        with open(auth_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        providers = data.get("providers")
+        if isinstance(providers, dict):
+            gh = providers.get("github")
+            if isinstance(gh, dict) and gh.get("type") == "api_key" and gh.get("delivery") == "env":
+                api_key = gh.get("apiKey") if isinstance(gh.get("apiKey"), dict) else {}
+                header = str(api_key.get("header") or "Authorization")
+                value_prefix = str(api_key.get("valuePrefix") if api_key.get("valuePrefix") is not None else "Bearer ")
+                domains = [d for d in (gh.get("domains") or []) if isinstance(d, str) and d.strip()]
+                env_map = gh.get("env") if isinstance(gh.get("env"), dict) else {}
+                clean_env = {str(k): str(v) for k, v in env_map.items() if isinstance(k, str) and isinstance(v, str)}
+                if domains and clean_env:
+                    return (
+                        _compute_apikey_hash(header, value_prefix, domains),
+                        clean_env,
+                        tuple(d.strip().lower() for d in domains),
+                    )
+    except (OSError, ValueError, TypeError):
+        pass
+    return DEFAULT_GITHUB_HASH, dict(DEFAULT_GITHUB_ENV), DEFAULT_GITHUB_DOMAINS
+
+
+def _read_user_scope() -> str:
+    try:
+        with open(_user_scope_path(), "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _load_secrets() -> Optional[Dict[str, object]]:
+    path = _secrets_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _find_base_key(secrets: Dict[str, object], cred_hash: str) -> Optional[str]:
+    needle = f"apikey:{cred_hash}"
+    scope = _read_user_scope()
+    if scope:
+        scoped_base = f"{scope}/{needle}"
+        if any(k == scoped_base or k.startswith(scoped_base + "@") or k.startswith(scoped_base + "_") for k in secrets):
+            return scoped_base
+
+    candidates: List[str] = []
+    seen = set()
+    for k in secrets:
+        if k == needle or k.startswith(needle + "@") or k.startswith(needle + "_"):
+            base = needle
+        elif f"/{needle}" in k:
+            idx = k.find(f"/{needle}")
+            base = k[: idx + 1 + len(needle)]
+        else:
+            continue
+        if base not in seen:
+            seen.add(base)
+            candidates.append(base)
+
+    for base in candidates:
+        if _extract_accounts(secrets, base)[0]:
+            return base
+    return candidates[0] if candidates else None
+
+
+def _extract_accounts(
+    secrets: Dict[str, object], base: str
+) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    order: List[str] = []
+    raw_accounts = secrets.get(f"{base}_ACCOUNTS")
+    if isinstance(raw_accounts, str):
+        try:
+            parsed = json.loads(raw_accounts)
+            if isinstance(parsed, list):
+                order = [str(x) for x in parsed if x is not None and str(x).strip()]
+        except ValueError:
+            pass
+    elif isinstance(raw_accounts, list):
+        order = [str(x) for x in raw_accounts if x is not None and str(x).strip()]
+
+    prefix_at = f"{base}@"
+    for k, v in secrets.items():
+        if not k.startswith(prefix_at):
+            continue
+        rest = k[len(prefix_at):]
+        if rest.endswith("_IDENTITY") or rest.endswith("_LABEL") or rest.endswith("_DEFAULT"):
+            continue
+        if rest and isinstance(v, str) and v.strip() and rest not in order:
+            order.append(rest)
+
+    accounts: List[Dict[str, str]] = []
+    for acc_id in order:
+        tok = secrets.get(f"{base}@{acc_id}")
+        if not isinstance(tok, str) or not tok.strip():
+            continue
+        ident = secrets.get(f"{base}@{acc_id}_IDENTITY")
+        label = secrets.get(f"{base}@{acc_id}_LABEL")
+        accounts.append(
+            {
+                "id": acc_id,
+                "token": tok.strip(),
+                "identity": ident.strip() if isinstance(ident, str) else "",
+                "label": label.strip() if isinstance(label, str) else "",
+            }
+        )
+
+    if not accounts:
+        legacy = secrets.get(base)
+        if isinstance(legacy, str) and legacy.strip():
+            accounts.append({"id": "1", "token": legacy.strip(), "identity": "", "label": ""})
+
+    raw_default = secrets.get(f"{base}_DEFAULT")
+    default_id = raw_default.strip() if isinstance(raw_default, str) and raw_default.strip() else None
+    return accounts, default_id
+
+
+def _select_account(
+    accounts: List[Dict[str, str]], default_id: Optional[str], requested: str
+) -> Optional[Dict[str, str]]:
+    if not accounts:
+        return None
+    req = requested.strip()
+    if not req:
+        if default_id:
+            for acc in accounts:
+                if acc["id"] == default_id:
+                    return acc
+        return accounts[0]
+
+    for acc in accounts:
+        if req == acc["id"]:
+            return acc
+    for acc in accounts:
+        if req == f"account-{acc['id']}":
+            return acc
+    for acc in accounts:
+        if acc["identity"] and req == acc["identity"]:
+            return acc
+    for acc in accounts:
+        if acc["label"] and req == acc["label"]:
+            return acc
+
+    req_l = req.lower()
+    for acc in accounts:
+        if req_l in (
+            acc["id"].lower(),
+            f"account-{acc['id']}".lower(),
+            acc["identity"].lower() if acc["identity"] else "",
+            acc["label"].lower() if acc["label"] else "",
+        ):
+            return acc
+
+    return None
+
+
+def _is_user_overridden(env_keys: List[str]) -> bool:
+    """Return True if the caller explicitly set GH_TOKEN/GITHUB_TOKEN (not auto-injected)."""
+    present = [(k, os.environ.get(k, "")) for k in env_keys if os.environ.get(k, "")]
+    if not present:
+        return False
+    if os.environ.get("_AGY_GH_TOKEN_SOURCE") != "plugin":
+        return True
+    expected_fp = os.environ.get("_AGY_GH_TOKEN_FP", "")
+    if not expected_fp:
+        return True
+    for _, val in present:
+        if _fingerprint(val) != expected_fp:
+            return True
+    return False
+
+
+def _resolve_github_env() -> Tuple[Dict[str, str], List[str]]:
+    """
+    Returns (exports_dict, unset_list).
+    Never overrides an explicit user-supplied GH_TOKEN / GITHUB_TOKEN.
+    """
+    cred_hash, env_map, _ = _load_github_provider_spec()
+    env_keys = list(env_map.keys())
+    if _is_user_overridden(env_keys):
+        return {}, []
+
+    requested = os.environ.get("AGY_ACCOUNT", "").strip()
+    if (
+        os.environ.get("_AGY_GH_TOKEN_SOURCE") == "plugin"
+        and os.environ.get("_AGY_GH_TOKEN_ACCOUNT", "") == requested
+        and all(os.environ.get(k) for k in env_keys)
+    ):
+        return {}, []
+
+    secrets = _load_secrets()
+    if not secrets:
+        return {}, []
+
+    base = _find_base_key(secrets, cred_hash)
+    if not base:
+        return {}, []
+
+    accounts, default_id = _extract_accounts(secrets, base)
+    acc = _select_account(accounts, default_id, requested)
+    if not acc:
+        if requested and os.environ.get("_AGY_GH_TOKEN_SOURCE") == "plugin":
+            return {}, env_keys + ["_AGY_GH_TOKEN_SOURCE", "_AGY_GH_TOKEN_ACCOUNT", "_AGY_GH_TOKEN_FP"]
+        return {}, []
+
+    token = acc["token"]
+    exports: Dict[str, str] = {}
+    for k, tmpl in env_map.items():
+        exports[k] = tmpl.replace("{key}", token).replace("{secret}", token)
+    exports["_AGY_GH_TOKEN_SOURCE"] = "plugin"
+    exports["_AGY_GH_TOKEN_ACCOUNT"] = requested
+    exports["_AGY_GH_TOKEN_FP"] = _fingerprint(token)
+    return exports, []
+
+
+def _cmd_sh() -> int:
+    exports, unsets = _resolve_github_env()
+    for k in unsets:
+        sys.stdout.write(f"unset {k}\n")
+    for k, v in exports.items():
+        sys.stdout.write(f"export {k}={shlex.quote(v)}\n")
+    return 0
+
+
+def _cmd_exec(argv: List[str]) -> int:
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        return 2
+    exports, unsets = _resolve_github_env()
+    for k in unsets:
+        os.environ.pop(k, None)
+    for k, v in exports.items():
+        os.environ[k] = v
+    os.execvp(argv[0], argv)
+    return 127
+
+
+def _cmd_git_credential(argv: List[str]) -> int:
+    op = argv[0] if argv else "get"
+    if op != "get":
+        return 0
+
+    attrs: Dict[str, str] = {}
+    try:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                break
+            if "=" in line:
+                k, v = line.split("=", 1)
+                attrs[k.strip().lower()] = v.strip()
+    except OSError:
+        return 0
+
+    if attrs.get("protocol", "").lower() != "https":
+        return 0
+
+    _, env_map, domains = _load_github_provider_spec()
+    host = attrs.get("host", "").lower().split(":", 1)[0]
+    allowed = set(domains) | {"github.com", "gist.github.com"}
+    if not host or (host not in allowed and not host.endswith(".github.com")):
+        return 0
+
+    exports, unsets = _resolve_github_env()
+    token = ""
+    if exports:
+        token = exports.get("GH_TOKEN") or exports.get("GITHUB_TOKEN") or ""
+    elif not unsets:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+
+    if not token:
+        return 0
+
+    sys.stdout.write("username=x-access-token\n")
+    sys.stdout.write(f"password={token}\n")
+    return 0
+
+
+def main(argv: List[str]) -> int:
+    if not argv:
+        return _cmd_sh()
+    cmd = argv[0]
+    if cmd == "sh":
+        return _cmd_sh()
+    if cmd == "exec":
+        return _cmd_exec(argv[1:])
+    if cmd == "git-credential":
+        return _cmd_git_credential(argv[1:])
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

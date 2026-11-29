@@ -63,6 +63,33 @@ function installFetchRewrite() {
   var origFetch = global.fetch.bind(global);
   var schedule = typeof origSetTimeout === 'function' ? origSetTimeout : setTimeout;
 
+  function maybeInspectQuotaResponse(urlOrReq, resp) {
+    try {
+      if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
+      if (typeof global.__agReportModelQuota !== 'function') return;
+      var urlStr = typeof urlOrReq === 'string'
+        ? urlOrReq
+        : (urlOrReq && typeof urlOrReq.url === 'string' ? urlOrReq.url : '');
+      if (!urlStr) return;
+      var lower = urlStr.toLowerCase();
+      if (
+        lower.indexOf('retrieveuserquotasummary') === -1 &&
+        lower.indexOf('getuserquotasummary') === -1 &&
+        lower.indexOf('getuserstatus') === -1 &&
+        lower.indexOf('getcommandmodelconfigs') === -1
+      ) {
+        return;
+      }
+      var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
+      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      resp.clone().json().then(function (data) {
+        if (data && typeof global.__agReportModelQuota === 'function') {
+          global.__agReportModelQuota(data);
+        }
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
   function fetchWithStartupRetry(u, opts, retries, isStream) {
     var safeCall = isRetrySafeCall(u, opts, isStream);
     // Allow a brief grace period (up to 4 network retries @ 400ms) for non-idempotent
@@ -77,6 +104,7 @@ function installFetchRewrite() {
       if (resp && resp.status === 429 && typeof global.__agQuotaDetected === 'function') {
         try { global.__agQuotaDetected({ code: 'http_429', message: 'HTTP 429' }); } catch (_) {}
       }
+      maybeInspectQuotaResponse(u, resp);
       return resp;
     }).catch(function (err) {
       if (isAbortedError(err, opts)) {

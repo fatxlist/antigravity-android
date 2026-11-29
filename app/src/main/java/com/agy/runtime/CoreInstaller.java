@@ -1,6 +1,7 @@
 package com.agy.runtime;
 
 import android.content.Context;
+import android.content.res.AssetManager;
 import android.util.Log;
 
 import com.agy.install.EnvInstaller;
@@ -8,7 +9,10 @@ import com.agy.util.AssetUnpacker;
 import com.agy.util.FileModeUtil;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 
 /** Phase 1: extract + verify the core runtime and the web UI (fail-closed). */
 public final class CoreInstaller {
@@ -168,6 +172,7 @@ public final class CoreInstaller {
 
     private static void runPostInstallSync(Context ctx, RuntimeManager rm, boolean envInstalled) {
         OnboardingSeeder.seed(ctx, rm.getAppDataDir(), rm.getProjectsDir());
+        syncBuiltinPluginOverlays(ctx, rm.getAppDataDir());
         // Always ensure fallback shells, open-url shims, and (when installed) Bionic
         // bridges are present without running duplicate passes on warm launches.
         if (envInstalled) {
@@ -176,6 +181,92 @@ public final class CoreInstaller {
             ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);
             ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx);
         }
+    }
+
+    /**
+     * Non-destructively overlays bundled mobile UI patches onto already-extracted
+     * builtin plugins (for example {@code builtin/plugins/swarm}), preserving other
+     * files in the target tree (such as {@code main.mjs} and {@code sidecar.json}).
+     */
+    public static void syncBuiltinPluginOverlays(Context context, File appDataDir) {
+        if (context == null || appDataDir == null) {
+            return;
+        }
+        File swarmTarget = new File(appDataDir, "builtin/plugins/swarm");
+        if (!swarmTarget.isDirectory()) {
+            return;
+        }
+        try {
+            AssetManager am = context.getAssets();
+            if (am == null) {
+                return;
+            }
+            overlayAssetTree(am, RuntimePaths.PLUGINS_ASSET + "/swarm", swarmTarget);
+        } catch (IOException e) {
+            Log.w(TAG, "syncBuiltinPluginOverlays skipped for swarm: " + e.getMessage());
+        }
+    }
+
+    private static void overlayAssetTree(AssetManager am, String assetPath, File target)
+            throws IOException {
+        String[] entries = am.list(assetPath);
+        if (entries == null || entries.length == 0) {
+            File parent = target.getParentFile();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw new IOException("mkdir failed: " + parent);
+            }
+            try (InputStream in = am.open(assetPath);
+                 FileOutputStream out = new FileOutputStream(target)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            return;
+        }
+        if (!target.exists() && !target.mkdirs()) {
+            throw new IOException("mkdir failed: " + target);
+        }
+        for (String name : entries) {
+            if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+                continue;
+            }
+            overlayAssetTree(am, assetPath + "/" + name, new File(target, name));
+        }
+    }
+
+    /** Pure-JVM helper mirroring non-destructive directory overlay semantics for tests. */
+    public static int overlayDirectory(File srcDir, File dstDir) throws IOException {
+        if (srcDir == null || !srcDir.isDirectory() || dstDir == null) {
+            return 0;
+        }
+        if (!dstDir.exists() && !dstDir.mkdirs()) {
+            throw new IOException("mkdir failed: " + dstDir);
+        }
+        int copied = 0;
+        File[] children = srcDir.listFiles();
+        if (children == null) {
+            return 0;
+        }
+        for (File child : children) {
+            String name = child.getName();
+            File target = new File(dstDir, name);
+            if (child.isDirectory()) {
+                copied += overlayDirectory(child, target);
+            } else if (child.isFile()) {
+                try (InputStream in = new FileInputStream(child);
+                     FileOutputStream out = new FileOutputStream(target)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                copied++;
+            }
+        }
+        return copied;
     }
 
     private static boolean isRuntimeUpToDate(RuntimeManager rm, String expectedHash) {

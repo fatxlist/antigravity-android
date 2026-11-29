@@ -4,6 +4,7 @@ import android.content.Context;
 import com.agy.BuildConfig;
 import com.agy.core.ApprovalActionReceiver;
 import com.agy.core.CoreRuntimeState;
+import com.agy.core.DaemonAlarmReceiver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.gateway.handlers.*;
 import com.agy.log.CrashRecorder;
@@ -117,6 +118,36 @@ public final class GatewayDispatcher {
                     crashResp.put("crash", latest != null ? latest : JSONObject.NULL);
                 } catch (Exception ignored) {}
                 return crashResp;
+            case "daemon_alarm_sync":
+                JSONObject alarmResp = new JSONObject();
+                try {
+                    long triggerAtMs = payload != null ? payload.optLong("trigger_at_ms", 0L) : 0L;
+                    boolean okAlarm = DaemonAlarmReceiver.scheduleWakeup(appContext, triggerAtMs);
+                    alarmResp.put("ok", okAlarm);
+                    alarmResp.put("trigger_at_ms", Math.max(0L, triggerAtMs));
+                } catch (Exception e) {
+                    try {
+                        alarmResp.put("ok", false);
+                        alarmResp.put("error", e.getMessage());
+                    } catch (Exception ignored) {}
+                }
+                return alarmResp;
+            case "daemon_boot_autostart":
+                JSONObject bootResp = new JSONObject();
+                try {
+                    if (payload != null && payload.has("enabled")) {
+                        DaemonAlarmReceiver.setBootAutostartEnabled(
+                                appContext, payload.optBoolean("enabled", false));
+                    }
+                    bootResp.put("ok", true);
+                    bootResp.put("enabled", DaemonAlarmReceiver.isBootAutostartEnabled(appContext));
+                } catch (Exception e) {
+                    try {
+                        bootResp.put("ok", false);
+                        bootResp.put("error", e.getMessage());
+                    } catch (Exception ignored) {}
+                }
+                return bootResp;
             case "status":
             case "health":
                 JSONObject st = new JSONObject();

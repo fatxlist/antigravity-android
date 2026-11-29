@@ -7,9 +7,12 @@ Handles external-browser OAuth delegation, read-only detection of the standalone
 - `AccountVaultStore` (`public final class`, non-instantiable `[AccountVaultStore.java:AccountVaultStore]`):
   - `vaultFile(Context)` — resolves `<filesDir>/.gemini/agy-account-vault.json` `[AccountVaultStore.java:vaultFile]`.
   - `syncCurrentAccount(Context|File, ...)` — captures the current token file plus profile metadata and returns sanitized public account JSON `[AccountVaultStore.java:syncCurrentAccount]`.
+  - `updateQuotaSnapshot(Context|File, ...)` / `computeEffectiveRemaining(JSONObject, long)` — persists normalized multi-bucket quota snapshots (`5h`/`7d`/model reset recovery) atomically (`0600`) and evaluates healthy `bestAvailable` recommendations `[AccountVaultStore.java:updateQuotaSnapshot]` `[AccountVaultStore.java:computeEffectiveRemaining]`.
   - `listAccountsJson(Context|File)` — lists saved accounts sorted active-first, then most recently used `[AccountVaultStore.java:listAccountsJson]`.
   - `activateAccount(Context|File, ..., accountId, outgoingProfileJson)` — saves outgoing token/metadata, atomically overwrites the active core token file, and updates `active_account_id` `[AccountVaultStore.java:activateAccount]`.
   - `removeAccount(Context|File, ..., accountId)` — removes a saved account entry from the vault `[AccountVaultStore.java:removeAccount]`.
+- `GoogleOAuthUrlRewriter` (`public final class`): `ensureAccountChooser(String)` enforces `prompt=select_account` on Google OAuth URLs `[GoogleOAuthUrlRewriter.java:ensureAccountChooser]`.
+- `GitHubDeviceAuth` (`public final class`): RFC 8628 GitHub Device Authorization Flow client (`startDeviceFlow`, `pollDeviceFlow`, `sanitizeVerificationUri`) `[GitHubDeviceAuth.java:startDeviceFlow]`.
 - `AuthUrlMatcher` (`public final class` `[AuthUrlMatcher.java:AuthUrlMatcher]`):
   - `isAuthUrl(String url)` — returns `true` for `http`/`https` URLs matching Google OAuth hosts/paths or `antigravity.google` `/auth` paths `[AuthUrlMatcher.java:isAuthUrl]`.
 - `CustomTabLauncher` (`public final class` `[CustomTabLauncher.java:CustomTabLauncher]`):

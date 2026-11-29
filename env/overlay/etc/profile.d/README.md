@@ -1,7 +1,7 @@
 # env/overlay/etc/profile.d
 
 ## Overview
-Contains `00-env.sh`, a POSIX shell profile snippet sourced by `/etc/profile` to initialize the `$PREFIX` userspace environment: core paths, OpenJDK discovery, shared-library/preload hooks, Termux and AGY identifiers, TLS/Git/locale defaults, Android Bionic Go DNS normalization, and ARMv8.0-A compiler flags.
+Contains shell profile snippets sourced by `/etc/profile`: `00-env.sh` initializes the `$PREFIX` userspace environment (core paths, OpenJDK discovery, shared-library/preload hooks, Termux and AGY identifiers, TLS/Git/locale defaults, Android Bionic Go DNS normalization, and ARMv8.0-A compiler flags), and `05-plugin-env.sh` loads resolved plugin CLI environment exports (`agy-plugin-env sh`) while preserving explicit user token overrides.
 
 ## Interface
 - `[00-env.sh:PREFIX]` Required input environment variable anchoring derived paths, libraries, TLS certificates, and Git directories.

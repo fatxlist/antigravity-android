@@ -6,8 +6,8 @@ Provides four non-instantiable static helper classes that isolate `MainActivity`
 
 ## Interface
 
-- `[AppLifecycle.java:AppLifecycle]` Static lifecycle helpers `ensureResumed(WebView)`, `resume(WebView)`, `pause(WebView)`, `trimMemory(int, Handler, WebViewHost)`, and `destroy(Handler)`.
-- `[BackNavigator.java:BackNavigator]` Static back-navigation helpers `handle(Context, WebView)` and `handle(WebView)`.
+- `[AppLifecycle.java:AppLifecycle]` Static lifecycle helpers `ensureResumed(WebView)`, `resume(WebView)`, `pause(WebView)`, `setRendererPriority(WebView, boolean)`, `trimMemory(int, Handler, WebViewHost)`, and `destroy(Handler)`.
+- `[BackNavigator.java:BackNavigator]` Static back-navigation helpers `handleAsync(Activity, WebView, Runnable)` (invoking JS `window.__agHandleBack()` with 600ms timeout and single in-flight guard before falling back to WebView history or the 2-second double-back exit guard) plus synchronous `handle(Context, WebView)` and `handle(WebView)` overloads.
 - `[PredictiveBackHelper.java:PredictiveBackHelper]` Static API 33+ back-dispatcher bridge `register(Activity, Runnable)` and `unregister(Activity, Object)`.
 - `[ThemeRefresher.java:ThemeRefresher]` Static theme sync helper `refresh(Activity, ThemeManager, View, SplashController, WebViewHost)`.
 
