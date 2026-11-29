@@ -74,24 +74,24 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> mobile_bridge.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> account_switcher.js -> mobile_bridge.js -> bridge.core.js
+      -> prism_bundle.js -> main.js -> context_meter.js -> global_search.js
 
-      bridge.cache.js was removed: main.js never referenced window.__agCache,
-      and the fetch interceptor is an unnecessary failure surface. core's fetch
-      rewrite is the only transport shim now.
+      All scripts use defer so HTML parsing is non-blocking while execution
+      order remains strictly preserved before DOMContentLoaded.
 
       startup_ready.js is injected natively by the Java agent; it is served from
       ./generated/patches/startup_ready.js and intentionally absent here.
     -->
-    <script src="./generated/patches/web_optimizations.js"></script>
-    <script src="./generated/patches/touch_model_menu.js"></script>
-    <script src="./generated/patches/theme_sync.js"></script>
-    <script src="./generated/patches/account_switcher.js"></script>
-    <script src="./generated/patches/mobile_bridge.js"></script>
-    <script src="./generated/patches/context_meter.js"></script>
-    <script src="./generated/patches/global_search.js"></script>
-    <script src="./generated/bridge.core.js"></script>
+    <script defer src="./generated/patches/web_optimizations.js"></script>
+    <script defer src="./generated/patches/touch_model_menu.js"></script>
+    <script defer src="./generated/patches/theme_sync.js"></script>
+    <script defer src="./generated/patches/account_switcher.js"></script>
+    <script defer src="./generated/patches/mobile_bridge.js"></script>
+    <script defer src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>
+    <script defer src="./generated/patches/context_meter.js"></script>
+    <script defer src="./generated/patches/global_search.js"></script>
   </body>
 </html>

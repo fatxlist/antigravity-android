@@ -178,6 +178,16 @@ function isLoopbackRpcUrl(url) {
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(s) && isStreamingRpc(s);
 }
 
+function shouldSniffStream(urlStr) {
+  if (!urlStr) return true;
+  return urlStr.indexOf('StreamAgentStateUpdates') !== -1
+    || urlStr.indexOf('Subscribe') !== -1
+    || urlStr.indexOf('Summaries') !== -1
+    || urlStr.indexOf('Cascade') !== -1
+    || urlStr.indexOf('Trajectory') !== -1
+    || urlStr.indexOf('AgentState') !== -1;
+}
+
 function wrapStreamingFetch(origFetch, url, opts) {
   var callerSignal = (opts && opts.signal) || (url && typeof url === 'object' && url.signal) || null;
   var streamCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -187,63 +197,136 @@ function wrapStreamingFetch(origFetch, url, opts) {
   });
   var closedByResume = false;
   var realReader = null;
-  var sniffBuf = null;
-  var sniffDisabled = false;
   var streamUrlStr = String((url && typeof url === 'object' && url.url) || url || '');
+  var sniffChunks = [];
+  var sniffLen = 0;
+  var pendingSniffQueue = [];
+  var sniffTimer = 0;
+  var MAX_SNIFF_FRAME_BYTES = 512 * 1024;
+  var sniffDisabled = !shouldSniffStream(streamUrlStr);
   var textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
   var entry = {
     openedAt: Date.now(),
     close: closeOnResume
   };
 
+  function flattenSniffChunks() {
+    if (sniffChunks.length === 0) return null;
+    if (sniffChunks.length === 1) return sniffChunks[0];
+    var merged = new Uint8Array(sniffLen);
+    var pos = 0;
+    for (var i = 0; i < sniffChunks.length; i++) {
+      merged.set(sniffChunks[i], pos);
+      pos += sniffChunks[i].byteLength;
+    }
+    sniffChunks = [merged];
+    return merged;
+  }
+
+  function disableSniffing() {
+    sniffDisabled = true;
+    sniffChunks = [];
+    sniffLen = 0;
+    pendingSniffQueue.length = 0;
+  }
+
+  function consumeSniffBytes() {
+    while (sniffLen >= 5) {
+      var head = sniffChunks[0];
+      var b0, b1, b2, b3, b4;
+      if (head.byteLength >= 5) {
+        b0 = head[0];
+        b1 = head[1];
+        b2 = head[2];
+        b3 = head[3];
+        b4 = head[4];
+      } else {
+        head = flattenSniffChunks();
+        if (!head || head.byteLength < 5) return;
+        b0 = head[0];
+        b1 = head[1];
+        b2 = head[2];
+        b3 = head[3];
+        b4 = head[4];
+      }
+      if ((b0 & ~0x03) !== 0) {
+        disableSniffing();
+        return;
+      }
+      var len = ((b1 << 24) >>> 0) + (b2 << 16) + (b3 << 8) + b4;
+      if (len > MAX_SNIFF_FRAME_BYTES) {
+        disableSniffing();
+        return;
+      }
+      if (sniffLen < 5 + len) break;
+      var buf = flattenSniffChunks();
+      if (!buf) return;
+      if ((b0 & 0x01) === 0 && len > 2) {
+        var slice = buf.subarray(5, 5 + len);
+        if (slice[0] === 123) {
+          var jsonStr = textDecoder.decode(slice);
+          dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
+        }
+      }
+      var remaining = buf.byteLength - (5 + len);
+      if (remaining > 0) {
+        var tail = buf.slice(5 + len);
+        sniffChunks = [tail];
+        sniffLen = remaining;
+      } else {
+        sniffChunks = [];
+        sniffLen = 0;
+      }
+    }
+  }
+
   function sniffConnectChunk(chunk) {
     if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
     try {
-      if (!sniffBuf) {
-        sniffBuf = new Uint8Array(chunk);
-      } else {
-        if (sniffBuf.byteLength + chunk.byteLength > 2 * 1024 * 1024) {
-          sniffBuf = null;
-          sniffDisabled = true;
-          return;
-        }
-        var merged = new Uint8Array(sniffBuf.byteLength + chunk.byteLength);
-        merged.set(sniffBuf, 0);
-        merged.set(chunk, sniffBuf.byteLength);
-        sniffBuf = merged;
+      if (sniffLen + chunk.byteLength > MAX_SNIFF_FRAME_BYTES * 2) {
+        disableSniffing();
+        return;
       }
-      var offset = 0;
-      while (offset + 5 <= sniffBuf.byteLength) {
-        var flags = sniffBuf[offset];
-        if ((flags & ~0x03) !== 0) {
-          sniffDisabled = true;
-          sniffBuf = null;
-          return;
-        }
-        var len = ((sniffBuf[offset + 1] << 24) >>> 0) + (sniffBuf[offset + 2] << 16) + (sniffBuf[offset + 3] << 8) + sniffBuf[offset + 4];
-        if (len > 2 * 1024 * 1024) {
-          sniffDisabled = true;
-          sniffBuf = null;
-          return;
-        }
-        if (offset + 5 + len > sniffBuf.byteLength) break;
-        if ((flags & 0x01) === 0 && len > 2) {
-          var slice = sniffBuf.subarray(offset + 5, offset + 5 + len);
-          if (slice[0] === 123) {
-            var jsonStr = textDecoder.decode(slice);
-            dispatchSniffedJson(jsonStr, (flags & 0x02) !== 0);
-          }
-        }
-        offset += 5 + len;
-      }
-      sniffBuf = offset > 0 ? sniffBuf.slice(offset) : sniffBuf;
+      sniffChunks.push(chunk);
+      sniffLen += chunk.byteLength;
+      consumeSniffBytes();
     } catch (_) {
-      sniffBuf = null;
+      disableSniffing();
+    }
+  }
+
+  function flushSniffQueue() {
+    sniffTimer = 0;
+    if (sniffDisabled || pendingSniffQueue.length === 0) {
+      pendingSniffQueue.length = 0;
+      return;
+    }
+    var batch = pendingSniffQueue.splice(0, pendingSniffQueue.length);
+    for (var i = 0; i < batch.length; i++) {
+      if (sniffDisabled) break;
+      sniffConnectChunk(batch[i]);
+    }
+  }
+
+  function enqueueSniffChunk(chunk) {
+    if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
+    pendingSniffQueue.push(chunk);
+    if (!sniffTimer) {
+      sniffTimer = origSetTimeout(flushSniffQueue, 0);
     }
   }
 
   function dispatchSniffedJson(jsonStr, isEndStream) {
     try {
+      if (!isEndStream
+          && jsonStr.indexOf('"conversationId"') === -1
+          && jsonStr.indexOf('"summaries"') === -1
+          && jsonStr.indexOf('"trajectorySummaries"') === -1
+          && jsonStr.indexOf('TokenCount') === -1
+          && jsonStr.indexOf('tokenUsage') === -1
+          && jsonStr.indexOf('trajectorySlice') === -1) {
+        return;
+      }
       var obj = JSON.parse(jsonStr);
       if (!obj || typeof obj !== 'object') return;
       if (isEndStream && obj.error) {
@@ -344,8 +427,8 @@ function wrapStreamingFetch(origFetch, url, opts) {
             activeStreamClosers.delete(entry);
             controller.close();
           } else {
-            sniffConnectChunk(res.value);
             controller.enqueue(res.value);
+            enqueueSniffChunk(res.value);
           }
         }).catch(function (err) {
           activeStreamClosers.delete(entry);

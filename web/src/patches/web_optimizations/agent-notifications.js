@@ -4,7 +4,62 @@
  * the currently visible conversation.
  */
 var agKnownRunning = typeof Set === 'function' ? new Set() : null;
+var agSentTitles = typeof Map === 'function' ? new Map() : null;
+var agPendingTitles = [];
+var agTitleFlushTimer = 0;
+var MAX_NATIVE_TITLES = 64;
 var agLastVisibleId = '';
+
+function sendTitleIfChanged(bridge, tok, id, summary) {
+  if (!bridge || !tok || typeof bridge.onConversationSummary !== 'function') return;
+  if (typeof id !== 'string' || !id || typeof summary !== 'string') return;
+  var clean = summary.replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  if (agSentTitles) {
+    if (agSentTitles.get(id) === clean) return;
+    agSentTitles.delete(id);
+    agSentTitles.set(id, clean);
+    if (agSentTitles.size > 128) {
+      agSentTitles.delete(agSentTitles.keys().next().value);
+    }
+  }
+  bridge.onConversationSummary(String(tok), id, clean);
+}
+
+function flushPendingTitles() {
+  agTitleFlushTimer = 0;
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    if (!bridge || !tok || typeof bridge.onConversationSummary !== 'function') {
+      agPendingTitles.length = 0;
+      return;
+    }
+    var slice = agPendingTitles.splice(0, 8);
+    for (var i = 0; i < slice.length; i++) {
+      sendTitleIfChanged(bridge, tok, slice[i][0], slice[i][1]);
+    }
+    if (agPendingTitles.length > 0 && typeof global.setTimeout === 'function') {
+      agTitleFlushTimer = global.setTimeout(flushPendingTitles, 50);
+    }
+  } catch (_) {
+    agPendingTitles.length = 0;
+  }
+}
+
+function queueBackgroundTitle(id, summary) {
+  if (typeof id !== 'string' || !id || typeof summary !== 'string') return;
+  var clean = summary.replace(/\s+/g, ' ').trim();
+  if (!clean) return;
+  if (agSentTitles && agSentTitles.get(id) === clean) return;
+  if (agPendingTitles.length >= MAX_NATIVE_TITLES) {
+    agPendingTitles.shift();
+  }
+  agPendingTitles.push([id, clean]);
+  if (!agTitleFlushTimer && typeof global.setTimeout === 'function') {
+    agTitleFlushTimer = global.setTimeout(flushPendingTitles, 50);
+  }
+}
 
 function compactAgentStage(state) {
   try {
@@ -58,16 +113,21 @@ global.__AGY_NOTIFY_SUMMARIES__ = function (updates) {
       var id = pair && pair[0];
       var item = pair && pair[1];
       if (typeof id !== 'string' || !item) continue;
-      if (typeof item.summary === 'string' && typeof bridge.onConversationSummary === 'function') {
-        bridge.onConversationSummary(String(tok), id, item.summary);
-      }
       var isRunning = item.notFullyIdle === true || item.isRunning === true || item.status === 'CASCADE_RUN_STATUS_RUNNING';
+      var wasRunning = !!(agKnownRunning && agKnownRunning.has(id));
+      if (isRunning || wasRunning) {
+        if (typeof item.summary === 'string') {
+          sendTitleIfChanged(bridge, tok, id, item.summary);
+        }
+      } else if (typeof item.summary === 'string') {
+        queueBackgroundTitle(id, item.summary);
+      }
       if (isRunning) {
         if (agKnownRunning) agKnownRunning.add(id);
         if (typeof bridge.onAgentState === 'function') {
           bridge.onAgentState(String(tok), id, 2, false, 'Working...');
         }
-      } else if (agKnownRunning && agKnownRunning.has(id) && (item.notFullyIdle === false || item.status === 'CASCADE_RUN_STATUS_IDLE' || item.status === 1)) {
+      } else if (wasRunning && (item.notFullyIdle === false || item.status === 'CASCADE_RUN_STATUS_IDLE' || item.status === 1)) {
         agKnownRunning.delete(id);
         if (typeof bridge.onAgentState === 'function') {
           bridge.onAgentState(String(tok), id, 1, true, '');

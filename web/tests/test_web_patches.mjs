@@ -1472,3 +1472,176 @@ function createMockDom() {
 
   console.log('test bridge.core.js handoff grace period: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 15. Test startup optimizations (terminal_scroll, stream sniffer, notifications, context_meter)
+// ---------------------------------------------------------------------------
+{
+  // 15a. terminal_scroll ignores leaf nodes (SPAN/P) in MutationObserver and marks on touchstart
+  const { windowObj, document, body, MockEvent } = createMockDom();
+  windowObj.HTMLElement = windowObj.HTMLInputElement;
+  windowObj.addEventListener = () => {};
+  windowObj.requestAnimationFrame = () => 1;
+  windowObj.cancelAnimationFrame = () => {};
+  const observers = [];
+  windowObj.MutationObserver = class MockMO {
+    constructor(cb) { this.cb = cb; observers.push(this); }
+    observe() {}
+    disconnect() {}
+  };
+  let queryCalls = 0;
+  const origQsa = document.querySelectorAll.bind(document);
+  document.querySelectorAll = (sel) => {
+    queryCalls++;
+    return origQsa(sel);
+  };
+  const timers = [];
+  windowObj.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+
+  const webOptCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  vm.runInContext(webOptCode, vm.createContext(windowObj));
+
+  assert.ok(observers.length >= 1, 'terminal_scroll should install MutationObserver');
+  const termObs = observers[observers.length - 1];
+  const callsBeforeLeaf = queryCalls;
+  const leafSpan = document.createElement('span');
+  const leafP = document.createElement('p');
+  termObs.cb([{ addedNodes: [leafSpan, leafP] }]);
+  assert.equal(timers.length, 0, 'Leaf SPAN/P nodes must not schedule terminal DOM scans');
+  assert.equal(queryCalls, callsBeforeLeaf, 'Leaf SPAN/P nodes must not run querySelectorAll');
+
+  const termEl = document.createElement('div');
+  termEl.className = 'xterm';
+  body.appendChild(termEl);
+  const touchEvt = Object.assign(new MockEvent('touchstart', { cancelable: true }), {
+    target: termEl,
+    touches: [{ clientX: 10, clientY: 20 }],
+    timeStamp: 100
+  });
+  document.dispatchEvent(touchEvt);
+  assert.equal(termEl.hasAttribute('data-base-ui-swipe-ignore'), true, 'touchstart should mark terminal swipe-ignore');
+
+  // 15b. agent-notifications deduplicates titles and defers non-running summaries
+  const summaryCalls = [];
+  const stateCalls = [];
+  const notifTimers = [];
+  const notifEnv = createMockDom();
+  notifEnv.windowObj.HTMLElement = notifEnv.windowObj.HTMLInputElement;
+  notifEnv.windowObj.addEventListener = () => {};
+  notifEnv.windowObj.requestAnimationFrame = () => 1;
+  notifEnv.windowObj.cancelAnimationFrame = () => {};
+  notifEnv.windowObj.setTimeout = (fn) => { notifTimers.push(fn); return notifTimers.length; };
+  notifEnv.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-notif';
+  notifEnv.windowObj.Android = {
+    onConversationSummary: (tok, id, title) => summaryCalls.push([tok, id, title]),
+    onAgentState: (tok, id, st, idle) => stateCalls.push([tok, id, st, idle])
+  };
+  vm.runInContext(webOptCode, vm.createContext(notifEnv.windowObj));
+  const batch = [];
+  for (let i = 0; i < 12; i++) {
+    batch.push([`conv-${i}`, { summary: `Chat ${i}`, notFullyIdle: false }]);
+  }
+  batch.push(['conv-live', { summary: 'Live Chat', notFullyIdle: true }]);
+  notifEnv.windowObj.__AGY_NOTIFY_SUMMARIES__(batch);
+  // Only the running chat should invoke onConversationSummary synchronously
+  assert.deepEqual(summaryCalls, [['tok-notif', 'conv-live', 'Live Chat']]);
+  assert.equal(stateCalls.length, 1);
+  // Flush queued background titles via scheduled timers
+  while (notifTimers.length > 0) {
+    notifTimers.shift()();
+  }
+  assert.equal(summaryCalls.length, 13, 'Deferred flush should deliver all 12 background titles');
+  // Re-sending identical summaries must be deduplicated (0 extra JNI calls)
+  notifEnv.windowObj.__AGY_NOTIFY_SUMMARIES__(batch);
+  while (notifTimers.length > 0) {
+    notifTimers.shift()();
+  }
+  assert.equal(summaryCalls.length, 13, 'Repeated identical summaries must be deduplicated');
+
+  // 15c. resume-stream-recovery enqueues chunks before deferred sniffing and handles multi-chunk frames
+  const sEnv = createMockDom();
+  sEnv.windowObj.location = { search: '?port=45123', href: 'https://127.0.0.1:45123/?port=45123' };
+  sEnv.windowObj.Headers = globalThis.Headers;
+  sEnv.windowObj.ReadableStream = globalThis.ReadableStream;
+  sEnv.windowObj.Response = globalThis.Response;
+  sEnv.windowObj.AbortController = globalThis.AbortController;
+  sEnv.windowObj.TextDecoder = globalThis.TextDecoder;
+  sEnv.windowObj.CustomEvent = function (type, init) { this.type = type; this.detail = init?.detail; };
+  const sniffedStates = [];
+  sEnv.windowObj.__AGY_NOTIFY_AGENT_STATE__ = (upd) => sniffedStates.push(upd);
+  const deferredSniff = [];
+  sEnv.windowObj.setTimeout = (fn) => { deferredSniff.push(fn); return deferredSniff.length; };
+  const jsonPayload = Buffer.from(JSON.stringify({ update: { conversationId: 'c-1', status: 2 } }), 'utf8');
+  const frameHdr = Buffer.alloc(5);
+  frameHdr[0] = 0;
+  frameHdr.writeUInt32BE(jsonPayload.length, 1);
+  const fullFrame = Buffer.concat([frameHdr, jsonPayload]);
+  const part1 = new Uint8Array(fullFrame.subarray(0, 7));
+  const part2 = new Uint8Array(fullFrame.subarray(7));
+  let pullCount = 0;
+  sEnv.windowObj.fetch = async () => ({
+    status: 200,
+    statusText: 'OK',
+    headers: new globalThis.Headers(),
+    body: {
+      getReader: () => ({
+        async read() {
+          pullCount++;
+          if (pullCount === 1) return { done: false, value: part1 };
+          if (pullCount === 2) return { done: false, value: part2 };
+          return { done: true, value: undefined };
+        },
+        async cancel() {}
+      })
+    }
+  });
+  const bridgeCode = fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8');
+  vm.runInContext(bridgeCode, vm.createContext(sEnv.windowObj));
+  const streamResp = await sEnv.windowObj.fetch(
+    'https://127.0.0.1:45123/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates',
+    { method: 'POST', body: '{}' }
+  );
+  const reader = streamResp.body.getReader();
+  const r1 = await reader.read();
+  assert.equal(r1.done, false);
+  assert.equal(r1.value.byteLength, part1.byteLength);
+  const r2 = await reader.read();
+  assert.equal(r2.done, false);
+  assert.equal(r2.value.byteLength, part2.byteLength);
+  // Sniffing is deferred, so before flushing timers it has not blocked the read loop
+  assert.equal(sniffedStates.length, 0, 'Sniffing must not block ReadableStream.pull');
+  while (deferredSniff.length > 0) {
+    deferredSniff.shift()();
+  }
+  assert.equal(sniffedStates.length, 1);
+  assert.equal(sniffedStates[0].conversationId, 'c-1');
+
+  // 15d. context_meter uses textContent (never innerText) and avoids redundant SVG updates
+  const cEnv = createMockDom();
+  let innerTextRead = false;
+  Object.defineProperty(cEnv.body, 'innerText', {
+    get() { innerTextRead = true; return 'hello'; }
+  });
+  cEnv.body.textContent = 'hello world';
+  let idleCb = null;
+  cEnv.windowObj.requestIdleCallback = (cb) => { idleCb = cb; return 1; };
+  cEnv.windowObj.setTimeout = (fn) => { fn(); return 1; };
+  cEnv.windowObj.addEventListener = () => {};
+  const ctxCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'context_meter.js'), 'utf8');
+  vm.runInContext(ctxCode, vm.createContext(cEnv.windowObj));
+  assert.ok(idleCb, 'context_meter should schedule mount via requestIdleCallback');
+  idleCb();
+  assert.equal(innerTextRead, false, 'context_meter must not read innerText');
+  const ctxBtn = cEnv.document.getElementById('ag-ctx-btn');
+  assert.ok(ctxBtn, 'context_meter button should be mounted');
+  let innerHtmlWrites = 0;
+  let storedHtml = ctxBtn.innerHTML || '';
+  Object.defineProperty(ctxBtn, 'innerHTML', {
+    get() { return storedHtml; },
+    set(v) { innerHtmlWrites++; storedHtml = v; }
+  });
+  cEnv.windowObj.__agContextMeter.render();
+  assert.equal(innerHtmlWrites, 0, 'Unchanged percentage must not rewrite SVG innerHTML');
+
+  console.log('test startup optimizations: OK');
+}

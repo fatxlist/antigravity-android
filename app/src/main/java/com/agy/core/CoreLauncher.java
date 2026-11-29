@@ -114,7 +114,7 @@ public final class CoreLauncher {
         // corruption) and return. Never wait on the ~90 MB bionic env here.
         runtime.installCore();
         // Phase 2: env toolchain + bridges on a daemon thread, deferred
-        // by 3500ms to avoid peak disk I/O throttling during startup.
+        // by 6000ms to avoid peak disk I/O and CPU contention during UI boot.
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -124,7 +124,7 @@ public final class CoreLauncher {
                 }
                 runtime.installEnvInBackground();
             }
-        }, 3500);
+        }, 6000);
         ProcessBuilder pb = new ProcessBuilder(runtime.coreCommand());
         pb.directory(filesDir);
         pb.redirectErrorStream(true);

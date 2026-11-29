@@ -16,8 +16,11 @@ if (!global.__agContextMeter && doc) {
     pct: 0,
     autoCompact: false,
     autoTriggeredForPct: 0,
-    popoverOpen: false
+    popoverOpen: false,
+    lastRenderedPct: -1,
+    lastRenderedPopover: false
   };
+  var renderTimer = 0;
 
   try {
     state.autoCompact = global.localStorage && global.localStorage.getItem(AUTO_COMPACT_KEY) === 'true';
@@ -56,7 +59,7 @@ if (!global.__agContextMeter && doc) {
     try {
       var view = doc.querySelector('[data-testid="conversation-view"]') || doc.body;
       if (!view) return 0;
-      var textLen = (view.innerText || '').length;
+      var textLen = (view.textContent || '').length;
       return Math.round(textLen / 4);
     } catch (_) {
       return 0;
@@ -117,6 +120,7 @@ if (!global.__agContextMeter && doc) {
     var btn = doc.getElementById('ag-ctx-btn');
     var pop = doc.getElementById('ag-ctx-pop');
     if (!btn) {
+      state.lastRenderedPct = -1;
       btn = doc.createElement('button');
       btn.id = 'ag-ctx-btn';
       btn.type = 'button';
@@ -139,20 +143,26 @@ if (!global.__agContextMeter && doc) {
     var pct = Math.min(100, Math.max(0, Math.round((total / (state.limit || DEFAULT_LIMIT)) * 100)));
     state.pct = pct;
 
-    var color = pct >= 85 ? '#ef4444' : (pct >= 60 ? '#f59e0b' : '#38bdf8');
-    var r = 10;
-    var circ = 2 * Math.PI * r;
-    var dash = (circ * pct) / 100;
+    if (pct !== state.lastRenderedPct) {
+      state.lastRenderedPct = pct;
+      var color = pct >= 85 ? '#ef4444' : (pct >= 60 ? '#f59e0b' : '#38bdf8');
+      var r = 10;
+      var circ = 2 * Math.PI * r;
+      var dash = (circ * pct) / 100;
 
-    btn.innerHTML =
-      '<svg width="24" height="24" viewBox="0 0 24 24">' +
-      '<circle cx="12" cy="12" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="2.5"/>' +
-      '<circle cx="12" cy="12" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="2.5" ' +
-      'stroke-dasharray="' + dash.toFixed(1) + ' ' + circ.toFixed(1) + '" transform="rotate(-90 12 12)"/>' +
-      '<text x="12" y="15" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor">' + pct + '</text>' +
-      '</svg>';
+      btn.innerHTML =
+        '<svg width="24" height="24" viewBox="0 0 24 24">' +
+        '<circle cx="12" cy="12" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.28)" stroke-width="2.5"/>' +
+        '<circle cx="12" cy="12" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="2.5" ' +
+        'stroke-dasharray="' + dash.toFixed(1) + ' ' + circ.toFixed(1) + '" transform="rotate(-90 12 12)"/>' +
+        '<text x="12" y="15" text-anchor="middle" font-size="7" font-weight="700" fill="currentColor">' + pct + '</text>' +
+        '</svg>';
+    }
 
-    pop.className = state.popoverOpen ? 'open' : '';
+    if (state.popoverOpen !== state.lastRenderedPopover) {
+      state.lastRenderedPopover = state.popoverOpen;
+      pop.className = state.popoverOpen ? 'open' : '';
+    }
     if (state.popoverOpen) {
       pop.innerHTML =
         '<div style="font-weight:700;margin-bottom:6px;">Context Window (' + pct + '%)</div>' +
@@ -180,6 +190,14 @@ if (!global.__agContextMeter && doc) {
     }
   }
 
+  function scheduleRender() {
+    if (renderTimer) return;
+    renderTimer = setTimeout(function () {
+      renderTimer = 0;
+      renderWidget();
+    }, 250);
+  }
+
   if (global.addEventListener) {
     global.addEventListener('ag:context-usage', function (ev) {
       var parsed = readTokensFromPayload(ev && ev.detail && ev.detail.payload);
@@ -187,7 +205,7 @@ if (!global.__agContextMeter && doc) {
         state.inputTokens = parsed.input;
         state.outputTokens = parsed.output;
         state.limit = parsed.limit;
-        renderWidget();
+        scheduleRender();
       }
     });
     global.addEventListener('ag:agent-status', function (ev) {
@@ -209,10 +227,20 @@ if (!global.__agContextMeter && doc) {
     }
   });
 
+  function scheduleInitialMount() {
+    if (typeof global.requestIdleCallback === 'function') {
+      setTimeout(function () {
+        global.requestIdleCallback(renderWidget, { timeout: 3000 });
+      }, 1500);
+    } else {
+      setTimeout(renderWidget, 2500);
+    }
+  }
+
   if (doc.readyState === 'loading') {
-    doc.addEventListener('DOMContentLoaded', function () { setTimeout(renderWidget, 800); });
+    doc.addEventListener('DOMContentLoaded', scheduleInitialMount, { once: true });
   } else {
-    setTimeout(renderWidget, 800);
+    scheduleInitialMount();
   }
 
   global.__agContextMeter = { render: renderWidget, compact: triggerCompactPrompt };

@@ -29,7 +29,7 @@ public final class CoreServerService extends Service {
     private WakeLockHolder wakeLock;
     private OpenUrlWatcher openUrlWatcher;
     private CoreEventWatcher coreEventWatcher;
-    private NativeAgentStateObserver nativeAgentObserver;
+    private volatile NativeAgentStateObserver nativeAgentObserver;
     private CoreProcessSupervisor supervisor;
     private com.agy.log.LogRingBuffer logBuffer;
     private com.agy.gateway.SystemGatewayServer gatewayServer;
@@ -65,12 +65,24 @@ public final class CoreServerService extends Service {
 
         coreEventWatcher = new CoreEventWatcher(this);
 
-        nativeAgentObserver = new NativeAgentStateObserver(this);
-        nativeAgentObserver.start();
-
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
         supervisor.start();
+
+        Thread observerInit = new Thread(() -> {
+            if (destroyed) {
+                return;
+            }
+            NativeAgentStateObserver obs = new NativeAgentStateObserver(CoreServerService.this);
+            nativeAgentObserver = obs;
+            if (destroyed) {
+                obs.stop();
+                return;
+            }
+            obs.start();
+        }, "NativeAgentObserverInit");
+        observerInit.setDaemon(true);
+        observerInit.start();
 
         startBackgroundDaemon();
     }
@@ -175,7 +187,7 @@ public final class CoreServerService extends Service {
             final long delayMs = 3000;
             for (int attempt = 1; attempt <= maxAttempts && CoreRuntimeState.serviceActive && !destroyed; attempt++) {
                 try {
-                    Thread.sleep(attempt == 1 ? 1500 : delayMs);
+                    Thread.sleep(attempt == 1 ? 5000 : delayMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;

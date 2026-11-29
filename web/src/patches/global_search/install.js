@@ -182,10 +182,20 @@ if (!global.__agGlobalSearch && doc) {
     }
   });
 
+  function scheduleInitialMount() {
+    if (typeof global.requestIdleCallback === 'function') {
+      setTimeout(function () {
+        global.requestIdleCallback(ensureDom, { timeout: 3000 });
+      }, 1500);
+    } else {
+      setTimeout(ensureDom, 2500);
+    }
+  }
+
   if (doc.readyState === 'loading') {
-    doc.addEventListener('DOMContentLoaded', function () { setTimeout(ensureDom, 800); });
+    doc.addEventListener('DOMContentLoaded', scheduleInitialMount, { once: true });
   } else {
-    setTimeout(ensureDom, 800);
+    scheduleInitialMount();
   }
 
   global.__agGlobalSearch = { open: function () { toggleModal(true); }, close: function () { toggleModal(false); } };

@@ -18,6 +18,25 @@ function installTerminalTouchScroll(global, doc) {
     var MIN_VELOCITY = 0.3;
     var VELOCITY_SCALE = 2.5;
     var TERM_SELECTOR = '.xterm, [data-testid="terminal-surface"], [data-testid="terminal-view"], .terminal, .xterm-scrollable-element';
+    var LEAF_SKIP_TAGS = {
+      SPAN: 1, P: 1, A: 1, SVG: 1, PATH: 1, G: 1, CIRCLE: 1, RECT: 1, LINE: 1,
+      POLYLINE: 1, CODE: 1, PRE: 1, LI: 1, UL: 1, OL: 1, IMG: 1, BR: 1, HR: 1,
+      STRONG: 1, EM: 1, B: 1, I: 1, SMALL: 1, BUTTON: 1, INPUT: 1, LABEL: 1,
+      STYLE: 1, SCRIPT: 1, LINK: 1, META: 1, TEXTAREA: 1
+    };
+    var pendingNodes = [];
+    var scanFullDoc = false;
+    var markTimer = 0;
+
+    function markElement(el) {
+      if (!el || typeof el.setAttribute !== 'function') return;
+      if (!el.hasAttribute('data-base-ui-swipe-ignore')) {
+        el.setAttribute('data-base-ui-swipe-ignore', '');
+      }
+      if (!el.hasAttribute('data-swipe-ignore')) {
+        el.setAttribute('data-swipe-ignore', '');
+      }
+    }
 
     function cancelMomentum() {
       if (animFrameId !== null && typeof global.cancelAnimationFrame === 'function') {
@@ -58,35 +77,86 @@ function installTerminalTouchScroll(global, doc) {
       try {
         var container = root && root.querySelectorAll ? root : doc;
         if (root && root.matches && root.matches(TERM_SELECTOR)) {
-          root.setAttribute('data-base-ui-swipe-ignore', '');
-          root.setAttribute('data-swipe-ignore', '');
+          markElement(root);
         }
         var elements = container.querySelectorAll(TERM_SELECTOR);
         for (var i = 0; i < elements.length; i++) {
-          var el = elements[i];
-          if (!el.hasAttribute('data-base-ui-swipe-ignore')) {
-            el.setAttribute('data-base-ui-swipe-ignore', '');
-          }
-          if (!el.hasAttribute('data-swipe-ignore')) {
-            el.setAttribute('data-swipe-ignore', '');
-          }
+          markElement(elements[i]);
         }
       } catch (_) {}
     }
 
-    markTerminalElements(doc);
+    function isPotentialTerminalSubtree(node) {
+      if (!node || node.nodeType !== 1) return false;
+      var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+      if (LEAF_SKIP_TAGS[tag]) return false;
+      var cls = typeof node.className === 'string' ? node.className : '';
+      if (cls.indexOf('xterm') !== -1 || cls.indexOf('terminal') !== -1) return true;
+      if (node.getAttribute) {
+        var tid = node.getAttribute('data-testid') || '';
+        if (tid.indexOf('terminal') !== -1) return true;
+      }
+      var hasChildren = typeof node.childElementCount === 'number'
+        ? node.childElementCount > 0
+        : !!(node.children && node.children.length > 0);
+      return hasChildren;
+    }
+
+    function flushPendingMarks() {
+      markTimer = 0;
+      if (scanFullDoc) {
+        scanFullDoc = false;
+        pendingNodes.length = 0;
+        markTerminalElements(doc);
+        return;
+      }
+      var batch = pendingNodes.splice(0, pendingNodes.length);
+      for (var i = 0; i < batch.length; i++) {
+        var node = batch[i];
+        if (node && (node.isConnected === undefined || node.isConnected)) {
+          markTerminalElements(node);
+        }
+      }
+    }
+
+    function schedulePendingMarks() {
+      if (markTimer) return;
+      if (typeof global.setTimeout === 'function') {
+        markTimer = global.setTimeout(flushPendingMarks, 150);
+      } else {
+        flushPendingMarks();
+      }
+    }
+
+    if (doc.readyState !== 'loading') {
+      markTerminalElements(doc);
+    } else if (doc.addEventListener) {
+      doc.addEventListener('DOMContentLoaded', function () {
+        markTerminalElements(doc);
+      }, { once: true });
+    }
+
     if (typeof global.MutationObserver === 'function') {
       var observer = new global.MutationObserver(function (mutations) {
+        if (scanFullDoc) return;
         for (var i = 0; i < mutations.length; i++) {
           var m = mutations[i];
           if (m.addedNodes && m.addedNodes.length > 0) {
             for (var j = 0; j < m.addedNodes.length; j++) {
               var node = m.addedNodes[j];
-              if (node && node.nodeType === 1) {
-                markTerminalElements(node);
+              if (!isPotentialTerminalSubtree(node)) continue;
+              if (pendingNodes.length >= 24) {
+                scanFullDoc = true;
+                pendingNodes.length = 0;
+                schedulePendingMarks();
+                return;
               }
+              pendingNodes.push(node);
             }
           }
+        }
+        if (pendingNodes.length > 0) {
+          schedulePendingMarks();
         }
       });
       var obsRoot = doc.body || doc.documentElement;
@@ -110,6 +180,7 @@ function installTerminalTouchScroll(global, doc) {
         scrollTarget = null;
         return;
       }
+      markElement(term);
       activeTerm = term;
       startY = lastY = e.touches[0].clientY;
       startX = e.touches[0].clientX;

@@ -30,6 +30,23 @@ public final class CoreInstaller {
         File runtimeDir = rm.getRuntimeDir();
         String expectedHash = getAssetManifestHash(ctx);
         boolean upToDate = isRuntimeUpToDate(rm, expectedHash);
+        boolean webUpToDate = isWebExtracted(rm);
+
+        Thread webUnpackThread = null;
+        final Throwable[] webUnpackError = new Throwable[1];
+        if (!upToDate && !webUpToDate) {
+            webUnpackThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        unpackWeb(ctx, rm);
+                    } catch (Throwable t) {
+                        webUnpackError[0] = t;
+                    }
+                }
+            }, "AgyWebUnpack");
+            webUnpackThread.start();
+        }
 
         if (!upToDate) {
             Log.i(TAG, "extracting assets/runtime (first launch or runtime update)");
@@ -37,6 +54,7 @@ public final class CoreInstaller {
                 wipe(rm, runtimeDir);
                 AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, runtimeDir);
             } catch (IOException e) {
+                joinWebUnpackQuietly(webUnpackThread);
                 throw new IllegalStateException(
                         "cannot unpack assets/runtime into " + runtimeDir
                                 + ": " + e.getMessage(), e);
@@ -45,6 +63,7 @@ public final class CoreInstaller {
             FileModeUtil.recursiveSetReadableExecutable(rm.getLibDir());
             String manifestError = ManifestVerifier.verifyError(ctx, runtimeDir);
             if (manifestError != null) {
+                joinWebUnpackQuietly(webUnpackThread);
                 throw new IllegalStateException(
                         "runtime integrity check failed: " + manifestError);
             }
@@ -52,24 +71,90 @@ public final class CoreInstaller {
         } else {
             Log.i(TAG, "runtime up to date (manifest hash matched); skipping extract");
         }
-        if (!isWebExtracted(rm)) {
+
+        if (webUnpackThread != null) {
             try {
-                AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
-                writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER);
-            } catch (IOException e) {
+                webUnpackThread.join();
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted unpacking assets/web", ie);
+            }
+            if (webUnpackError[0] != null) {
+                if (webUnpackError[0] instanceof RuntimeException) {
+                    throw (RuntimeException) webUnpackError[0];
+                }
                 throw new IllegalStateException(
                         "cannot unpack assets/web into " + rm.getWebDir()
-                                + ": " + e.getMessage(), e);
+                                + ": " + webUnpackError[0].getMessage(), webUnpackError[0]);
             }
+        } else if (!webUpToDate) {
+            unpackWeb(ctx, rm);
         }
+
         // Exec bits are set once at extraction (and on every generated bridge), so
         // no recursive chmod is needed on a warm launch.
         rm.writeNetworkConfig();
         rm.startNetworkMonitor();
+
+        final boolean envInstalled = EnvInstaller.isInstalled(ctx);
+        if (upToDate && webUpToDate && isWarmLaunchFastPathReady(
+                rm.getAppDataDir(), rm.getBinDir(), envInstalled)) {
+            Thread postInit = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    runPostInstallSync(ctx, rm, envInstalled);
+                }
+            }, "CoreWarmPostInit");
+            postInit.setDaemon(true);
+            postInit.start();
+        } else {
+            runPostInstallSync(ctx, rm, envInstalled);
+        }
+    }
+
+    /** Pure-JVM testable check for whether warm launch can defer onboarding and bridge refresh. */
+    public static boolean isWarmLaunchFastPathReady(File appDataDir, File binDir, boolean envInstalled) {
+        if (appDataDir == null || binDir == null) {
+            return false;
+        }
+        if (!new File(appDataDir, "jetski_state.pbtxt").isFile()
+                || !new File(appDataDir, "antigravity_state.pbtxt").isFile()) {
+            return false;
+        }
+        if (!new File(binDir, "bash").isFile()
+                || !new File(binDir, "xdg-open").isFile()) {
+            return false;
+        }
+        return !envInstalled || new File(binDir, ".agy-bridges").isFile();
+    }
+
+    private static void unpackWeb(Context ctx, RuntimeManager rm) {
+        try {
+            AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
+            writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER);
+        } catch (IOException e) {
+            throw new IllegalStateException(
+                    "cannot unpack assets/web into " + rm.getWebDir()
+                            + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static void joinWebUnpackQuietly(Thread t) {
+        if (t == null) {
+            return;
+        }
+        try {
+            t.join();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void runPostInstallSync(Context ctx, RuntimeManager rm, boolean envInstalled) {
         OnboardingSeeder.seed(ctx, rm.getAppDataDir(), rm.getProjectsDir());
         // Always ensure fallback shells, open-url shims, and (when installed) Bionic
         // bridges are present without running duplicate passes on warm launches.
-        if (EnvInstaller.isInstalled(ctx)) {
+        if (envInstalled) {
             ShellBridgeInstaller.install(rm);
         } else {
             ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);

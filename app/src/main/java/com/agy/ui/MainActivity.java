@@ -211,6 +211,7 @@ public class MainActivity extends Activity
             }
         });
 
+        final String earlyCoreStartError = startCoreServiceReturningError();
 
         oauthManager = new OAuthManager();
         runtimeManager = new RuntimeManager(this);
@@ -352,15 +353,25 @@ public class MainActivity extends Activity
         contentColumn.requestApplyInsets();
         requestStoragePermissions();
 
-        startCoreService();
+        if (earlyCoreStartError != null) {
+            showFatalError(earlyCoreStartError);
+        }
     }
 
     private void startCoreService() {
+        String err = startCoreServiceReturningError();
+        if (err != null) {
+            showFatalError(err);
+        }
+    }
+
+    private String startCoreServiceReturningError() {
         try {
             CoreServiceLauncher.start(this);
+            return null;
         } catch (Exception e) {
-            showFatalError("cannot start core service: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            return "cannot start core service: "
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         }
     }
 

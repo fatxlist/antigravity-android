@@ -17,6 +17,7 @@ import com.agy.log.LogRingBuffer;
 import com.agy.net.DnsCollector;
 import com.agy.oauth.AccountVaultStore;
 import com.agy.oauth.OAuthTokenStore;
+import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.NetworkConfigWriter;
 import com.agy.runtime.OnboardingSeeder;
 import com.agy.runtime.RuntimeManager;
@@ -864,6 +865,35 @@ public final class UnitTests {
         }
     }
 
+    private static void testCoreInstallerWarmLaunchFastPath() throws Exception {
+        File tmpDir = createTempTestDir("agy_warm_fastpath_");
+        try {
+            File appData = new File(tmpDir, "appData");
+            File binDir = new File(tmpDir, "bin");
+            appData.mkdirs();
+            binDir.mkdirs();
+
+            check("warm fast path false when state/bridge files missing",
+                    !CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, false));
+
+            Files.write(new File(appData, "jetski_state.pbtxt").toPath(), "x".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(appData, "antigravity_state.pbtxt").toPath(), "x".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(binDir, "bash").toPath(), "#!/system/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(binDir, "xdg-open").toPath(), "#!/system/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+
+            check("warm fast path true without env when critical files exist",
+                    CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, false));
+            check("warm fast path false with env when .agy-bridges missing",
+                    !CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, true));
+
+            Files.write(new File(binDir, ".agy-bridges").toPath(), "6\n".getBytes(StandardCharsets.UTF_8));
+            check("warm fast path true with env when .agy-bridges present",
+                    CoreInstaller.isWarmLaunchFastPathReady(appData, binDir, true));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testGatewayAuth();
         testOAuthTokenStore();
@@ -894,6 +924,7 @@ public final class UnitTests {
         testManagedDocRefreshAndBootstrapCleanup();
         testNativeObserverComponents();
         testPhase5MultiAccountBackupAndSearch();
+        testCoreInstallerWarmLaunchFastPath();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 }
