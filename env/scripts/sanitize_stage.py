@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
 sanitize_stage.py - Cleans staged env/ assets before manifest generation:
-1. Removes any Python bytecode caches (__pycache__, *.pyc, *.pyo).
-2. Normalizes Windows CRLF (\r\n) line endings to POSIX LF (\n) on all
-   non-binary text/script/config files so Android execve/shebangs never fail
-   with exit status 127 when built on Windows (core.autocrlf=true).
+1. Removes Python bytecode caches (__pycache__, *.pyc, *.pyo).
+2. Normalizes CRLF (\r\n) line endings to POSIX LF (\n) on non-binary
+   text/script/config files so Android execve/shebangs never fail.
 """
 
 from __future__ import annotations
@@ -24,10 +23,7 @@ def is_binary_bytes(data: bytes) -> bool:
 
 
 def sanitize_tree(root: Path) -> tuple[int, int]:
-    """Remove bytecode artifacts and normalize CRLF -> LF under root.
-
-    Returns (removed_bytecode_count, normalized_text_count).
-    """
+    """Remove bytecode artifacts and normalize CRLF -> LF under root."""
     removed = 0
     normalized = 0
     if not root.exists():
@@ -41,7 +37,6 @@ def sanitize_tree(root: Path) -> tuple[int, int]:
         return removed, normalized
 
     for dirpath, dirnames, filenames in os.walk(root):
-        # Prune and delete __pycache__ directories
         for d in list(dirnames):
             if d in SKIP_DIR_NAMES:
                 shutil.rmtree(os.path.join(dirpath, d), ignore_errors=True)
@@ -63,11 +58,10 @@ def sanitize_tree(root: Path) -> tuple[int, int]:
                 data = full.read_bytes()
             except OSError:
                 continue
-            if is_binary_bytes(data):
+            if is_binary_bytes(data) or b"\r\n" not in data:
                 continue
-            if b"\r\n" in data:
-                full.write_bytes(data.replace(b"\r\n", b"\n"))
-                normalized += 1
+            full.write_bytes(data.replace(b"\r\n", b"\n"))
+            normalized += 1
 
     return removed, normalized
 
@@ -84,7 +78,7 @@ def main() -> int:
         total_removed += rem
         total_normalized += norm
 
-    print(f"[env.sanitize] removed={total_removed} bytecode artifact(s), normalized={total_normalized} CRLF file(s)")
+    print(f"[sanitize_stage] removed_bytecode={total_removed} normalized_crlf={total_normalized}")
     return 0
 
 

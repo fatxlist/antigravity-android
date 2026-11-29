@@ -39,8 +39,11 @@ pack_assets() {
     cp -f "$ENV_DIR/bootstrap/bootstrap.tar.gz" "$ASSETS/env/bootstrap/"
     [ -f "$ENV_DIR/seed-packages.txt" ] && cp -f "$ENV_DIR/seed-packages.txt" "$ASSETS/env/seed-packages.txt" || true
     # Strip any __pycache__/*.pyc and normalize CRLF -> LF on staged text/scripts
-    "$PYTHON" -B "$ENV_DIR/scripts/sanitize_stage.py" "$ASSETS/env/pkg" "$ASSETS/env/overlay" \
-        $( [ -f "$ASSETS/env/seed-packages.txt" ] && printf '%s' "$ASSETS/env/seed-packages.txt" )
+    if [ -f "$ASSETS/env/seed-packages.txt" ]; then
+        "$PYTHON" -B "$ENV_DIR/scripts/sanitize_stage.py" "$ASSETS/env/pkg" "$ASSETS/env/overlay" "$ASSETS/env/seed-packages.txt"
+    else
+        "$PYTHON" -B "$ENV_DIR/scripts/sanitize_stage.py" "$ASSETS/env/pkg" "$ASSETS/env/overlay"
+    fi
     "$PYTHON" -B "$ENV_DIR/scripts/make_manifest.py" "$ASSETS/env"
     log "assets -> $ASSETS"
     find "$ASSETS" -maxdepth 3 | sed 's/^/  /' >&2

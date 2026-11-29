@@ -29,6 +29,7 @@ public final class CoreServerService extends Service {
     private WakeLockHolder wakeLock;
     private OpenUrlWatcher openUrlWatcher;
     private CoreEventWatcher coreEventWatcher;
+    private NativeAgentStateObserver nativeAgentObserver;
     private CoreProcessSupervisor supervisor;
     private com.agy.log.LogRingBuffer logBuffer;
     private com.agy.gateway.SystemGatewayServer gatewayServer;
@@ -63,6 +64,9 @@ public final class CoreServerService extends Service {
         openUrlWatcher.start();
 
         coreEventWatcher = new CoreEventWatcher(this);
+
+        nativeAgentObserver = new NativeAgentStateObserver(this);
+        nativeAgentObserver.start();
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
@@ -285,6 +289,9 @@ public final class CoreServerService extends Service {
         }
         if (openUrlWatcher != null) {
             openUrlWatcher.stop();
+        }
+        if (nativeAgentObserver != null) {
+            nativeAgentObserver.stop();
         }
         if (wakeLock != null) {
             wakeLock.release();

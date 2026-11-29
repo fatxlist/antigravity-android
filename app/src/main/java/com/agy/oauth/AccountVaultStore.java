@@ -142,6 +142,91 @@ public final class AccountVaultStore {
         return removeAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), accountId);
     }
 
+    /** Marks the active or given account as temporarily quota-limited until {@code limitedUntilMs}. */
+    public static String markAccountQuotaStatus(Context context, String accountId,
+                                                long limitedUntilMs, String errorCode) {
+        return markAccountQuotaStatus(
+                OAuthTokenStore.tokenFile(context), vaultFile(context), accountId, limitedUntilMs, errorCode);
+    }
+
+    public static String markAccountQuotaStatus(File tokenFile, File vaultFile, String accountId,
+                                                long limitedUntilMs, String errorCode) {
+        synchronized (LOCK) {
+            try {
+                if (vaultFile == null) {
+                    return "[]";
+                }
+                JSONObject vault = readVaultLocked(vaultFile);
+                String targetId = accountId != null ? accountId.trim() : "";
+                if (targetId.isEmpty()) {
+                    targetId = resolveActiveAccountId(tokenFile, vault);
+                }
+                JSONArray accounts = vault.optJSONArray("accounts");
+                if (accounts != null && !targetId.isEmpty()) {
+                    for (int i = 0; i < accounts.length(); i++) {
+                        JSONObject item = accounts.optJSONObject(i);
+                        if (item != null && targetId.equals(item.optString("id", ""))) {
+                            item.put("quota_limited_until_ms", Math.max(0L, limitedUntilMs));
+                            item.put("last_error_code", errorCode != null ? errorCode.trim() : "");
+                            item.put("last_error_at_ms", System.currentTimeMillis());
+                            writePrivateAtomic(vaultFile, vault.toString(2));
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "markAccountQuotaStatus failed: " + e.getMessage());
+            }
+            return listAccountsLocked(tokenFile, vaultFile).toString();
+        }
+    }
+
+    /** Returns JSON for the next non-active healthy account, or "{}" if none is available. */
+    public static String findNextHealthyAccount(Context context) {
+        return findNextHealthyAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), System.currentTimeMillis());
+    }
+
+    public static String findNextHealthyAccount(File tokenFile, File vaultFile, long nowMs) {
+        synchronized (LOCK) {
+            try {
+                if (vaultFile == null) {
+                    return "{}";
+                }
+                JSONObject vault = readVaultLocked(vaultFile);
+                String activeId = resolveActiveAccountId(tokenFile, vault);
+                JSONArray accounts = vault.optJSONArray("accounts");
+                if (accounts == null) {
+                    return "{}";
+                }
+                JSONObject best = null;
+                for (int i = 0; i < accounts.length(); i++) {
+                    JSONObject item = accounts.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String id = item.optString("id", "");
+                    if (id.isEmpty() || id.equals(activeId)) {
+                        continue;
+                    }
+                    if (!isValidTokenJson(item.optString("token_json", ""))) {
+                        continue;
+                    }
+                    long until = item.optLong("quota_limited_until_ms", 0L);
+                    if (until > nowMs) {
+                        continue;
+                    }
+                    if (best == null || item.optLong("last_used_at_ms", 0L) > best.optLong("last_used_at_ms", 0L)) {
+                        best = item;
+                    }
+                }
+                return best != null ? toPublicAccount(best, activeId, nowMs).toString() : "{}";
+            } catch (Exception e) {
+                Log.w(TAG, "findNextHealthyAccount failed: " + e.getMessage());
+                return "{}";
+            }
+        }
+    }
+
     public static String removeAccount(File tokenFile, File vaultFile, String accountId) {
         synchronized (LOCK) {
             try {
@@ -307,8 +392,9 @@ public final class AccountVaultStore {
                     return a.optString("email", "").compareToIgnoreCase(b.optString("email", ""));
                 }
             });
+            long nowMs = System.currentTimeMillis();
             for (JSONObject item : items) {
-                out.put(toPublicAccount(item, activeId));
+                out.put(toPublicAccount(item, activeId, nowMs));
             }
         } catch (Exception e) {
             Log.w(TAG, "listAccountsLocked failed: " + e.getMessage());
@@ -334,9 +420,10 @@ public final class AccountVaultStore {
         return vault.optString("active_account_id", "");
     }
 
-    private static JSONObject toPublicAccount(JSONObject item, String activeId) throws Exception {
+    private static JSONObject toPublicAccount(JSONObject item, String activeId, long nowMs) throws Exception {
         JSONObject pub = new JSONObject();
         String id = item.optString("id", "");
+        long quotaUntil = item.optLong("quota_limited_until_ms", 0L);
         pub.put("id", id);
         pub.put("email", item.optString("email", ""));
         pub.put("name", item.optString("name", ""));
@@ -347,6 +434,9 @@ public final class AccountVaultStore {
         pub.put("isGcpTos", item.optBoolean("is_gcp_tos", false));
         pub.put("addedAtMs", item.optLong("added_at_ms", 0L));
         pub.put("lastUsedAtMs", item.optLong("last_used_at_ms", 0L));
+        pub.put("quotaLimitedUntilMs", quotaUntil);
+        pub.put("lastErrorCode", item.optString("last_error_code", ""));
+        pub.put("healthy", quotaUntil <= nowMs);
         pub.put("active", !id.isEmpty() && id.equals(activeId));
         return pub;
     }

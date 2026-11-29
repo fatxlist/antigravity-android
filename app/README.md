@@ -35,6 +35,7 @@ graph TD
         CPS --> CRP["CoreReadyProbe (Зондирование https://127.0.0.1:port)"]
         CPS --> OUW["OpenUrlWatcher (Перехват OAuth/URL из stdout потока)"]
         CPS --> LS["Процесс language_server (Glibc / ARM64)"]
+        CSS --> NSO["NativeAgentStateObserver (Pinned ConnectRPC StreamAgentStateUpdates)"]
         CSS --> AGD["Фоновый демон agy-daemon (Scheduler + ConnectRPC)"]
     end
 
@@ -56,11 +57,14 @@ graph TD
         DCH["DocumentsContractHelper (Преобразование SAF в /storage/...)"]
         SHB["ShizukuBridge / RishExecutor (ADB Shell uid=2000)"]
         LIS["LauncherIconSwitcher (Динамическая смена иконки)"]
+        AGN["agy-notify / CLI (Чтение logs/gateway.port)"]
     end
 
     WVH -.->|JS Call| AB
     LS -.->|Stdout Stream| OUW
+    NSO -.->|Agent Completions| NH
     AGD -.->|ConnectRPC / Gateway HTTP| SGS
+    AGN -.->|HTTP POST /gateway/notify| SGS
     NH -.->|Android Notifications| Platform_Layer
     EH -.->|Elevated Shell| SHB
 ```
@@ -142,7 +146,9 @@ graph TD
 
 Класс `AndroidBridge` предоставляет минимальный, жестко изолированный интерфейс для фронтенда (`@JavascriptInterface`).
 
-- **Защита от сторонних фреймов:** Все 13 привилегированных операций (`onUiReady`, `onUiError`, `setSurfaceColor`, `openLocalPreview`, `openRemotePortal`, `startVoiceDictation`, `stopVoiceDictation`, `startVoiceService`, `stopVoiceService`, `setVoiceMuted`, `showAgentNotification`, `readClipboardImage`, `saveBlob`) требуют передачи криптографического токена `blobBridgeToken`, известного только доверенному верхнеуровневому документу. Сравнение токенов производится через `MessageDigest.isEqual` во избежание timing-атак.
+- **Защита от сторонних фреймов:** Все 34 привилегированных метода `@JavascriptInterface` (`onUiReady`, `onUiError`, `setSurfaceColor`, `openLocalPreview`, `openRemotePortal`, `startVoiceDictation`, `stopVoiceDictation`, `startVoiceService`, `stopVoiceService`, `setVoiceMuted`, `showAgentNotification`, `readClipboardImage`, `saveBlob`, `listSavedAccounts`, `syncCurrentAccount`, `switchSavedAccount`, `removeSavedAccount`, `markAccountQuotaLimited`, `getRecommendedSwitchAccount`, `restartCoreForAccountSwitch`, `openLocalPath`, `installLocalApk`, `onAgentState`, `onConversationSummary`, `setVisibleConversation`, `wasAgentRecentlyFinished`, `getBackupInventory`, `startBackupExport`, `startBackupImport`, `getGitHubSyncStatus`, `configureGitHubSync`, `runGitHubSyncPush`, `runGitHubSyncPull`, `searchConversations`) требуют передачи криптографического токена `blobBridgeToken`, известного только доверенному верхнеуровневому документу. Сравнение токенов производится через `MessageDigest.isEqual` во избежание timing-атак.
+- **Фоновый наблюдатель ConnectRPC (`NativeAgentStateObserver` / `NativeAgentStreamClient` / `AgentNotifications`):** Подписывается на `StreamAgentStateUpdates` по pinned loopback TLS, детектирует завершение ходов при свёрнутом WebView и публикует уведомления по диалогам с deep-link переходом (`EXTRA_CASCADE_ID`), а также сохраняет метку недавнего завершения для `wasAgentRecentlyFinished`.
+- **Backup, GitHub Sync и поиск (`BackupRestoreHelper` / `ConversationSearchHelper`):** Экспорт/импорт scoped-архивов через Android SAF с проверкой path traversal и исключением секретных файлов, PAT хранится локально с правами `0600` (не передаётся в WebView), а `ConversationSearchHelper` индексирует транскрипты с жёстким лимитом размера строк и результатов.
 - **Изоляция:** Из интерфейса `AndroidBridge` исключен доступ к выполнению шелла, отправке произвольных нотификаций и прямому доступу к Shizuku. Все привилегированные операции вынесены в локальный шлюз `SystemGatewayServer`.
 
 ### 2.5. Динамические иконки и темы (`com.agy.theme`)

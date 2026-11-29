@@ -1,10 +1,12 @@
 /**
- * core/csrf.js - CSRF token resolution and cookie sync.
+ * core/csrf.js - CSRF token resolution and cached cookie sync.
  *
  * Sources (first hit wins): explicit global, meta tag, generated fallback.
- * Publishes `csrfToken`/`csrf_token` cookies that main.js and native read.
+ * Publishes `csrfToken`/`csrf_token` cookies that main.js and native read,
+ * skipping redundant document.cookie writes when the token is unchanged.
  */
 var generatedCsrfFallback = '';
+var lastSyncedCookieToken = '';
 
 function generateFallbackCsrf() {
   if (generatedCsrfFallback) return generatedCsrfFallback;
@@ -48,9 +50,13 @@ function syncCsrf() {
   CONFIG.csrfToken = token;
   CONFIG.csrf_token = token;
   try {
-    if (document && document.cookie !== undefined) {
-      document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
-      document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
+    if (typeof document !== 'undefined' && document.cookie !== undefined) {
+      if (token !== lastSyncedCookieToken
+          || document.cookie.indexOf('csrfToken=' + token) === -1) {
+        document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
+        document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
+        lastSyncedCookieToken = token;
+      }
     }
   } catch (e) {}
   return token;

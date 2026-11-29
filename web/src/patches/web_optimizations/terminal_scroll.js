@@ -1,0 +1,167 @@
+/**
+ * patches/web_optimizations/terminal_scroll.js - Momentum touch scroll and
+ * drawer-swipe protection for the embedded xterm terminal panel.
+ */
+function installTerminalTouchScroll(global, doc) {
+  try {
+    var startY = 0;
+    var startX = 0;
+    var lastY = 0;
+    var lastTimestamp = 0;
+    var velocityY = 0;
+    var activeTerm = null;
+    var isScrolling = false;
+    var animFrameId = null;
+    var scrollTarget = null;
+
+    var FRICTION = 0.92;
+    var MIN_VELOCITY = 0.3;
+    var VELOCITY_SCALE = 2.5;
+    var TERM_SELECTOR = '.xterm, [data-testid="terminal-surface"], [data-testid="terminal-view"], .terminal, .xterm-scrollable-element';
+
+    function cancelMomentum() {
+      if (animFrameId !== null && typeof global.cancelAnimationFrame === 'function') {
+        global.cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+      }
+    }
+
+    function dispatchWheel(target, deltaY) {
+      if (!target || typeof global.WheelEvent !== 'function') return;
+      try {
+        var evt = new global.WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          view: global,
+          deltaY: deltaY,
+          deltaMode: 0
+        });
+        target.dispatchEvent(evt);
+      } catch (_) {}
+    }
+
+    function runMomentum() {
+      if (Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
+        animFrameId = null;
+        return;
+      }
+      velocityY *= FRICTION;
+      dispatchWheel(scrollTarget, -velocityY);
+      if (typeof global.requestAnimationFrame === 'function') {
+        animFrameId = global.requestAnimationFrame(runMomentum);
+      } else {
+        animFrameId = null;
+      }
+    }
+
+    function markTerminalElements(root) {
+      try {
+        var container = root && root.querySelectorAll ? root : doc;
+        if (root && root.matches && root.matches(TERM_SELECTOR)) {
+          root.setAttribute('data-base-ui-swipe-ignore', '');
+          root.setAttribute('data-swipe-ignore', '');
+        }
+        var elements = container.querySelectorAll(TERM_SELECTOR);
+        for (var i = 0; i < elements.length; i++) {
+          var el = elements[i];
+          if (!el.hasAttribute('data-base-ui-swipe-ignore')) {
+            el.setAttribute('data-base-ui-swipe-ignore', '');
+          }
+          if (!el.hasAttribute('data-swipe-ignore')) {
+            el.setAttribute('data-swipe-ignore', '');
+          }
+        }
+      } catch (_) {}
+    }
+
+    markTerminalElements(doc);
+    if (typeof global.MutationObserver === 'function') {
+      var observer = new global.MutationObserver(function (mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var m = mutations[i];
+          if (m.addedNodes && m.addedNodes.length > 0) {
+            for (var j = 0; j < m.addedNodes.length; j++) {
+              var node = m.addedNodes[j];
+              if (node && node.nodeType === 1) {
+                markTerminalElements(node);
+              }
+            }
+          }
+        }
+      });
+      var obsRoot = doc.body || doc.documentElement;
+      if (obsRoot) {
+        observer.observe(obsRoot, { childList: true, subtree: true });
+      }
+    }
+
+    doc.addEventListener('touchstart', function (e) {
+      cancelMomentum();
+      velocityY = 0;
+      if (!e.touches || e.touches.length !== 1) {
+        activeTerm = null;
+        scrollTarget = null;
+        return;
+      }
+      var target = e.target;
+      var term = target && target.closest ? target.closest(TERM_SELECTOR) : null;
+      if (!term) {
+        activeTerm = null;
+        scrollTarget = null;
+        return;
+      }
+      activeTerm = term;
+      startY = lastY = e.touches[0].clientY;
+      startX = e.touches[0].clientX;
+      lastTimestamp = e.timeStamp || Date.now();
+      isScrolling = false;
+      scrollTarget = (target && target.closest ? target.closest('.xterm-scrollable-element') : null)
+        || term.querySelector('.xterm-scrollable-element')
+        || term.querySelector('.xterm-screen')
+        || term;
+    }, { passive: true, capture: true });
+
+    doc.addEventListener('touchmove', function (e) {
+      if (!activeTerm || !e.touches || e.touches.length !== 1) return;
+      var cy = e.touches[0].clientY;
+      var cx = e.touches[0].clientX;
+      var nowTs = e.timeStamp || Date.now();
+      var dy = lastY - cy;
+      var dt = nowTs - lastTimestamp;
+      var totalDy = Math.abs(cy - startY);
+      var totalDx = Math.abs(cx - startX);
+      if (!isScrolling && totalDy > 8 && totalDy > totalDx) {
+        isScrolling = true;
+      }
+      if (isScrolling) {
+        if (e.cancelable) e.preventDefault();
+        if (Math.abs(dy) > 0.5) {
+          dispatchWheel(scrollTarget, dy * 1.4);
+          if (dt > 0 && dt < 120) {
+            velocityY = (-(dy) / dt) * 16.0 * VELOCITY_SCALE * 0.5 + velocityY * 0.5;
+          }
+        }
+      }
+      lastY = cy;
+      lastTimestamp = nowTs;
+    }, { passive: false, capture: true });
+
+    function onTouchFinish() {
+      if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
+        animFrameId = global.requestAnimationFrame(runMomentum);
+      }
+      activeTerm = null;
+      isScrolling = false;
+    }
+
+    doc.addEventListener('touchend', onTouchFinish, { passive: true, capture: true });
+    doc.addEventListener('touchcancel', function () {
+      cancelMomentum();
+      activeTerm = null;
+      scrollTarget = null;
+      isScrolling = false;
+    }, { passive: true, capture: true });
+  } catch (e) {}
+}
+
+installTerminalTouchScroll(global, doc);

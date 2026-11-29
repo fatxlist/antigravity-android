@@ -242,6 +242,19 @@ if (!global.__agAccountSwitcher) {
           }
         }, 'Active'));
       } else {
+        if (acc.healthy === false) {
+          actions.push(React.createElement('span', {
+            key: 'quota-badge',
+            style: {
+              fontSize: '11px',
+              fontWeight: 600,
+              padding: '2px 8px',
+              borderRadius: '9999px',
+              background: 'rgba(245,158,11,0.18)',
+              color: '#fbbf24'
+            }
+          }, 'Cooldown'));
+        }
         actions.push(React.createElement(BI, {
           key: 'switch-btn',
           variant: 'secondary',
@@ -324,6 +337,71 @@ if (!global.__agAccountSwitcher) {
       description: 'Switch between saved Antigravity accounts without re-authenticating.'
     }, renderSection(deps));
   }
+
+  function showQuotaSwitchBanner(alt) {
+    try {
+      var doc = global.document;
+      if (!doc || !doc.body || !alt || !alt.id) return;
+      var existing = doc.getElementById('ag-quota-banner');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      var banner = doc.createElement('div');
+      banner.id = 'ag-quota-banner';
+      banner.style.cssText =
+        'position:fixed;top:max(14px, var(--agy-inset-top, 14px));left:50%;transform:translateX(-50%);' +
+        'z-index:2147483006;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;' +
+        'background:rgba(24,24,27,0.95);color:#f8fafc;border:1px solid rgba(251,191,36,0.45);' +
+        'box-shadow:0 8px 24px rgba(0,0,0,0.4);font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:92vw;';
+      var lbl = doc.createElement('span');
+      lbl.textContent = 'Quota reached';
+      lbl.style.color = '#fbbf24';
+      var btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Switch to ' + (alt.email || alt.name || 'next account');
+      btn.style.cssText =
+        'border:0;border-radius:999px;padding:4px 10px;background:#2563eb;color:#fff;font:600 11px/1.2 sans-serif;cursor:pointer;';
+      btn.onclick = function () {
+        btn.disabled = true;
+        btn.textContent = 'Switching...';
+        var bridge = getBridge();
+        if (bridge && typeof bridge.switchSavedAccount === 'function') {
+          var res = JSON.parse(String(bridge.switchSavedAccount(getBridgeToken(), alt.id, '{}') || '{}'));
+          if (res && res.ok && typeof bridge.restartCoreForAccountSwitch === 'function') {
+            bridge.restartCoreForAccountSwitch(getBridgeToken());
+          }
+        }
+        if (banner.parentNode) banner.parentNode.removeChild(banner);
+      };
+      var closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.style.cssText = 'border:0;background:transparent;color:#94a3b8;font-size:15px;cursor:pointer;padding:0 4px;';
+      closeBtn.onclick = function () {
+        if (banner.parentNode) banner.parentNode.removeChild(banner);
+      };
+      banner.appendChild(lbl);
+      banner.appendChild(btn);
+      banner.appendChild(closeBtn);
+      doc.body.appendChild(banner);
+    } catch (_) {}
+  }
+
+  global.__agQuotaDetected = function (info) {
+    try {
+      var bridge = getBridge();
+      var tok = getBridgeToken();
+      if (!bridge || !tok) return;
+      var code = info && info.code ? String(info.code) : 'resource_exhausted';
+      if (typeof bridge.markAccountQuotaLimited === 'function') {
+        bridge.markAccountQuotaLimited(tok, '', 15 * 60 * 1000, code);
+        emitAccountsUpdated();
+      }
+      if (typeof bridge.getRecommendedSwitchAccount === 'function') {
+        var raw = bridge.getRecommendedSwitchAccount(tok);
+        var alt = JSON.parse(String(raw || '{}'));
+        if (alt && alt.id) showQuotaSwitchBanner(alt);
+      }
+    } catch (_) {}
+  };
 
   global.__agAccountSwitcher = {
     syncProfile: syncProfile,

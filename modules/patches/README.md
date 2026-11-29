@@ -18,9 +18,9 @@ modules/patches/
 │   ├── reporter.py          # Формирование JSON-отчетов по выполненным патчам
 │   └── patch_context.py     # Модель контекста выполнения
 ├── groups/                  # Функциональные группы патчей
-│   ├── syscalls/            # Замена seccomp-блокируемых faccessat2/fchmodat2
+│   ├── syscalls/            # Замена seccomp-блокируемых faccessat2/fchmodat2/pidfd_open
 │   ├── sigill/              # Защита обработчика SIGILL (для liblse_compat)
-│   ├── resolv/              # Редирект /etc/resolv.conf на относительный путь
+│   ├── resolv/              # Редирект /etc/resolv.conf и /etc/hosts на относительные пути
 │   ├── failfast/            # Подавление проверок CPU ARMv8.0-A и preinit atomic
 │   └── pty_shell/           # Retarget PTY shell path (/bin/bash -> /bin///sh)
 └── tests/                   # Модульные и интеграционные тесты
@@ -39,9 +39,10 @@ modules/patches/
 |---|---|---|---|
 | **syscalls** | `faccessat` | `syscall.faccessat2` (sys_439: `0xd28036e0`) | Ретаргетинг на `faccessat` (sys_48: `0xd2800600`) |
 | **syscalls** | `fchmodat` | `syscall.fchmodat2` (sys_452: `0xd2803880`) | Ретаргетинг на `fchmodat` (sys_53: `0xd28006a0`) |
+| **syscalls** | `pidfd` | `pidfd_open` (sys_434 / `0x1b2` в `MOV W8, #imm`) | Динамический масочный матч + ретаргетинг на `ENOSYS` (`38`) для Android 7–9 |
 | **sigill** | `sigill_handler` | Вызов `rt_sigaction` в рантайме Go | Игнорирование сигнала `SIGILL` (4) для сохранения обработчика `liblse_compat.so` |
-| **resolv** | `resolv_redirect` | Строка `/etc/resolv.conf` (16 байт) | Замена на `etc//resolv.conf` без изменения длины |
-| **failfast** | `crash_suppressor` | `.text`-сканирование (AArch64-опкоды без привязки к смещениям) CPU feature check и preinit atomic | Замена на `REPLACEMENT_CPU` (`b +0x64` + NOP) и `ATOMIC_PATCHED_TAIL` (`ldr`/`str` с сохранением префикса `ADRP+ADD`) для ARMv8.0-A |
+| **resolv** | `resolv_redirect` | Строки `/etc/resolv.conf` (16 байт) и `/etc/hosts` (10 байт) | Замена на `etc//resolv.conf` и `etc//hosts` без изменения длины (с фильтрацией ложных совпадений) |
+| **failfast** | `crash_suppressor` | Динамическое масочное `.text`-сканирование (AArch64-опкоды без привязки к смещениям) CPU feature check и 24/28-байтного preinit atomic | Замена на `REPLACEMENT_CPU` (`b +0x64` + NOP) и `ATOMIC_PATCHED_TAIL` (`ldr`/`str` с сохранением префикса `ADRP+ADD`) для ARMv8.0-A |
 | **pty_shell** | `pty_shell` | Строка `/bin/bash` (9 байт) | Замена на `/bin///sh` без изменения длины для совместимости PTY spawner с Android |
 
 ---
@@ -112,7 +113,7 @@ bash modules/patches/tests/run_all.sh
 
 ## Interface
 - `[pipeline.py:SCRIPT_DIR]` — module constant holding `os.path.dirname(os.path.abspath(__file__))`.
-- `[pipeline.py:ACTIVE_MODULES]` — ordered module list `[faccessat, fchmodat, sigill_handler, resolv_redirect, crash_suppressor, pty_shell]` executed sequentially.
+- `[pipeline.py:ACTIVE_MODULES]` — ordered module list `[faccessat, fchmodat, pidfd, sigill_handler, resolv_redirect, crash_suppressor, pty_shell]` executed sequentially.
 - `[pipeline.py:sha256_bytes]` — `sha256_bytes(b: bytes) -> str`: returns the lowercase hex SHA-256 digest of `b`.
 - `[pipeline.py:run_pipeline]` — `run_pipeline(target_path: str, verify: bool = False, dry_run: bool = False, allow_missing: bool = False, manifest_path: str = None) -> bool`: loads `target_path`, runs `ACTIVE_MODULES`, conditionally writes patched bytes and a JSON report built via `reporter.build_report`, and returns success status.
 - `[pipeline.py:main]` — CLI entry point parsing positional `[pipeline.py:target]` and optional flags `[pipeline.py:--verify]`, `[pipeline.py:--dry-run]`, `[pipeline.py:--allow-missing]`, `[pipeline.py:--manifest]`, exiting `0` on success or `1` on failure.
@@ -120,7 +121,7 @@ bash modules/patches/tests/run_all.sh
 - [Patch Groups](./groups/README.md) — modular patch groups (`failfast`, `pty_shell`, `resolv`, `sigill`, `syscalls`).
 
 ## Invariants
-- `[pipeline.py:ACTIVE_MODULES]` Applies patch modules in strict fixed order (`faccessat`, `fchmodat`, `sigill_handler`, `resolv_redirect`, `crash_suppressor`, `pty_shell`) against a single shared `bytearray` via `mod.apply(data, verify=verify, dry_run=dry_run, allow_missing=allow_missing)`.
+- `[pipeline.py:ACTIVE_MODULES]` Applies patch modules in strict fixed order (`faccessat`, `fchmodat`, `pidfd`, `sigill_handler`, `resolv_redirect`, `crash_suppressor`, `pty_shell`) against a single shared `bytearray` via `mod.apply(data, verify=verify, dry_run=dry_run, allow_missing=allow_missing)`.
 - `[pipeline.py:run_pipeline]` Checks `os.path.isfile(target_path)` before reading and fails immediately if absent; enforces fail-fast atomic abort on the first module returning `ok == False`, skipping remaining modules and never writing `target_path` or `manifest_path`.
 - `[pipeline.py:--verify]` When `verify=True` and all modules pass, returns `True` immediately without modifying `target_path`, computing `sha_final`, calling `reporter.build_report`, or writing `manifest_path`.
 - `[pipeline.py:--dry-run]` When `dry_run=True`, never writes `target_path`, while still computing `sha_final`, building the report, and writing `manifest_path` if supplied.

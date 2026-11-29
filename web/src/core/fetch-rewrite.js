@@ -68,6 +68,9 @@ function installFetchRewrite() {
       : function () { return origFetch(u, opts); };
     return doCall().then(function (resp) {
       if (typeof notifyNetworkSuccess === 'function') notifyNetworkSuccess();
+      if (resp && resp.status === 429 && typeof global.__agQuotaDetected === 'function') {
+        try { global.__agQuotaDetected({ code: 'http_429', message: 'HTTP 429' }); } catch (_) {}
+      }
       return resp;
     }).catch(function (err) {
       if (isAbortedError(err, opts)) {

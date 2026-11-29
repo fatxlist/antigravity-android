@@ -86,9 +86,11 @@ web/
 │   └── patches/                  # Мобильные патчи и адаптеры
 │       ├── web_optimizations.js
 │       ├── touch_model_menu.js
-│   │   ├── theme_sync.js
-│   │   ├── account_switcher.js
-│   │   ├── mobile_bridge.js
+│       ├── theme_sync.js
+│       ├── account_switcher.js
+│       ├── mobile_bridge.js
+│       ├── context_meter.js
+│       ├── global_search.js
 │       └── startup_ready.js
 ├── src/                          # Модульные исходники фрагментов бандлов (см. ./src/README.md)
 │   ├── boot/                     # Фрагменты раннего старта
@@ -118,10 +120,13 @@ web/
 | **`boot/custom-elements-guard.js`** | IIFE | ~514 B | Предотвращает краш при повторной регистрации Custom Elements в overlay-бандлах. |
 | **`boot/theme-bootstrap.js`** | IIFE | ~1.3 KB | Мгновенно применяет `light`/`dark` до первого рендера, предотвращая мигание экрана. |
 | **`bridge.core.js`** | IIFE | ~26.0 KB | Полифиллы (`onLine`, `Notification` -> `Android.showAgentNotification`, `window.process`), конфигурация, CSRF, discovery эндпоинтов, рерайтер `fetch` и восстановление потоков при резюме хоста. |
-| **`patches/web_optimizations.js`** | IIFE | ~19.4 KB | Отключение 300мс задержки тапа, фиксация `--agy-vvh` и IME-деферрал `resize`/`ResizeObserver`, focus guard, safe-area и BiDi CSS. |
-| **`patches/touch_model_menu.js`** | IIFE | ~10.7 KB | Адаптация hover-меню выбора моделей Base UI под сенсорный ввод. |
+| **`patches/web_optimizations.js`** | IIFE | ~40.6 KB | Отключение 300мс задержки тапа, фиксация `--agy-vvh`/`--agy-vvw`, складная обложка `<420px`, IME-деферрал `resize`/`ResizeObserver`, `terminal_scroll`, `code-readability` (PrismJS), `agent-notifications`, `sidebar-reconcile`, safe-area и BiDi CSS. |
+| **`patches/touch_model_menu.js`** | IIFE | ~11.5 KB | Адаптация hover-меню выбора моделей Base UI под сенсорный ввод. |
 | **`patches/theme_sync.js`** | IIFE | ~8.2 KB | MutationObserver за классами `<html>`/`<body>`, `<meta name="color-scheme">` и передача смены темы и цвета поверхности в нативный Android. |
-| **`patches/mobile_bridge.js`** | IIFE | ~78.8 KB | Мост Share Sheet, Extra-Keys Bar, `VoiceForegroundService`/диктовки/шим `navigator.permissions.query({name:'microphone'})`, вставки изображений из буфера и панели Android Tools в Settings/Drawer. |
+| **`patches/account_switcher.js`** | IIFE | ~15.4 KB | Экран управления аккаунтами Vault в Settings, статусы Quota Cooldown и однотапное переключение (`#ag-quota-banner`). |
+| **`patches/mobile_bridge.js`** | IIFE | ~103.5 KB | Мост Share Sheet, Extra-Keys Bar, `VoiceForegroundService`/диктовки/шим `navigator.permissions.query({name:'microphone'})`, вставки изображений из буфера, секция Backup & GitHub Sync и панель Android Tools в Settings/Drawer. |
+| **`patches/context_meter.js`** | IIFE | ~8.9 KB | Круговой SVG-индикатор заполнения контекста рядом с полем ввода и ручное/автоматическое сжатие (`/compact` при `85%`). |
+| **`patches/global_search.js`** | IIFE | ~8.5 KB | Глобальный поиск по транскриптам чатов (`Ctrl+K` / кнопка в шапке) с переходом к сообщению и подсветкой. |
 | **`patches/startup_ready.js`** | IIFE | ~5.0 KB | Детектор первого полезного рендера DOM (`#root`) / `[ConversationLoad]` и перехватчик JS-ошибок для `AndroidBridge`. |
 | **`main.js`** | Raw + Patch | ~12.6 MB | Рабочий бандл React UI, скопированный из `web/main.js` и пропатченный скриптом `patch_main.py`. |
 
@@ -162,7 +167,7 @@ web/
 
 ### Интерфейсы моста `window.Android`
 
-Все 27 `@JavascriptInterface` методов в `AndroidBridge`:
+Все 48 `@JavascriptInterface` методов в `AndroidBridge` (34 из них защищены токеном `token`):
 
 | Метод | Сигнатура | Назначение |
 |---|---|---|
@@ -183,7 +188,7 @@ web/
 | `startVoiceDictation` | `(token: string) => boolean` | Запускает нативный Android `SpeechRecognizer` для диктовки текста. |
 | `stopVoiceDictation` | `(token: string) => boolean` | Останавливает активную нативную голосовую диктовку. |
 | `isVoiceDictating` | `() => boolean` | Проверяет, активен ли в данный момент `SpeechRecognizer`. |
-| `startVoiceService` | `(token: string) => boolean` | Запускает `VoiceForegroundService` (foreground notification, AudioFocus, Bluetooth SCO/BLE). |
+| `startVoiceService` | `(token: string) => boolean` | Запускает `VoiceForegroundService` (foreground notification, AudioFocus, WifiLock, Bluetooth SCO/BLE). |
 | `stopVoiceService` | `(token: string) => boolean` | Останавливает активный `VoiceForegroundService`. |
 | `setVoiceMuted` | `(token: string, muted: boolean) => boolean` | Синхронизирует состояние mute микрофона между WebView и уведомлением `VoiceForegroundService`. |
 | `isVoiceServiceActive` | `() => boolean` | Возвращает активность `VoiceForegroundService`. |
@@ -193,6 +198,27 @@ web/
 | `hasClipboardImage` | `() => boolean` | Проверяет наличие изображения в системном буфере обмена Android. |
 | `readClipboardImage` | `(token: string) => string` | Читает изображение из буфера обмена как JSON/Base64 payload для вставки в чат. |
 | `saveBlob` | `(token: string, base64Data: string, filename: string, mimeType: string) => void` | Безопасное сохранение сгенерированных веб-интерфейсом блобов в хранилище `Downloads`. |
+| `listSavedAccounts` | `(token: string) => string` | Возвращает JSON-список сохранённых профилей `AccountVaultStore` (без секретных токенов). |
+| `syncCurrentAccount` | `(token: string, profileJson: string) => string` | Синхронизирует метаданные активного аккаунта в Vault. |
+| `switchSavedAccount` | `(token: string, accountId: string, outgoingProfileJson: string) => string` | Переключает активный OAuth-профиль в Vault. |
+| `removeSavedAccount` | `(token: string, accountId: string) => string` | Удаляет сохранённый профиль из Vault. |
+| `markAccountQuotaLimited` | `(token: string, accountId: string, cooldownMs: number, errorCode: string) => string` | Помечает профиль как временно ограниченный по квоте (`Cooldown`). |
+| `getRecommendedSwitchAccount` | `(token: string) => string` | Возвращает рекомендуемый здоровый неактивный аккаунт из Vault или `{}`. |
+| `restartCoreForAccountSwitch` | `(token: string) => boolean` | Перезапускает встроенное ядро без удаления распакованного рантайма после смены аккаунта. |
+| `openLocalPath` | `(token: string, rawPath: string, openFolder: boolean) => boolean` | Открывает локальный файл или папку из кликабельной ссылки чата. |
+| `installLocalApk` | `(token: string, rawPath: string) => boolean` | Запускает установку локального APK через `UriDispatcher`. |
+| `onAgentState` | `(token: string, conversationId: string, status: number, fullyIdle: boolean, stage: string) => void` | Передаёт переход состояния агента в `NativeAgentStateObserver` и `AgentNotifications`. |
+| `onConversationSummary` | `(token: string, conversationId: string, summary: string) => void` | Кэширует заголовок диалога для фоновых уведомлений о завершении хода. |
+| `setVisibleConversation` | `(token: string, conversationId: string) => void` | Фиксирует открытый диалог для подавления лишних heads-up уведомлений. |
+| `wasAgentRecentlyFinished` | `(token: string, conversationId: string) => boolean` | Проверяет недавнее фоновое завершение хода для `sidebar-reconcile.js`. |
+| `getBackupInventory` | `(token: string) => string` | Возвращает JSON со счётчиками `skillsCount`, `conversationsCount` и `projectsCount`. |
+| `startBackupExport` | `(token: string, scopesCsv: string) => boolean` | Открывает системный диалог SAF для экспорта scoped backup ZIP. |
+| `startBackupImport` | `(token: string) => boolean` | Открывает системный диалог SAF для восстановления из backup ZIP. |
+| `getGitHubSyncStatus` | `(token: string) => string` | Возвращает статус конфигурации GitHub Sync (без раскрытия PAT). |
+| `configureGitHubSync` | `(token: string, repo: string, branch: string, path: string, pat: string) => string` | Сохраняет настройки GitHub Sync в хранилище `0600`. |
+| `runGitHubSyncPush` | `(token: string, scopesCsv: string) => string` | Отправляет scoped ZIP-архив в настроенный GitHub-репозиторий. |
+| `runGitHubSyncPull` | `(token: string) => string` | Скачивает и восстанавливает backup-архив из GitHub-репозитория. |
+| `searchConversations` | `(token: string, query: string) => string` | Выполняет ограниченный поиск по транскриптам диалогов через `ConversationSearchHelper`. |
 
 ---
 
@@ -252,9 +278,9 @@ web/
 ---
 
 ## Interface
-- `[src.manifest:bundle iife]` Declarative bundle manifest (`#`/`;` comments; `bundle iife`, `bundle`, `src/*`) assembling 9 bundles under `web/generated/**` from 45 fragments in `web/src/**`.
+- `[src.manifest:bundle iife]` Declarative bundle manifest (`#`/`;` comments; `bundle iife`, `bundle`, `src/*`) assembling 11 bundles under `web/generated/**` from 52 fragments in `web/src/**`.
 - `[build.sh:MANIFEST]` / `[build.sh:GEN_DIR]` / `[build.sh:PYTHON_BIN]` / `[build.sh:is_already_iife]` / `[build.sh:emit_bundle]` Zero-argument Bash build pipeline compiling `src.manifest`, copying `main.js` into `web/generated/main.js`, running `patch_main.py`, and running `node --check` on generated outputs.
-- `[patch_main.py:patch_main]` / `[patch_main.py:_detect_setting_components]` / `[patch_main.py:_identifier_declared]` / `[patch_main.py:_verify_js_syntax]` / `[patch_main.py:_disable_desktop_sandbox]` Python 3 CLI (`patch_main.py [file_path]`) and callable `patch_main(file_path) -> bool` injecting the Desktop Mode Appearance toggle, Account Switcher Settings section/screen + profile sync hook (`window.__agAccountSwitcher`), relaxed composer file attachment filters (`10MB` limit, extra code/config extensions, text MIME pass-through), and disabling desktop `sandboxMode` for `Default` and `Auto` permission presets (`sandboxMode:!1`).
+- `[patch_main.py:patch_main]` / `[patch_main.py:_detect_setting_components]` / `[patch_main.py:_identifier_declared]` / `[patch_main.py:_verify_js_syntax]` / `[patch_main.py:_disable_desktop_sandbox]` / `[patch_main.py:_inject_terminal_swipe_ignore]` / `[patch_main.py:_inject_swipe_dom_perf]` Python 3 CLI (`patch_main.py [file_path]`) and callable `patch_main(file_path) -> bool` injecting the Desktop Mode Appearance toggle, Account Switcher Settings section/screen + profile sync hook (`window.__agAccountSwitcher`), relaxed composer file attachment filters (`10MB` limit, extra code/config extensions, text MIME pass-through), terminal swipe-ignore hooks, direct-DOM swipe transform optimization, and disabling desktop `sandboxMode` for `Default` and `Auto` permission presets (`sandboxMode:!1`).
 - `[index.html:#root]` SPA shell (`title: 'Jetski Web'`) defining `#root`, dark/light CSS variables (`--bg-main`, `--bg-card`, `--accent-glow`, `--text-primary`, `--text-secondary`), BiDi rules, `<head>` boot scripts (`custom-elements-guard.js`, `theme-bootstrap.js`), and locked `<body>` runtime scripts ending with deferred `prism_bundle.js` and `generated/main.js`.
 - `[audio_processor.js:AudioStreamingProcessor]` / `[audio_processor.js:registerProcessor]` Registers `AudioWorkletProcessor` `'audio-streaming-processor'` (`TARGET_SAMPLE_RATE = 16000`, `CHUNK_SAMPLES = 640`) streaming mono `Int16Array` PCM transferable chunks over `this.port` and handling `'stop'` -> flush + `'done'`.
 - `[diff_worker.js:self.onmessage]` / `[diff_worker.js:computeDiffArrays]` / `[diff_worker.js:computeDiffStats]` Standalone Web Worker handling `{ id, type: 'diffArrays', oldArr, newArr, ignoreWhitespace }` and `{ id, type: 'diffStats', original, modified }` messages (returning `{ id, error }` on failure).
@@ -269,7 +295,7 @@ web/
 - `[build.sh:set -euo pipefail]` / `[build.sh:cp -f "$SCRIPT_DIR/main.js" "$GEN_DIR/main.js"]` Upstream `web/main.js` is never mutated in place; build aborts on missing inputs/fragments, missing Python 3, malformed manifest lines, zero bundles, `patch_main.py` failure, or `node --check` errors.
 - `[build.sh:is_already_iife]` / `[src.manifest:bundle iife]` Pre-wrapped IIFEs are emitted verbatim without double-wrapping; fragments within one bundle share that bundle's IIFE scope.
 - `[patch_main.py:patch_main]` / `[patch_main.py:_verify_js_syntax]` Idempotent (`"Desktop Mode"` / `"ag_desktop_mode"` guard), validates dynamically detected React component identifiers via `_identifier_declared`, verifies patched output with `node --check` (30s timeout) before atomic `os.replace`, and leaves the target untouched (returning `True`) if anchors or checks fail.
-- `[index.html:<script>]` `<body>` script load order is locked (`web_optimizations.js` -> `touch_model_menu.js` -> `theme_sync.js` -> `mobile_bridge.js` -> `bridge.core.js` -> `prism_bundle.js` defer -> `main.js` defer); `startup_ready.js` is intentionally omitted (injected natively by Android) and `bridge.cache.js` is removed.
+- `[index.html:<script>]` `<body>` script load order locks `web_optimizations.js` -> `touch_model_menu.js` -> `theme_sync.js` -> `account_switcher.js` -> `mobile_bridge.js` -> `context_meter.js` -> `global_search.js` -> `bridge.core.js` -> `prism_bundle.js` defer -> `main.js` defer; `startup_ready.js` is injected natively by Android and `bridge.cache.js` is removed.
 - `[audio_processor.js:TARGET_SAMPLE_RATE]` / `[audio_processor.js:CHUNK_SAMPLES]` / `[audio_processor.js:process]` Fixed 16 kHz / 640-sample clamped `[-1, 1]` `Int16Array` output across passthrough, box-average downsampling, and linear-interpolation upsampling; returns `false` once `this.stopped` is `true` and stays synchronized with `createMicWorkletKernel`.
 - `[diff_worker.js:splitLines]` / `[diff_worker.js:computeDiffArrays]` / `[diff_worker.js:computeDiffStats]` Zero external imports; `ignoreWhitespace` normalizes comparison copies only while slicing original array elements; `computeDiffStats` uses frontier-only Myers $O(ND)$ without backtracking history.
 - `[page_agent_bundle.js:ie]` / `[page_agent_bundle.js:Ea]` / `[page_agent_bundle.js:Ib]` / `[page_agent_bundle.js:Xa]` / `[page_agent_bundle.js:Ab]` Version-gated idempotent install with captured native DOM descriptors, fixpoint invisible-character/`<untrusted_page_content>` sanitization, `[REDACTED]` masking for passwords/hidden/token/card inputs, cross-origin iframe isolation, `data-agy-ignore`/inert exclusion, WeakRef-backed refs with `bindRefsToUrl` staleness checks, and 31-method non-nested `batch` whitelist.

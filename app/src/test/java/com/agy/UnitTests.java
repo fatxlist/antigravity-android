@@ -1,5 +1,8 @@
 package com.agy;
 
+import com.agy.bridge.AgentCompletionQueue;
+import com.agy.bridge.AgentTaskTracker;
+import com.agy.core.ConnectFrameReader;
 import com.agy.core.CoreEnvironment;
 import com.agy.core.CoreEventWatcher;
 import com.agy.core.CoreLogWriter;
@@ -11,8 +14,10 @@ import com.agy.log.CommandHistory;
 import com.agy.log.CommandRecord;
 import com.agy.log.CrashRecorder;
 import com.agy.log.LogRingBuffer;
+import com.agy.net.DnsCollector;
 import com.agy.oauth.AccountVaultStore;
 import com.agy.oauth.OAuthTokenStore;
+import com.agy.runtime.NetworkConfigWriter;
 import com.agy.runtime.OnboardingSeeder;
 import com.agy.runtime.RuntimeManager;
 import com.agy.theme.EdgeToEdge;
@@ -22,7 +27,10 @@ import com.agy.ui.UpdateChecker;
 import com.agy.ui.download.FileDownloader;
 import com.agy.ui.extra.VoiceDictationController;
 import com.agy.ui.webview.AppHtmlInjector;
+import com.agy.install.BootstrapExtractor;
 import com.agy.util.AppFileProvider;
+import com.agy.util.BackupRestoreHelper;
+import com.agy.util.ConversationSearchHelper;
 import com.agy.util.DocumentsContractHelper;
 import com.agy.util.HostActivityResolver;
 import com.agy.util.SafPathResolver;
@@ -671,6 +679,191 @@ public final class UnitTests {
         check("wildcard keeps */* without redundant extras", wildcard.size() == 1 && "*/*".equals(wildcard.get(0)));
     }
 
+    private static void testVpnSafeDnsAndNetworkWriter() {
+        List<String> ordered = DnsCollector.filterAndOrderDns(
+                Arrays.asList("0.0.0.0", "127.0.0.1", "fe80::1%wlan0", "2001:4860:4860::8888", "100.100.100.100", "100.100.100.100"));
+        check("DnsCollector puts IPv4 before IPv6 and dedupes", ordered.size() == 2 && "100.100.100.100".equals(ordered.get(0)) && "2001:4860:4860::8888".equals(ordered.get(1)));
+        List<String> fallback = DnsCollector.filterAndOrderDns(Arrays.asList("0.0.0.0", "::1"));
+        check("DnsCollector fallback has 1.1.1.1", !fallback.isEmpty() && "1.1.1.1".equals(fallback.get(0)));
+
+        String resolv = NetworkConfigWriter.formatResolvConf(ordered);
+        check("resolv.conf omits rotate", !resolv.contains("rotate"));
+        check("resolv.conf contains primary VPN DNS", resolv.contains("nameserver 100.100.100.100\n"));
+    }
+
+    private static void testManagedDocRefreshAndBootstrapCleanup() throws Exception {
+        File tmpDir = createTempTestDir("agy_p2_test_");
+        try {
+            File doc = new File(tmpDir, "AGENTS.md");
+            check("initial seed writes file", OnboardingSeeder.refreshManagedDocText("v1-doc", doc));
+            checkEquals("initial doc content", "v1-doc", new String(Files.readAllBytes(doc.toPath()), StandardCharsets.UTF_8));
+
+            check("same bundled doc is no-op", !OnboardingSeeder.refreshManagedDocText("v1-doc", doc));
+            check("unmodified doc refreshes on upgrade", OnboardingSeeder.refreshManagedDocText("v2-doc", doc));
+            checkEquals("upgraded doc content", "v2-doc", new String(Files.readAllBytes(doc.toPath()), StandardCharsets.UTF_8));
+
+            Files.write(doc.toPath(), "user-custom-rules".getBytes(StandardCharsets.UTF_8));
+            check("user-modified doc is preserved on upgrade", !OnboardingSeeder.refreshManagedDocText("v3-doc", doc));
+            checkEquals("preserved custom doc", "user-custom-rules", new String(Files.readAllBytes(doc.toPath()), StandardCharsets.UTF_8));
+
+            File prefix = new File(tmpDir, "prefix");
+            File binDir = new File(prefix, "bin");
+            check("mkdirs prefix/bin", binDir.mkdirs());
+            File stale = new File(binDir, "stale");
+            Files.write(stale.toPath(), "x".getBytes(StandardCharsets.UTF_8));
+            File staged = new File(prefix, "bootstrap123.tar");
+            Files.write(staged.toPath(), "tar".getBytes(StandardCharsets.UTF_8));
+            BootstrapExtractor.cleanPrefixExcept(prefix, staged);
+            check("partial bin dir cleaned before fallback", !binDir.exists());
+            check("staged archive preserved", staged.isFile());
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    private static void testNativeObserverComponents() throws Exception {
+        // 1. ConnectFrameReader normal + oversized drain + EOF
+        java.io.ByteArrayOutputStream reqOut = new java.io.ByteArrayOutputStream();
+        byte[] samplePayload = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+        ConnectFrameReader.writeRequest(reqOut, samplePayload);
+        java.io.ByteArrayInputStream reqIn = new java.io.ByteArrayInputStream(reqOut.toByteArray());
+        ConnectFrameReader.Frame frame = ConnectFrameReader.next(reqIn);
+        check("ConnectFrameReader reads written frame", frame != null && !frame.truncated && !frame.isEndStream());
+        checkEquals("ConnectFrameReader payload roundtrip", "{\"ok\":true}",
+                new String(frame.payload, StandardCharsets.UTF_8));
+        check("ConnectFrameReader clean EOF returns null", ConnectFrameReader.next(reqIn) == null);
+
+        // Oversized frame (> MAX_MESSAGE_BYTES) drains cleanly and stays synchronized for next frame
+        int overSize = ConnectFrameReader.MAX_MESSAGE_BYTES + 128;
+        java.io.ByteArrayOutputStream multiOut = new java.io.ByteArrayOutputStream();
+        multiOut.write(0);
+        multiOut.write((overSize >>> 24) & 255);
+        multiOut.write((overSize >>> 16) & 255);
+        multiOut.write((overSize >>> 8) & 255);
+        multiOut.write(overSize & 255);
+        byte[] big = new byte[overSize];
+        big[0] = '{';
+        big[1] = '}';
+        multiOut.write(big);
+        ConnectFrameReader.writeRequest(multiOut, "{\"end\":true}".getBytes(StandardCharsets.UTF_8));
+        java.io.ByteArrayInputStream multiIn = new java.io.ByteArrayInputStream(multiOut.toByteArray());
+        ConnectFrameReader.Frame f1 = ConnectFrameReader.next(multiIn);
+        ConnectFrameReader.Frame f2 = ConnectFrameReader.next(multiIn);
+        check("ConnectFrameReader marks oversized truncated", f1 != null && f1.truncated && f1.payload.length == ConnectFrameReader.MAX_MESSAGE_BYTES);
+        check("ConnectFrameReader stays synchronized after drain", f2 != null && "{\"end\":true}".equals(new String(f2.payload, StandardCharsets.UTF_8)));
+
+        // 2. AgentTaskTracker transition filter
+        AgentTaskTracker tracker = new AgentTaskTracker(1000L);
+        check("initial IDLE does not emit FINISHED",
+                tracker.observe("conv-1", AgentTaskTracker.IDLE, true, "", 100L).event == AgentTaskTracker.Event.NONE);
+        check("RUNNING emits STARTED",
+                tracker.observe("conv-1", AgentTaskTracker.RUNNING, false, "Reading", 200L).event == AgentTaskTracker.Event.STARTED);
+        check("IDLE+fullyIdle emits FINISHED",
+                tracker.observe("conv-1", AgentTaskTracker.IDLE, true, "", 500L).event == AgentTaskTracker.Event.FINISHED);
+        check("stale WebView RUNNING within grace period ignored",
+                tracker.observe("conv-1", AgentTaskTracker.RUNNING, false, "Reading", 1000L, false).event == AgentTaskTracker.Event.NONE);
+        check("native RUNNING overrides grace period",
+                tracker.observe("conv-1", AgentTaskTracker.RUNNING, false, "New", 1000L, true).event == AgentTaskTracker.Event.STARTED);
+
+        // 3. AgentCompletionQueue dedup & visible suppression
+        final long[] now = new long[]{10_000L};
+        final List<String> posted = new java.util.ArrayList<>();
+        final String[] visibleId = new String[]{""};
+        AgentCompletionQueue q = new AgentCompletionQueue(
+                new AgentCompletionQueue.Clock() {
+                    @Override public long now() { return now[0]; }
+                },
+                new AgentCompletionQueue.Scheduler() {
+                    @Override public void schedule(Runnable task, long delayMs) {
+                        if (delayMs == 0L) {
+                            task.run();
+                        }
+                    }
+                    @Override public void cancel(Runnable task) {}
+                },
+                new AgentCompletionQueue.Output() {
+                    @Override public boolean isVisible(String id) { return id.equals(visibleId[0]); }
+                    @Override public boolean post(AgentCompletionQueue.Entry entry, boolean headsUp) {
+                        posted.add(entry.id + ":" + headsUp);
+                        return true;
+                    }
+                    @Override public void save(List<AgentCompletionQueue.Entry> pending) {}
+                },
+                Collections.<AgentCompletionQueue.Entry>emptyList());
+        visibleId[0] = "chat-open";
+        q.enqueue(new AgentCompletionQueue.Entry("chat-open", 1000L, true));
+        check("visible chat suppresses headsUp", posted.size() == 1 && "chat-open:false".equals(posted.get(0)));
+        q.enqueue(new AgentCompletionQueue.Entry("chat-bg", 2000L, true));
+        check("background chat posts headsUp", posted.size() == 2 && "chat-bg:true".equals(posted.get(1)));
+    }
+
+    private static void testPhase5MultiAccountBackupAndSearch() throws Exception {
+        File tmpDir = createTempTestDir("agy_p5_test_");
+        try {
+            // 1. AccountVaultStore quota cooldown + findNextHealthyAccount
+            File tokenFile = new File(tmpDir, "oauth_token.json");
+            File vaultFile = new File(tmpDir, "agy-account-vault.json");
+            Files.write(tokenFile.toPath(), "{\"token\":{\"refresh_token\":\"rt-a\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(tokenFile, vaultFile, "{\"email\":\"a@example.com\",\"name\":\"A\"}");
+            Files.write(tokenFile.toPath(), "{\"token\":{\"refresh_token\":\"rt-b\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(tokenFile, vaultFile, "{\"email\":\"b@example.com\",\"name\":\"B\"}");
+
+            long future = System.currentTimeMillis() + 600_000L;
+            String afterMark = AccountVaultStore.markAccountQuotaStatus(tokenFile, vaultFile, "", future, "http_429");
+            check("active account marked unhealthy", afterMark.contains("\"healthy\":false"));
+            JSONObject alt = new JSONObject(AccountVaultStore.findNextHealthyAccount(tokenFile, vaultFile, System.currentTimeMillis()));
+            checkEquals("recommends alternate healthy account", "a@example.com", alt.optString("email", ""));
+
+            // 2. BackupRestoreHelper scoped ZIP export/import + secret exclusion + zip-slip guard
+            File filesDir = new File(tmpDir, "files");
+            File projDir = new File(tmpDir, "projects");
+            new File(filesDir, ".gemini/config/skills/demo").mkdirs();
+            new File(filesDir, ".gemini/antigravity-app/brain/conv-uuid-1/.system_generated/logs").mkdirs();
+            new File(filesDir, ".gemini/antigravity-app").mkdirs();
+            projDir.mkdirs();
+
+            Files.write(new File(filesDir, ".gemini/config/skills/demo/SKILL.md").toPath(), "demo skill".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/config/mcp_config.json").toPath(), "{\"mcpServers\":{}}".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/antigravity-app/oauth_token.json").toPath(), "{\"secret\":true}".getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(filesDir, ".gemini/antigravity-app/brain/conv-uuid-1/.system_generated/logs/transcript.jsonl").toPath(),
+                    "{\"role\":\"assistant\",\"text\":\"Fixed the Bionic DNS resolver timeout bug\"}\n".getBytes(StandardCharsets.UTF_8));
+
+            java.io.ByteArrayOutputStream zipBaos = new java.io.ByteArrayOutputStream();
+            JSONObject exp = BackupRestoreHelper.exportBackupToStream(filesDir, projDir, zipBaos, "skills,conversations,configs");
+            check("backup export ok", exp.optBoolean("ok", false) && exp.optInt("fileCount", 0) >= 3);
+
+            // Inject a zip-slip entry and secret file into a malicious ZIP to verify restore rejects them
+            java.io.ByteArrayOutputStream malBaos = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(malBaos)) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("skills/config/demo/SKILL.md"));
+                zos.write("restored skill".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("skills/config/../../evil.txt"));
+                zos.write("pwn".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("configs/oauth_token.json"));
+                zos.write("bad".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+            File restoreFiles = new File(tmpDir, "restore_files");
+            restoreFiles.mkdirs();
+            JSONObject imp = BackupRestoreHelper.importBackupFromStream(restoreFiles, projDir,
+                    new java.io.ByteArrayInputStream(malBaos.toByteArray()));
+            check("restore ok and skips unsafe entries", imp.optBoolean("ok", false)
+                    && imp.optInt("restoredCount", 0) == 1 && imp.optInt("skippedCount", 0) == 2);
+            check("zip-slip did not write evil.txt", !new File(restoreFiles, ".gemini/evil.txt").exists());
+            check("restored SKILL.md present", new File(restoreFiles, ".gemini/config/skills/demo/SKILL.md").isFile());
+
+            // 3. ConversationSearchHelper transcript search
+            JSONArray hits = ConversationSearchHelper.searchInFilesDir(filesDir, "resolver timeout", 10);
+            check("ConversationSearchHelper finds transcript match", hits.length() == 1);
+            checkEquals("ConversationSearchHelper conversationId", "conv-uuid-1",
+                    hits.getJSONObject(0).optString("conversationId", ""));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testGatewayAuth();
         testOAuthTokenStore();
@@ -697,6 +890,10 @@ public final class UnitTests {
         testCoreLogWriterRotation();
         testCommandHistoryAndLogRingBuffer();
         testExpandFileChooserMimeTypes();
+        testVpnSafeDnsAndNetworkWriter();
+        testManagedDocRefreshAndBootstrapCleanup();
+        testNativeObserverComponents();
+        testPhase5MultiAccountBackupAndSearch();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 }

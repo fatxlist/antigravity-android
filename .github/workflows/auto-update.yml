@@ -1,0 +1,88 @@
+name: Auto-Update Upstream Core
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force update run even if build tag matches'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-update-upstream
+  cancel-in-progress: false
+
+jobs:
+  auto-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check upstream Antigravity release
+        id: check
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 modules/runner/auto_update.py $FORCE_FLAG check --github-output "$GITHUB_OUTPUT"
+
+      - name: Download, patch, and update core metadata
+        if: steps.check.outputs.needs_update == 'true'
+        run: |
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 modules/runner/auto_update.py $FORCE_FLAG apply --summary-out "${RUNNER_TEMP}/auto_update_summary.json"
+          bash web/build.sh
+
+      - name: Verify core, patches, and web suites
+        if: steps.check.outputs.needs_update == 'true'
+        run: |
+          bash modules/core/tests/run_all.sh
+          bash modules/patches/tests/run_all.sh
+          bash web/tests/selftest.sh
+          node web/tests/test_web_patches.mjs
+
+      - name: Create or update Pull Request
+        if: steps.check.outputs.needs_update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.check.outputs.upstream_version }}
+          TAG: ${{ steps.check.outputs.upstream_build_tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          BRANCH="chore/sync-core-${VER}"
+          MSG="feat(core): sync upstream Antigravity ${TAG}"
+          git checkout -B "$BRANCH"
+          git commit -m "$MSG"
+          git push --force-with-lease origin "$BRANCH"
+          gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "$MSG" --body "Automated upstream core & web sync for \`${TAG}\`." || \
+            gh pr edit "$BRANCH" --title "$MSG" --body "Automated upstream core & web sync for \`${TAG}\`."

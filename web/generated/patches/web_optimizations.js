@@ -556,24 +556,49 @@ function installBidi(docRef) {
 installBidi(doc);
 
 /**
- * patches/web_optimizations/viewport.js - keep --agy-vvh honest initially and
- * while the soft keyboard settles, without thrashing during IME animations.
+ * patches/web_optimizations/viewport.js - keep --agy-vvh / --agy-vvw honest
+ * across soft-keyboard settling and foldable inner <-> cover display switches,
+ * and adapt sidebar drawer width on narrow cover screens (< 420px).
  */
 function installViewport(global, doc) {
   var lastH = 0;
+  var lastW = 0;
   var rafId = 0;
 
-  function applyViewportHeight() {
+  try {
+    if (doc && doc.head && !doc.getElementById('agy-foldable-css')) {
+      var foldCss = doc.createElement('style');
+      foldCss.id = 'agy-foldable-css';
+      foldCss.textContent =
+        '@media (max-width: 420px) {' +
+        '  [role="dialog"][data-base-ui-swipe-ignore], [data-testid="sidebar"], aside {' +
+        '    max-width: 100vw !important;' +
+        '  }' +
+        '}';
+      doc.head.appendChild(foldCss);
+    }
+  } catch (_) {}
+
+  function applyViewportSize() {
     rafId = 0;
     try {
       if (!doc || !doc.documentElement) return;
       if (global.__agIsImeAnimating && global.__agIsImeAnimating()) return;
       var vv = global.visualViewport;
       var rawH = (vv && vv.height) ? vv.height : global.innerHeight;
+      var rawW = (vv && vv.width) ? vv.width : global.innerWidth;
       var h = rawH ? Math.round(rawH) : 0;
+      var w = rawW ? Math.round(rawW) : 0;
       if (h > 0 && h !== lastH) {
         lastH = h;
         doc.documentElement.style.setProperty('--agy-vvh', h + 'px');
+      }
+      if (w > 0 && w !== lastW) {
+        lastW = w;
+        doc.documentElement.style.setProperty('--agy-vvw', w + 'px');
+      }
+      if (global.scrollX || global.scrollY) {
+        global.scrollTo(0, 0);
       }
     } catch (e) {}
   }
@@ -582,19 +607,20 @@ function installViewport(global, doc) {
     if (global.__agIsImeAnimating && global.__agIsImeAnimating()) return;
     if (typeof global.requestAnimationFrame === 'function') {
       if (rafId) return;
-      rafId = global.requestAnimationFrame(applyViewportHeight);
+      rafId = global.requestAnimationFrame(applyViewportSize);
     } else {
-      applyViewportHeight();
+      applyViewportSize();
     }
   }
 
   try {
-    applyViewportHeight();
+    applyViewportSize();
     if (global.visualViewport && typeof global.visualViewport.addEventListener === 'function') {
       global.visualViewport.addEventListener('resize', scheduleViewportSync, { passive: true });
     }
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('resize', scheduleViewportSync, { passive: true });
+      global.addEventListener('agy:fold-layout', scheduleViewportSync, { passive: true });
     }
   } catch (e) {}
 }
@@ -683,6 +709,405 @@ function installTabletScale(globalObj, docRef) {
 }
 
 installTabletScale(global, doc);
+
+/**
+ * patches/web_optimizations/terminal_scroll.js - Momentum touch scroll and
+ * drawer-swipe protection for the embedded xterm terminal panel.
+ */
+function installTerminalTouchScroll(global, doc) {
+  try {
+    var startY = 0;
+    var startX = 0;
+    var lastY = 0;
+    var lastTimestamp = 0;
+    var velocityY = 0;
+    var activeTerm = null;
+    var isScrolling = false;
+    var animFrameId = null;
+    var scrollTarget = null;
+
+    var FRICTION = 0.92;
+    var MIN_VELOCITY = 0.3;
+    var VELOCITY_SCALE = 2.5;
+    var TERM_SELECTOR = '.xterm, [data-testid="terminal-surface"], [data-testid="terminal-view"], .terminal, .xterm-scrollable-element';
+
+    function cancelMomentum() {
+      if (animFrameId !== null && typeof global.cancelAnimationFrame === 'function') {
+        global.cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+      }
+    }
+
+    function dispatchWheel(target, deltaY) {
+      if (!target || typeof global.WheelEvent !== 'function') return;
+      try {
+        var evt = new global.WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          view: global,
+          deltaY: deltaY,
+          deltaMode: 0
+        });
+        target.dispatchEvent(evt);
+      } catch (_) {}
+    }
+
+    function runMomentum() {
+      if (Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
+        animFrameId = null;
+        return;
+      }
+      velocityY *= FRICTION;
+      dispatchWheel(scrollTarget, -velocityY);
+      if (typeof global.requestAnimationFrame === 'function') {
+        animFrameId = global.requestAnimationFrame(runMomentum);
+      } else {
+        animFrameId = null;
+      }
+    }
+
+    function markTerminalElements(root) {
+      try {
+        var container = root && root.querySelectorAll ? root : doc;
+        if (root && root.matches && root.matches(TERM_SELECTOR)) {
+          root.setAttribute('data-base-ui-swipe-ignore', '');
+          root.setAttribute('data-swipe-ignore', '');
+        }
+        var elements = container.querySelectorAll(TERM_SELECTOR);
+        for (var i = 0; i < elements.length; i++) {
+          var el = elements[i];
+          if (!el.hasAttribute('data-base-ui-swipe-ignore')) {
+            el.setAttribute('data-base-ui-swipe-ignore', '');
+          }
+          if (!el.hasAttribute('data-swipe-ignore')) {
+            el.setAttribute('data-swipe-ignore', '');
+          }
+        }
+      } catch (_) {}
+    }
+
+    markTerminalElements(doc);
+    if (typeof global.MutationObserver === 'function') {
+      var observer = new global.MutationObserver(function (mutations) {
+        for (var i = 0; i < mutations.length; i++) {
+          var m = mutations[i];
+          if (m.addedNodes && m.addedNodes.length > 0) {
+            for (var j = 0; j < m.addedNodes.length; j++) {
+              var node = m.addedNodes[j];
+              if (node && node.nodeType === 1) {
+                markTerminalElements(node);
+              }
+            }
+          }
+        }
+      });
+      var obsRoot = doc.body || doc.documentElement;
+      if (obsRoot) {
+        observer.observe(obsRoot, { childList: true, subtree: true });
+      }
+    }
+
+    doc.addEventListener('touchstart', function (e) {
+      cancelMomentum();
+      velocityY = 0;
+      if (!e.touches || e.touches.length !== 1) {
+        activeTerm = null;
+        scrollTarget = null;
+        return;
+      }
+      var target = e.target;
+      var term = target && target.closest ? target.closest(TERM_SELECTOR) : null;
+      if (!term) {
+        activeTerm = null;
+        scrollTarget = null;
+        return;
+      }
+      activeTerm = term;
+      startY = lastY = e.touches[0].clientY;
+      startX = e.touches[0].clientX;
+      lastTimestamp = e.timeStamp || Date.now();
+      isScrolling = false;
+      scrollTarget = (target && target.closest ? target.closest('.xterm-scrollable-element') : null)
+        || term.querySelector('.xterm-scrollable-element')
+        || term.querySelector('.xterm-screen')
+        || term;
+    }, { passive: true, capture: true });
+
+    doc.addEventListener('touchmove', function (e) {
+      if (!activeTerm || !e.touches || e.touches.length !== 1) return;
+      var cy = e.touches[0].clientY;
+      var cx = e.touches[0].clientX;
+      var nowTs = e.timeStamp || Date.now();
+      var dy = lastY - cy;
+      var dt = nowTs - lastTimestamp;
+      var totalDy = Math.abs(cy - startY);
+      var totalDx = Math.abs(cx - startX);
+      if (!isScrolling && totalDy > 8 && totalDy > totalDx) {
+        isScrolling = true;
+      }
+      if (isScrolling) {
+        if (e.cancelable) e.preventDefault();
+        if (Math.abs(dy) > 0.5) {
+          dispatchWheel(scrollTarget, dy * 1.4);
+          if (dt > 0 && dt < 120) {
+            velocityY = (-(dy) / dt) * 16.0 * VELOCITY_SCALE * 0.5 + velocityY * 0.5;
+          }
+        }
+      }
+      lastY = cy;
+      lastTimestamp = nowTs;
+    }, { passive: false, capture: true });
+
+    function onTouchFinish() {
+      if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
+        animFrameId = global.requestAnimationFrame(runMomentum);
+      }
+      activeTerm = null;
+      isScrolling = false;
+    }
+
+    doc.addEventListener('touchend', onTouchFinish, { passive: true, capture: true });
+    doc.addEventListener('touchcancel', function () {
+      cancelMomentum();
+      activeTerm = null;
+      scrollTarget = null;
+      isScrolling = false;
+    }, { passive: true, capture: true });
+  } catch (e) {}
+}
+
+installTerminalTouchScroll(global, doc);
+
+/**
+ * patches/web_optimizations/code-readability.js - Prism code-block readability
+ * polish (line-height 1.6, tab-size 2 on narrow screens, dark selection highlight)
+ * applied dynamically so upstream jetbox.css updates never clobber it.
+ */
+function installCodeReadability(doc) {
+  try {
+    if (!doc || !doc.head || doc.getElementById('agy-code-readability-css')) return;
+    var style = doc.createElement('style');
+    style.id = 'agy-code-readability-css';
+    style.textContent =
+      'code[class*="language-"], pre[class*="language-"] {' +
+      '  line-height: 1.6 !important;' +
+      '  -moz-tab-size: 2;' +
+      '  tab-size: 2;' +
+      '  -webkit-overflow-scrolling: touch;' +
+      '}' +
+      'pre[class*="language-"] {' +
+      '  border-radius: 0.4em;' +
+      '}' +
+      ':not(pre) > code[class*="language-"] {' +
+      '  padding: 0.1em 0.3em;' +
+      '  border-radius: 0.3em;' +
+      '}' +
+      '.theme-dark pre[class*="language-"]::selection,' +
+      '.theme-dark pre[class*="language-"] ::selection,' +
+      '.theme-dark code[class*="language-"]::selection,' +
+      '.theme-dark code[class*="language-"] ::selection {' +
+      '  text-shadow: none;' +
+      '  background: var(--bg-selection, #264f78);' +
+      '}';
+    doc.head.appendChild(style);
+  } catch (e) {}
+}
+
+installCodeReadability(doc);
+
+/**
+ * patches/web_optimizations/agent-notifications.js - Forwards decoded
+ * ConnectRPC agent state and summary updates to AndroidBridge and tracks
+ * the currently visible conversation.
+ */
+var agKnownRunning = typeof Set === 'function' ? new Set() : null;
+var agLastVisibleId = '';
+
+function compactAgentStage(state) {
+  try {
+    var steps = state && state.trajectorySlice && state.trajectorySlice.stepsInSlice;
+    var last = steps && steps.length ? steps[steps.length - 1] : null;
+    var step = last && last.step;
+    var metadata = step && step.metadata;
+    var value = metadata && (metadata.toolSummary || metadata.description);
+    if (typeof value === 'string' && value.trim()) {
+      return value.replace(/\s+/g, ' ').slice(0, 120);
+    }
+  } catch (_) {}
+  return 'Agent is working';
+}
+
+function reportVisibleConversation() {
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    if (!bridge || !tok || typeof bridge.setVisibleConversation !== 'function') return;
+    var activeId = '';
+    var loc = String((global.location && (global.location.hash || global.location.pathname)) || '');
+    var m = loc.match(/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/);
+    if (m) activeId = m[1];
+    if (!activeId && doc) {
+      var el = doc.querySelector('[data-active-conversation-id], [data-conversation-id][aria-current="page"]');
+      if (el) {
+        activeId = el.getAttribute('data-active-conversation-id') || el.getAttribute('data-conversation-id') || '';
+      }
+    }
+    if (activeId !== agLastVisibleId) {
+      agLastVisibleId = activeId;
+      bridge.setVisibleConversation(String(tok), activeId);
+    }
+  } catch (_) {}
+}
+
+if (global.addEventListener) {
+  global.addEventListener('hashchange', reportVisibleConversation);
+  global.addEventListener('popstate', reportVisibleConversation);
+  global.addEventListener('agy:host-resume', reportVisibleConversation);
+}
+
+global.__AGY_NOTIFY_SUMMARIES__ = function (updates) {
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    if (!bridge || !tok) return;
+    for (var i = 0; i < (updates ? updates.length : 0); i++) {
+      var pair = updates[i];
+      var id = pair && pair[0];
+      var item = pair && pair[1];
+      if (typeof id !== 'string' || !item) continue;
+      if (typeof item.summary === 'string' && typeof bridge.onConversationSummary === 'function') {
+        bridge.onConversationSummary(String(tok), id, item.summary);
+      }
+      var isRunning = item.notFullyIdle === true || item.isRunning === true || item.status === 'CASCADE_RUN_STATUS_RUNNING';
+      if (isRunning) {
+        if (agKnownRunning) agKnownRunning.add(id);
+        if (typeof bridge.onAgentState === 'function') {
+          bridge.onAgentState(String(tok), id, 2, false, 'Working...');
+        }
+      } else if (agKnownRunning && agKnownRunning.has(id) && (item.notFullyIdle === false || item.status === 'CASCADE_RUN_STATUS_IDLE' || item.status === 1)) {
+        agKnownRunning.delete(id);
+        if (typeof bridge.onAgentState === 'function') {
+          bridge.onAgentState(String(tok), id, 1, true, '');
+        }
+      }
+    }
+  } catch (_) {}
+};
+
+global.__AGY_NOTIFY_AGENT_STATE__ = function (state) {
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    if (!state || typeof state.conversationId !== 'string') return;
+    var rawStatus = state.status;
+    var status = rawStatus === 'CASCADE_RUN_STATUS_IDLE' || rawStatus === 1 ? 1
+      : (rawStatus === 'CASCADE_RUN_STATUS_RUNNING' || rawStatus === 2 ? 2
+      : (rawStatus === 'CASCADE_RUN_STATUS_BUSY' || rawStatus === 4 ? 4 : 0));
+    if (status !== 1 && status !== 2 && status !== 4) return;
+    if (status === 2 || status === 4) {
+      if (agKnownRunning) agKnownRunning.add(state.conversationId);
+      if (agLastVisibleId !== state.conversationId) {
+        agLastVisibleId = state.conversationId;
+        if (bridge && tok && typeof bridge.setVisibleConversation === 'function') {
+          bridge.setVisibleConversation(String(tok), agLastVisibleId);
+        }
+      }
+    } else if (status === 1 && state.fullyIdle === true) {
+      if (agKnownRunning) agKnownRunning.delete(state.conversationId);
+    }
+    if (typeof global.__AGY_VERIFIED_AGENT_OBSERVE__ === 'function') {
+      global.__AGY_VERIFIED_AGENT_OBSERVE__({
+        conversationId: state.conversationId,
+        status: status,
+        fullyIdle: state.fullyIdle === true
+      });
+    }
+    if (bridge && tok && typeof bridge.onAgentState === 'function') {
+      bridge.onAgentState(String(tok), state.conversationId, status, state.fullyIdle === true, compactAgentStage(state));
+    }
+  } catch (_) {}
+};
+
+/**
+ * patches/web_optimizations/sidebar-reconcile.js - Reconciles stale sidebar
+ * "Working" indicators against native ConnectRPC completion proofs across
+ * WebView background/resume transitions and Activity recreations.
+ */
+var agVerifiedStatus = typeof Map === 'function' ? new Map() : null;
+var agVerifiedListeners = typeof Set === 'function' ? new Set() : null;
+var agVerifiedEffective = typeof Map === 'function' ? new Map() : null;
+var AG_VERIFIED_MAX = 128;
+
+function isValidVerifiedId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 128 && /^[A-Za-z0-9_+:-]+$/.test(id);
+}
+
+global.__AGY_VERIFIED_AGENT_GET__ = function (id) {
+  if (!isValidVerifiedId(id)) return false;
+  if (agVerifiedStatus && agVerifiedStatus.get(id) === 1) return true;
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    return Boolean(bridge && tok && typeof bridge.wasAgentRecentlyFinished === 'function'
+      && bridge.wasAgentRecentlyFinished(String(tok), id) === true);
+  } catch (_) {
+    return false;
+  }
+};
+
+global.__AGY_VERIFIED_AGENT_SUBSCRIBE__ = function (fn) {
+  if (!agVerifiedListeners || typeof fn !== 'function') return function () {};
+  agVerifiedListeners.add(fn);
+  return function () { agVerifiedListeners.delete(fn); };
+};
+
+function recheckVerifiedAgents() {
+  if (!agVerifiedListeners) return;
+  agVerifiedListeners.forEach(function (cb) {
+    try { cb(); } catch (_) {}
+  });
+}
+
+if (global.addEventListener) {
+  global.addEventListener('agy:host-resume', recheckVerifiedAgents);
+  global.addEventListener('pageshow', recheckVerifiedAgents);
+}
+if (doc && doc.addEventListener) {
+  doc.addEventListener('visibilitychange', function () {
+    if (doc.visibilityState === 'visible') recheckVerifiedAgents();
+  });
+}
+
+global.__AGY_VERIFIED_AGENT_OBSERVE__ = function (state) {
+  try {
+    if (!state || !isValidVerifiedId(state.conversationId) || !agVerifiedStatus) return;
+    var next;
+    if (state.status === 1 && state.fullyIdle === true) next = 1;
+    else if (state.status === 2 || state.status === 4) next = 2;
+    else return;
+    var id = state.conversationId;
+    var prev = agVerifiedStatus.get(id);
+    if (prev !== next) {
+      agVerifiedStatus.delete(id);
+      agVerifiedStatus.set(id, next);
+      if (agVerifiedStatus.size > AG_VERIFIED_MAX) agVerifiedStatus.delete(agVerifiedStatus.keys().next().value);
+    }
+    var snapshot = global.__AGY_VERIFIED_AGENT_GET__(id);
+    var before = agVerifiedEffective ? agVerifiedEffective.get(id) : undefined;
+    if (agVerifiedEffective) {
+      agVerifiedEffective.set(id, snapshot);
+      if (agVerifiedEffective.size > AG_VERIFIED_MAX) agVerifiedEffective.delete(agVerifiedEffective.keys().next().value);
+    }
+    if (prev !== next || (before !== undefined && before !== snapshot)) {
+      recheckVerifiedAgents();
+    }
+    try {
+      global.dispatchEvent && global.dispatchEvent(new global.CustomEvent('ag:agent-status', {
+        detail: { conversationId: id, status: next, fullyIdle: next === 1 }
+      }));
+    } catch (_) {}
+  } catch (_) {}
+};
 
 
 })();

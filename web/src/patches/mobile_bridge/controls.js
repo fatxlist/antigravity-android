@@ -517,6 +517,10 @@ function buildAndroidToolsCard(onActionDone) {
   shareWrap.appendChild(pasteBtn);
   card.appendChild(shareWrap);
 
+  if (typeof buildBackupSyncRows === 'function') {
+    buildBackupSyncRows(card);
+  }
+
   return card;
 }
 

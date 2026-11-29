@@ -1,3 +1,38 @@
+# Antigravity for Android v2.7.0
+
+## Спецификация пакетов релиза
+
+| Файл пакета | Идентификатор приложения | Порт рантайма | Описание |
+| :--- | :--- | :--- | :--- |
+| **`antigravity.apk`** | `com.agy` | 45157 | Стандартная редакция с нативным Bionic-рантаймом, ядром `v2.36.0`, динамическими патчами (включая `pidfd`), ConnectRPC-наблюдателем, Backup/GitHub Sync, индикатором контекста и глобальным поиском по чатам. |
+| **`SHA256SUMS.txt`** | — | — | Криптографические контрольные суммы бинарных файлов. |
+
+---
+
+## Новые возможности и улучшения (v2.7.0)
+
+* **Ядро `v2.36.0` и динамические бинарные патчи (`modules/patches` + CI):**
+  * Обновлён `language_server` и embedded `web/` до официального релиза `2.36.0-5596661662220288`.
+  * Добавлен патч `syscalls/pidfd.py` (`pidfd_open` `0x1b2` -> `ENOSYS` `38`) для устранения `SIGSYS` на Android 7–9 (API 24–28).
+  * `crash_suppressor.py` переведён на динамическое масочное сканирование `.text` (24-байтный и 28-байтный atomic-сайты + CPU feature checks), `resolv_redirect.py` редиректит и `/etc/resolv.conf`, и `/etc/hosts`.
+  * Добавлен автопроверщик апстрима `modules/runner/auto_update.py` и ежедневный workflow `.github/workflows/auto-update.yml`.
+* **Нативный ConnectRPC-мониторинг ходов и синхронизация сайдбара:**
+  * `NativeAgentStateObserver`, `NativeAgentStreamClient` (pinned TLS `StreamAgentStateUpdates`) и `ConnectFrameReader` отслеживают завершение генерации в фоне даже при свёрнутом WebView.
+  * `AgentNotifications`, `AgentTaskTracker` и `AgentCompletionQueue` публикуют per-conversation уведомления с deep-link переходом, а `sidebar-reconcile.js` и неблокирующий сниффер `resume-stream-recovery.js` восстанавливают статусы чатов после возврата в приложение.
+* **Устойчивость хоста Android, Shizuku, DNS, распаковка и `env`:**
+  * В `AndroidManifest.xml` добавлены `moe.shizuku.client.V3_SUPPORT`, `API_V23` и `ACCESS_WIFI_STATE`; в `VoiceForegroundService` добавлен `WifiManager.WifiLock`.
+  * `DnsCollector` и `NetworkConfigWriter` исправляют VPN-изоляцию DNS и убирают флаг `rotate` из `resolv.conf`.
+  * `CoreInstaller` сериализует распаковку mutex-блокировкой `INSTALL_LOCK`, `BootstrapExtractor` очищает полураспакованный префикс перед fallback, `OnboardingSeeder` обновляет неизменённый `AGENTS.md` по маркеру `.seeded.sha256`, а `env/scripts/sanitize_stage.py` убирает `__pycache__`/CRLF при сборке `env`.
+* **WebView производительность, скролл терминала, PrismJS и складные экраны:**
+  * Кэширование записи cookie в `csrf.js`, direct-DOM трансформы свайпа и swipe-ignore терминала в `patch_main.py`, инерционный touch-скролл в `terminal_scroll.js`, улучшенная контрастность и выделение в `code-readability.js`, а также `--agy-vvw` + адаптивный drawer для cover-экранов `< 420px`.
+* **Продвинутый мультиаккаунт, Backup/Restore, контекст и глобальный поиск:**
+  * **Quota Cooldown Switcher (`AccountVaultStore`):** отслеживание временного лимита квоты, подбор здорового профиля и однотапный баннер переключения (`#ag-quota-banner`).
+  * **Backup & Restore + GitHub Sync (`BackupRestoreHelper`):** экспорт/импорт SAF ZIP по скоупам (`Skills`, `Conversations`, `Projects`, `Configs`) без секретов и опциональная синхронизация в GitHub repository по PAT (`0600`).
+  * **Индикатор контекста (`context_meter/install.js`):** круговой SVG-индикатор заполнения контекстного окна и ручной/автоматический запуск `/compact` при достижении `85%`.
+  * **Глобальный поиск по чатам (`ConversationSearchHelper` + `global_search/install.js`):** модал `Ctrl+K` / кнопка в шапке с быстрым поиском по транскриптам и переходом к нужному сообщению с подсветкой.
+
+---
+
 # Antigravity for Android v2.6.1
 
 ## Спецификация пакетов релиза

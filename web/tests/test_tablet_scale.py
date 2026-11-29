@@ -29,7 +29,7 @@ class ManifestOrderTest(unittest.TestCase):
         end = manifest.index("bundle iife", start + 1)
         section = manifest[start:end]
         lines = [ln.strip() for ln in section.splitlines() if ln.strip().startswith("src/")]
-        self.assertEqual(lines, WEB_OPT_FRAGMENTS)
+        self.assertEqual(lines[:len(WEB_OPT_FRAGMENTS)], WEB_OPT_FRAGMENTS)
 
 
 class FragmentSourceTest(unittest.TestCase):

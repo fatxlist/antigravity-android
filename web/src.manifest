@@ -32,6 +32,10 @@ src/patches/web_optimizations/bundle.js
 src/patches/web_optimizations/bidi.js
 src/patches/web_optimizations/viewport.js
 src/patches/web_optimizations/tablet-scale.js
+src/patches/web_optimizations/terminal_scroll.js
+src/patches/web_optimizations/code-readability.js
+src/patches/web_optimizations/agent-notifications.js
+src/patches/web_optimizations/sidebar-reconcile.js
 
 bundle iife patches/touch_model_menu.js
 src/patches/touch_model_menu/config.js
@@ -62,8 +66,15 @@ src/patches/mobile_bridge/extra_keys.js
 src/patches/mobile_bridge/voice.js
 src/patches/mobile_bridge/clipboard_image.js
 src/patches/mobile_bridge/controls.js
+src/patches/mobile_bridge/backup_sync.js
 src/patches/mobile_bridge/paths.js
 src/patches/mobile_bridge/public-api.js
+
+bundle iife patches/context_meter.js
+src/patches/context_meter/install.js
+
+bundle iife patches/global_search.js
+src/patches/global_search/install.js
 
 bundle iife patches/startup_ready.js
 src/patches/startup_ready/signal.js

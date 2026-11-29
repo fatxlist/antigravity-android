@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Environment;
 import android.webkit.JavascriptInterface;
 
+import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.gateway.handlers.NotificationHandler;
 import com.agy.oauth.AccountVaultStore;
@@ -19,6 +20,8 @@ import com.agy.ui.extra.ClipboardImageReader;
 import com.agy.ui.extra.ExtraKeysBarView;
 import com.agy.ui.extra.LocalPreviewDialog;
 import com.agy.util.AppFileProvider;
+import com.agy.util.BackupRestoreHelper;
+import com.agy.util.ConversationSearchHelper;
 import com.agy.util.UriDispatcher;
 
 import org.json.JSONObject;
@@ -46,6 +49,7 @@ public final class AndroidBridge {
     private final String blobBridgeToken = createBlobBridgeToken();
     private final Object notifyLock = new Object();
     private volatile NotificationHandler notificationHandler;
+    private volatile AgentNotifications agentNotifications;
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
     private volatile WeakReference<MainActivity> activityRef;
@@ -474,6 +478,26 @@ public final class AndroidBridge {
         return AccountVaultStore.removeAccount(appContext, accountId);
     }
 
+    /** Marks the active or specified saved account as temporarily quota-limited. */
+    @JavascriptInterface
+    public String markAccountQuotaLimited(String token, String accountId, long cooldownMs, String errorCode) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "[]";
+        }
+        long clamped = Math.max(0L, Math.min(24L * 60L * 60L * 1000L, cooldownMs));
+        return AccountVaultStore.markAccountQuotaStatus(
+                appContext, accountId, System.currentTimeMillis() + clamped, errorCode);
+    }
+
+    /** Returns JSON of the best healthy non-active saved account, or "{}". */
+    @JavascriptInterface
+    public String getRecommendedSwitchAccount(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{}";
+        }
+        return AccountVaultStore.findNextHealthyAccount(appContext);
+    }
+
     /** Restarts the embedded core cleanly without deleting extracted runtime assets. */
     @JavascriptInterface
     public boolean restartCoreForAccountSwitch(String token) {
@@ -521,6 +545,148 @@ public final class AndroidBridge {
             return false;
         }
         return UriDispatcher.installApk(appContext, target);
+    }
+
+    /** Reports WebView agent state transitions and seeds native ConnectRPC observation. */
+    @JavascriptInterface
+    public void onAgentState(String token, String conversationId, int status, boolean fullyIdle, String stage) {
+        if (!matchesNativeBridgeToken(token) || conversationId == null) {
+            return;
+        }
+        NativeAgentStateObserver.onUiState(conversationId, status, fullyIdle);
+        getAgentNotifications().observe(conversationId, status, fullyIdle, stage);
+    }
+
+    /** Caches conversation summary titles for background completion notifications. */
+    @JavascriptInterface
+    public void onConversationSummary(String token, String conversationId, String summary) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        AgentNotifications.rememberTitle(conversationId, summary);
+    }
+
+    /** Tracks the currently open conversation ID to suppress redundant heads-up alerts. */
+    @JavascriptInterface
+    public void setVisibleConversation(String token, String conversationId) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        AgentNotifications.setVisibleConversation(conversationId);
+    }
+
+    /** Synchronous check for sidebar reconciliation after WebView resume/reload. */
+    @JavascriptInterface
+    public boolean wasAgentRecentlyFinished(String token, String conversationId) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return NativeAgentStateObserver.wasRecentlyFinished(appContext, conversationId);
+    }
+
+    /** Returns counts of skills, conversations, and project files for backup UI. */
+    @JavascriptInterface
+    public String getBackupInventory(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return BackupRestoreHelper.getInventory(appContext).toString();
+    }
+
+    /** Opens Android SAF document-create picker to export a scoped backup ZIP. */
+    @JavascriptInterface
+    public boolean startBackupExport(String token, final String scopesCsv) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act == null) {
+            return false;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.launchBackupExport(scopesCsv);
+            }
+        });
+        return true;
+    }
+
+    /** Opens Android SAF document picker to import a backup ZIP. */
+    @JavascriptInterface
+    public boolean startBackupImport(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act == null) {
+            return false;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.launchBackupImport();
+            }
+        });
+        return true;
+    }
+
+    /** Returns sanitized GitHub Sync configuration status (never returns PAT). */
+    @JavascriptInterface
+    public String getGitHubSyncStatus(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return BackupRestoreHelper.getGitHubSyncStatus(appContext).toString();
+    }
+
+    /** Saves GitHub Sync repo/branch/path/PAT in 0600 storage. */
+    @JavascriptInterface
+    public String configureGitHubSync(String token, String repo, String branch, String path, String pat) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return BackupRestoreHelper.configureGitHubSync(appContext, repo, branch, path, pat).toString();
+    }
+
+    /** Pushes scoped backup archive to configured GitHub repository. */
+    @JavascriptInterface
+    public String runGitHubSyncPush(String token, String scopesCsv) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return BackupRestoreHelper.pushGitHubSync(appContext, scopesCsv).toString();
+    }
+
+    /** Pulls and restores backup archive from configured GitHub repository. */
+    @JavascriptInterface
+    public String runGitHubSyncPull(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return BackupRestoreHelper.pullGitHubSync(appContext).toString();
+    }
+
+    /** Searches conversation transcripts and returns JSON match list. */
+    @JavascriptInterface
+    public String searchConversations(String token, String query) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "[]";
+        }
+        return ConversationSearchHelper.search(appContext, query, 30).toString();
+    }
+
+    private AgentNotifications getAgentNotifications() {
+        AgentNotifications existing = agentNotifications;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (notifyLock) {
+            if (agentNotifications == null) {
+                agentNotifications = new AgentNotifications(appContext);
+            }
+            return agentNotifications;
+        }
     }
 
     private static File resolveSafeLocalFile(Context context, String rawPath) {

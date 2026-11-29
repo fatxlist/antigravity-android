@@ -52,6 +52,7 @@ public final class BootstrapExtractor {
                 return;
             }
             Log.w(TAG, "system tar unavailable/incomplete; using path-safe Java fallback");
+            cleanPrefixExcept(prefix, tmp);
             int extractedLinks;
             try (InputStream in = new FileInputStream(tmp)) {
                 extractedLinks = gzip
@@ -69,6 +70,52 @@ public final class BootstrapExtractor {
         } finally {
             IoUtil.deleteQuietly(tmp);
         }
+    }
+
+    /** Clears partial files/directories left by a failed system tar run while keeping stagedArchive. */
+    public static void cleanPrefixExcept(File prefix, File stagedArchive) {
+        if (prefix == null || !prefix.isDirectory()) {
+            return;
+        }
+        File[] children = prefix.listFiles();
+        if (children == null) {
+            return;
+        }
+        for (File child : children) {
+            if (stagedArchive != null && child.equals(stagedArchive)) {
+                continue;
+            }
+            deleteRecursively(child);
+        }
+    }
+
+    private static void deleteRecursively(File target) {
+        if (target == null) {
+            return;
+        }
+        boolean isLink = false;
+        try {
+            isLink = TextFileDetector.isSymlink(target);
+        } catch (Throwable ignored) {
+            try {
+                File parent = target.getParentFile();
+                if (parent != null) {
+                    File canonInParent = new File(parent.getCanonicalFile(), target.getName());
+                    isLink = !canonInParent.getCanonicalPath().equals(canonInParent.getAbsolutePath());
+                }
+            } catch (IOException ignoredIo) {
+            }
+        }
+        if (target.isDirectory() && !isLink) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        target.delete();
     }
 
     private static void verifyRequiredFiles(File prefix, int expectedSymlinkCount) throws IOException {

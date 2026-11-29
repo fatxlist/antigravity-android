@@ -51,10 +51,10 @@ public final class OnboardingSeeder {
             seedStateFile(appContext, "jetski_state.pbtxt", jetskiState, installUuid);
             seedStateFile(appContext, "antigravity_state.pbtxt", antigravityState, installUuid);
 
-            // Seed default agent rules (AGENTS.md) into ~/.gemini/config/AGENTS.md
+            // Seed or refresh bundled AGENTS.md into ~/.gemini/config/AGENTS.md (only if unmodified by user)
             File configDir = projects != null ? projects.getParentFile() : null;
             if (configDir != null && (configDir.isDirectory() || configDir.mkdirs())) {
-                seedStateFile(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"), null);
+                seedOrRefreshManagedDoc(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"));
             }
 
             // Non-destructively register the bundled android-device and chrome_devtools stdio MCP servers
@@ -458,5 +458,59 @@ public final class OnboardingSeeder {
             AtomicFileWriter.writeText(target, content);
         }
         Log.i(TAG, "seeded onboarding state (was missing): " + target);
+    }
+
+    /**
+     * Seeds or refreshes a bundled doc (like AGENTS.md) across APK upgrades,
+     * preserving user customizations if the on-disk hash differs from the last
+     * seeded bundled hash.
+     */
+    public static void seedOrRefreshManagedDoc(Context appContext, String assetName, File target) {
+        try (InputStream in = appContext.getAssets().open(RuntimePaths.SEED_ASSET + "/" + assetName)) {
+            String bundled = IoUtil.readAll(in, "UTF-8");
+            refreshManagedDocText(bundled, target);
+        } catch (Exception e) {
+            Log.w(TAG, "managed doc refresh skipped for " + assetName + ": " + e.getMessage());
+        }
+    }
+
+    /** Pure-JVM testable helper for refreshing unmodified managed docs. */
+    public static boolean refreshManagedDocText(String bundledContent, File target) throws Exception {
+        if (bundledContent == null || target == null) {
+            return false;
+        }
+        String bundledHash = com.agy.util.Sha256.of(new java.io.ByteArrayInputStream(
+                bundledContent.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        File marker = new File(target.getParentFile(), target.getName() + ".seeded.sha256");
+
+        if (!target.isFile() || target.length() == 0) {
+            AtomicFileWriter.writeText(target, bundledContent);
+            AtomicFileWriter.writeText(marker, bundledHash + "\n");
+            Log.i(TAG, "seeded managed doc: " + target);
+            return true;
+        }
+
+        String currentHash = com.agy.util.Sha256.of(target);
+        if (bundledHash.equalsIgnoreCase(currentHash)) {
+            if (!marker.isFile()) {
+                AtomicFileWriter.writeText(marker, bundledHash + "\n");
+            }
+            return false;
+        }
+
+        String lastSeededHash = "";
+        if (marker.isFile()) {
+            try (InputStream min = new FileInputStream(marker)) {
+                lastSeededHash = IoUtil.readAll(min, "UTF-8").trim();
+            }
+        }
+        if (lastSeededHash.equalsIgnoreCase(currentHash)) {
+            AtomicFileWriter.writeText(target, bundledContent);
+            AtomicFileWriter.writeText(marker, bundledHash + "\n");
+            Log.i(TAG, "refreshed unmodified managed doc on upgrade: " + target);
+            return true;
+        }
+        Log.i(TAG, "managed doc customized by user; preserved: " + target);
+        return false;
     }
 }

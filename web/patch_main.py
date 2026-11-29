@@ -105,7 +105,7 @@ def _inject_desktop_mode(content):
         app_window_start = max(0, theme_idx - 400)
         app_window = content[app_window_start:theme_idx]
         ret_pattern = re.compile(
-            r"(;return\s+" + re.escape(react_id) + r"\.createElement\([^;]{0,160}\{title:\"Appearance\"\})"
+            r"(;return\s+" + re.escape(react_id) + r"\.createElement\([^;]{0,160}\{title:\"Appearance\"[,}])"
         )
         ret_match = ret_pattern.search(app_window)
         if ret_match:
@@ -183,14 +183,14 @@ def _inject_account_switcher(content):
         print("[web-patch] WARNING: account switcher anchor not found; skipping.", file=sys.stderr)
         return content, False
 
-    gob_win_start = max(0, gob_idx - 2500)
+    gob_win_start = max(0, gob_idx - 3400)
     gob_win = content[gob_win_start : min(len(content), gob_idx + 4500)]
     gob_m = re.search(
         rf"var\s+({IDENT_RE})=\(\{{isActive:{IDENT_RE}\}}=\{{\}}\)=>\{{var\s+({IDENT_RE})=({IDENT_RE})\(\)\.core\.authService,.*?"
         rf"({IDENT_RE})=({IDENT_RE})\(({IDENT_RE})\),({IDENT_RE})=\5\(({IDENT_RE})\),.*?"
         rf"({IDENT_RE})=({IDENT_RE})\(\),.*?"
         rf"({IDENT_RE})=({IDENT_RE})\(\),.*?"
-        rf"({IDENT_RE})=\9\.get\(\"isRemoteControl\"\)\?\?!1,({IDENT_RE})=\11\.useCloseSettings\(\)",
+        rf"({IDENT_RE})=\9\.get\(\"isRemoteControl\"\)\?\?!1",
         gob_win,
         re.DOTALL,
     )
@@ -198,6 +198,7 @@ def _inject_account_switcher(content):
         print("[web-patch] WARNING: account switcher header not matched; skipping.", file=sys.stderr)
         return content, False
 
+    has_use_close_prop = f"{gob_m.group(11)}.useCloseSettings()" in gob_m.group(0)
     auth_svc_var = gob_m.group(2)
     sd_fn = gob_m.group(3)
     user_status_var = gob_m.group(4)
@@ -206,6 +207,7 @@ def _inject_account_switcher(content):
     xk_sel = gob_m.group(8)
     nj_fn = gob_m.group(10)
     ol_fn = gob_m.group(12)
+    close_call = f"{ol_fn}().useCloseSettings()" if has_use_close_prop else f"{ol_fn}()"
 
     lu_m = re.search(
         rf"({IDENT_RE})\.createElement\(({IDENT_RE}),\{{title:\"Account\",description:\"Manage your plan, credentials, and general preferences\.\"\}},.*?"
@@ -307,7 +309,7 @@ def _inject_account_switcher(content):
 
     # Re-locate GOb header after earlier replacement shifted offsets minimally
     gob_idx2 = patched.find("Manage your plan, credentials, and general preferences.")
-    gob_win2_start = max(0, gob_idx2 - 2500)
+    gob_win2_start = max(0, gob_idx2 - 3400)
     gob_win2 = patched[gob_win2_start : min(len(patched), gob_idx2 + 4500)]
     gob_m2 = re.search(re.escape(gob_m.group(0)), gob_win2)
     if not gob_m2:
@@ -319,7 +321,7 @@ def _inject_account_switcher(content):
     gob_hooks = (
         f"var _agStore={cl_fn}(),_agRefreshStatus={kb_fn}(),"
         f"_agAuthState={el_fn}({xk_sel}),_agRc={nj_fn}().get(\"isRemoteControl\")??!1,"
-        f"_agCloseSettings={ol_fn}().useCloseSettings();"
+        f"_agCloseSettings={close_call};"
     )
     patched = (
         patched[:gob_abs_start]
@@ -347,7 +349,7 @@ def _inject_account_switcher(content):
     ag_screen_comp = (
         f"function AgAccountsScreen(){{"
         f"var _u={el_fn}({sb_sel}),_au={el_fn}({xk_sel}),_as={sd_fn}().core.authService,"
-        f"_rf={kb_fn}(),_st={cl_fn}(),_cs={ol_fn}().useCloseSettings(),"
+        f"_rf={kb_fn}(),_st={cl_fn}(),_cs={close_call},"
         f"_rc={nj_fn}().get(\"isRemoteControl\")??!1;"
         f"return window.__agAccountSwitcher?window.__agAccountSwitcher.renderScreen({{"
         f"React:{react_id},LU:{lu_comp},PU:{pu_comp},NU:{nu_comp},OU:{ou_comp},"
@@ -449,6 +451,130 @@ def _disable_desktop_sandbox(content):
     return patched, True
 
 
+_TERM_SWIPE_SEL = (
+    "[data-base-ui-swipe-ignore],[data-swipe-ignore],"
+    ".xterm,[data-testid=\\\"terminal-surface\\\"],[data-testid=\\\"terminal-view\\\"],"
+    ".terminal,.xterm-scrollable-element"
+)
+
+
+def _inject_terminal_swipe_ignore(content):
+    """Ensure swipe-dismiss gestures ignore xterm/terminal containers."""
+    if 'data-terminal-touch-scroll' in content:
+        print("[web-patch] Terminal swipe-ignore already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    fn_re = re.compile(
+        rf'function\s+({IDENT_RE})\(({IDENT_RE})\)\{{return!!\2\?\.closest\("\[data-base-ui-swipe-ignore\]"\)\}}'
+    )
+    m_fn = fn_re.search(patched)
+    if m_fn:
+        repl = f'function {m_fn.group(1)}({m_fn.group(2)}){{return!!{m_fn.group(2)}?.closest("{_TERM_SWIPE_SEL}")}}'
+        patched = patched.replace(m_fn.group(0), repl, 1)
+        changed = True
+
+    chk_re = re.compile(
+        rf"(!({IDENT_RE})\|\|!\2\.closest\('button,a,input,textarea,\[role=\"button\"\],\[data-base-ui-swipe-ignore\],\[data-swipe-ignore\]'\))"
+    )
+    m_chk = chk_re.search(patched)
+    if m_chk:
+        v = m_chk.group(2)
+        repl = (
+            f"!{v}||!{v}.closest('button,a,input,textarea,[role=\"button\"],[data-base-ui-swipe-ignore],[data-swipe-ignore],"
+            ".xterm,[data-testid=\"terminal-surface\"],[data-testid=\"terminal-view\"],.terminal,.xterm-scrollable-element')"
+        )
+        patched = patched.replace(m_chk.group(0), repl, 1)
+        changed = True
+
+    surf_re = re.compile(
+        rf'({IDENT_RE}\.createElement\("div",\{{?"data-testid":"terminal-surface",)(\s*className:"w-full h-full relative overflow-hidden")'
+    )
+    m_surf = surf_re.search(patched)
+    if m_surf:
+        repl = (
+            f'{m_surf.group(1)}"data-base-ui-swipe-ignore":"","data-swipe-ignore":"","data-terminal-touch-scroll":"1",{m_surf.group(2)}'
+        )
+        patched = patched.replace(m_surf.group(0), repl, 1)
+        changed = True
+
+    if changed:
+        print("[web-patch] Patched terminal swipe-ignore hooks in main.js")
+    else:
+        print("[web-patch] WARNING: terminal swipe-ignore anchors not matched; skipping.", file=sys.stderr)
+    return patched, changed
+
+
+def _inject_swipe_dom_perf(content):
+    """Rewrite drag/swipe move handler to mutate DOM transform directly instead of React setState per frame."""
+    if "data-ag-dom-swipe" in content:
+        print("[web-patch] Direct-DOM swipe perf already present in main.js")
+        return content, False
+
+    anchor = "ignoreScrollableTarget:"
+    idx = content.find(anchor)
+    if idx == -1:
+        print("[web-patch] WARNING: swipe hook anchor not found; skipping direct-DOM swipe perf.", file=sys.stderr)
+        return content, False
+
+    win_start = max(0, idx - 3800)
+    win_end = min(len(content), idx + 9000)
+    win = content[win_start:win_end]
+
+    # Locate drag ref `q` (`elementRef:q`), setPosition `ea`, trackDrag `E`, swiping setter `$a`, position coords `ob,Ya`
+    props_m = re.search(
+        rf"var\s+\{{enabled:{IDENT_RE},directions:{IDENT_RE},elementRef:({IDENT_RE}),movementCssVars:{IDENT_RE},.*?"
+        rf"trackDrag:({IDENT_RE})=!0\}}=({IDENT_RE}),",
+        win,
+        re.DOTALL,
+    )
+    swiping_m = re.search(
+        rf"({IDENT_RE})=({IDENT_RE})\(({IDENT_RE})=>\{{({IDENT_RE})\.current!==\3&&\(\4\.current=\3,({IDENT_RE})\(\3\),({IDENT_RE})\?\.\(\3\)\)\}}\)",
+        win,
+    )
+    move_m = re.search(
+        rf"({IDENT_RE})\.current=\s*\{{x:({IDENT_RE}),y:({IDENT_RE})\}};({IDENT_RE})&&({IDENT_RE})\(\{{x:\2,y:\3\}}\);",
+        win,
+    )
+    reset_m = re.search(
+        rf"({IDENT_RE})=({IDENT_RE})\.useCallback\(\(\)=>\{{({IDENT_RE})\(void 0\);({IDENT_RE})\(!1\);",
+        win,
+    )
+    if not (props_m and swiping_m and move_m and reset_m):
+        print("[web-patch] WARNING: swipe hook sub-patterns not matched; skipping direct-DOM swipe perf.", file=sys.stderr)
+        return content, False
+
+    el_ref = props_m.group(1)
+    track_drag = props_m.group(2)
+    swiping_cb = swiping_m.group(0)
+    swiping_cb_new = (
+        f"{swiping_m.group(1)}={swiping_m.group(2)}({swiping_m.group(3)}=>{{"
+        f"if({swiping_m.group(4)}.current!=={swiping_m.group(3)}){{"
+        f"{swiping_m.group(4)}.current={swiping_m.group(3)};{swiping_m.group(5)}({swiping_m.group(3)});"
+        f"{swiping_m.group(6)}?.({swiping_m.group(3)});"
+        f"var _el={el_ref}.current;if(_el){{_el.setAttribute('data-ag-dom-swipe','1');"
+        f"if({swiping_m.group(3)})_el.setAttribute('data-swiping','');else{{_el.removeAttribute('data-swiping');_el.style.transform='';_el.style.transition='';}}}}"
+        f"}}}})"
+    )
+    move_old = move_m.group(0)
+    ox, oy = move_m.group(2), move_m.group(3)
+    move_new = (
+        f"{move_m.group(1)}.current={{x:{ox},y:{oy}}};"
+        f"if({track_drag}){{var _el={el_ref}.current;"
+        f"if(_el){{_el.style.transition='none';_el.style.transform='translate3d('+{ox}+'px,'+{oy}+'px,0)';}}"
+        f"else {move_m.group(5)}({{x:{ox},y:{oy}}});}}"
+    )
+    reset_old = reset_m.group(0)
+    reset_new = reset_old + f"try{{var _el={el_ref}.current;if(_el){{_el.style.transform='';_el.style.transition='';_el.removeAttribute('data-swiping');}}}}catch(_){{}}"
+
+    patched_win = win.replace(swiping_cb, swiping_cb_new, 1).replace(move_old, move_new, 1).replace(reset_old, reset_new, 1)
+    patched = content[:win_start] + patched_win + content[win_end:]
+    print("[web-patch] Patched direct-DOM swipe transform optimization in main.js")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -464,6 +590,8 @@ def patch_main(file_path):
         _inject_account_switcher,
         _inject_any_file_attachments,
         _disable_desktop_sandbox,
+        _inject_terminal_swipe_ignore,
+        _inject_swipe_dom_perf,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

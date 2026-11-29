@@ -14,11 +14,18 @@ import java.io.IOException;
 public final class CoreInstaller {
 
     private static final String TAG = "CoreInstaller";
+    private static final Object INSTALL_LOCK = new Object();
 
     private CoreInstaller() {
     }
 
     public static void installCore(RuntimeManager rm) {
+        synchronized (INSTALL_LOCK) {
+            installCoreLocked(rm);
+        }
+    }
+
+    private static void installCoreLocked(RuntimeManager rm) {
         Context ctx = rm.appContext();
         File runtimeDir = rm.getRuntimeDir();
         String expectedHash = getAssetManifestHash(ctx);

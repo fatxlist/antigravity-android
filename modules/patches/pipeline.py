@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.join(SCRIPT_DIR, "groups", "pty_shell"))
 
 import faccessat
 import fchmodat
+import pidfd
 import sigill_handler
 import resolv_redirect
 import crash_suppressor
@@ -27,6 +28,7 @@ import reporter
 ACTIVE_MODULES = [
     faccessat,
     fchmodat,
+    pidfd,
     sigill_handler,
     resolv_redirect,
     crash_suppressor,

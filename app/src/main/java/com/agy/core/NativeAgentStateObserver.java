@@ -1,0 +1,252 @@
+package com.agy.core;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import com.agy.bridge.AgentNotifications;
+import com.agy.bridge.AgentTaskTracker;
+import com.agy.ui.MainActivity;
+
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+
+/**
+ * Service-owned agent state watchers running independently of the WebView.
+ * Uses {@link NativeAgentStreamClient} to observe real Core completions over
+ * pinned loopback ConnectRPC even when the Activity is paused or killed.
+ */
+public final class NativeAgentStateObserver {
+
+    private static final String TAG = "NativeAgentObserver";
+    private static final int MAX_WATCHES = 12;
+    private static final long RECENT_NATIVE_FINISH_MS = 4000L;
+    private static final String PREFS = "agy_native_task_observer";
+    private static final String ACTIVE = "active_conversations";
+    private static final String FINISHED_PREFIX = "native_completed_at:";
+    private static final long FINISHED_VALID_MS = 6L * 60 * 60 * 1000L;
+    private static final Pattern UUID_PATTERN = Pattern.compile(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+
+    private static volatile NativeAgentStateObserver instance;
+
+    private final Context context;
+    private final ExecutorService pool;
+    private final Map<String, Watch> watches = new ConcurrentHashMap<>();
+    private final Map<String, Long> recentNativeFinish = new ConcurrentHashMap<>();
+    private final AgentNotifications notifications;
+    private volatile boolean stopped = false;
+
+    private static final class Watch {
+        final String id;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile NativeAgentStreamClient client;
+
+        Watch(String id) {
+            this.id = id;
+        }
+
+        void cancel() {
+            cancelled.set(true);
+            NativeAgentStreamClient current = client;
+            if (current != null) {
+                current.cancel();
+            }
+        }
+    }
+
+    public NativeAgentStateObserver(Context ctx) {
+        this.context = ctx.getApplicationContext();
+        this.notifications = new AgentNotifications(this.context);
+        this.pool = Executors.newFixedThreadPool(MAX_WATCHES, new ThreadFactory() {
+            private int serial;
+
+            @Override
+            public synchronized Thread newThread(Runnable runnable) {
+                Thread thread = new Thread(runnable, "AGYNativeObserver-" + (++serial));
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
+    }
+
+    public synchronized void start() {
+        if (instance != null) {
+            return;
+        }
+        instance = this;
+        Set<String> pending = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(ACTIVE, new HashSet<String>());
+        for (String id : new HashSet<String>(pending)) {
+            watch(id);
+        }
+        Log.i(TAG, "native observer started; restored=" + pending.size());
+    }
+
+    public synchronized void stop() {
+        stopped = true;
+        if (instance == this) {
+            instance = null;
+        }
+        for (Watch watch : watches.values()) {
+            watch.cancel();
+        }
+        pool.shutdownNow();
+        Log.i(TAG, "native observer stopped");
+    }
+
+    /** Called when WebView reports agent state transitions. */
+    public static void onUiState(String id, int status, boolean fullyIdle) {
+        NativeAgentStateObserver observer = instance;
+        if (observer == null || !valid(id)) {
+            return;
+        }
+        if (status == AgentTaskTracker.RUNNING || status == AgentTaskTracker.BUSY) {
+            Long finishedAt = observer.recentNativeFinish.get(id);
+            long now = System.currentTimeMillis();
+            if (finishedAt != null && now >= finishedAt
+                    && (now - finishedAt) < RECENT_NATIVE_FINISH_MS) {
+                return;
+            }
+            observer.setNativeFinished(id, false);
+            observer.watch(id);
+        } else if (status == AgentTaskTracker.IDLE && fullyIdle) {
+            observer.unwatch(id);
+        }
+    }
+
+    /** Synchronous query used by sidebar reconciliation after resume/reload. */
+    public static boolean wasRecentlyFinished(Context app, String id) {
+        if (app == null || !valid(id)) {
+            return false;
+        }
+        long when = app.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong(FINISHED_PREFIX + id, 0L);
+        long now = System.currentTimeMillis();
+        return when > 0L && now >= when && (now - when) <= FINISHED_VALID_MS;
+    }
+
+    private void setNativeFinished(String id, boolean finished) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+        if (finished) {
+            editor.putLong(FINISHED_PREFIX + id, System.currentTimeMillis());
+        } else {
+            editor.remove(FINISHED_PREFIX + id);
+        }
+        editor.apply();
+        MainActivity.dispatchNativeAgentState(id, finished);
+    }
+
+    public static boolean valid(String id) {
+        return id != null && UUID_PATTERN.matcher(id).matches();
+    }
+
+    private synchronized void watch(final String id) {
+        if (stopped || !valid(id) || watches.containsKey(id) || watches.size() >= MAX_WATCHES) {
+            return;
+        }
+        if (recentNativeFinish.size() > 32) {
+            long now = System.currentTimeMillis();
+            for (Map.Entry<String, Long> item : recentNativeFinish.entrySet()) {
+                if ((now - item.getValue()) >= RECENT_NATIVE_FINISH_MS) {
+                    recentNativeFinish.remove(item.getKey(), item.getValue());
+                }
+            }
+        }
+        final Watch watch = new Watch(id);
+        watches.put(id, watch);
+        persist();
+        pool.execute(new Runnable() {
+            @Override
+            public void run() {
+                observe(watch);
+            }
+        });
+    }
+
+    private synchronized void unwatch(String id) {
+        Watch watch = watches.remove(id);
+        if (watch == null) {
+            return;
+        }
+        watch.cancel();
+        persist();
+    }
+
+    private void persist() {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putStringSet(ACTIVE, new HashSet<String>(watches.keySet()))
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void observe(final Watch watch) {
+        int retries = 0;
+        final boolean[] sawRunning = new boolean[]{false};
+        while (!stopped && !watch.cancelled.get()) {
+            try {
+                NativeAgentStreamClient client = new NativeAgentStreamClient(context);
+                watch.client = client;
+                client.subscribe(watch.id, new NativeAgentStreamClient.Listener() {
+                    @Override
+                    public boolean onState(int status, boolean fullyIdle) {
+                        if (stopped || watch.cancelled.get()) {
+                            return false;
+                        }
+                        if (status == AgentTaskTracker.RUNNING || status == AgentTaskTracker.BUSY) {
+                            sawRunning[0] = true;
+                            notifications.observeNative(watch.id, status, false, "");
+                            return true;
+                        }
+                        if (status == AgentTaskTracker.IDLE && fullyIdle) {
+                            recentNativeFinish.put(watch.id, System.currentTimeMillis());
+                            setNativeFinished(watch.id, true);
+                            if (sawRunning[0]) {
+                                notifications.observeNative(watch.id, status, true, "");
+                            }
+                            unwatch(watch.id);
+                            return false;
+                        }
+                        return true;
+                    }
+                });
+                retries = 0;
+                if (watch.cancelled.get() || stopped) {
+                    break;
+                }
+                Thread.sleep(1000L);
+            } catch (InterruptedException ie) {
+                break;
+            } catch (Exception e) {
+                if (watch.cancelled.get() || stopped) {
+                    break;
+                }
+                String msg = e.getMessage() != null ? e.getMessage() : "";
+                if (msg.contains("CONNECT_unknown") || msg.contains("CONNECT_not_found")) {
+                    unwatch(watch.id);
+                    break;
+                }
+                retries++;
+                long backoff = Math.min(15000L, 1000L * Math.min(15, retries));
+                try {
+                    Thread.sleep(backoff);
+                } catch (InterruptedException ie) {
+                    break;
+                }
+            } finally {
+                watch.client = null;
+            }
+        }
+    }
+}

@@ -144,12 +144,14 @@ try {
 } catch (e) { warn('__APP_CONFIG__', e); }
 
 /**
- * core/csrf.js - CSRF token resolution and cookie sync.
+ * core/csrf.js - CSRF token resolution and cached cookie sync.
  *
  * Sources (first hit wins): explicit global, meta tag, generated fallback.
- * Publishes `csrfToken`/`csrf_token` cookies that main.js and native read.
+ * Publishes `csrfToken`/`csrf_token` cookies that main.js and native read,
+ * skipping redundant document.cookie writes when the token is unchanged.
  */
 var generatedCsrfFallback = '';
+var lastSyncedCookieToken = '';
 
 function generateFallbackCsrf() {
   if (generatedCsrfFallback) return generatedCsrfFallback;
@@ -193,9 +195,13 @@ function syncCsrf() {
   CONFIG.csrfToken = token;
   CONFIG.csrf_token = token;
   try {
-    if (document && document.cookie !== undefined) {
-      document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
-      document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
+    if (typeof document !== 'undefined' && document.cookie !== undefined) {
+      if (token !== lastSyncedCookieToken
+          || document.cookie.indexOf('csrfToken=' + token) === -1) {
+        document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
+        document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
+        lastSyncedCookieToken = token;
+      }
     }
   } catch (e) {}
   return token;
@@ -499,10 +505,95 @@ function wrapStreamingFetch(origFetch, url, opts) {
   });
   var closedByResume = false;
   var realReader = null;
+  var sniffBuf = null;
+  var sniffDisabled = false;
+  var streamUrlStr = String((url && typeof url === 'object' && url.url) || url || '');
+  var textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
   var entry = {
     openedAt: Date.now(),
     close: closeOnResume
   };
+
+  function sniffConnectChunk(chunk) {
+    if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
+    try {
+      if (!sniffBuf) {
+        sniffBuf = new Uint8Array(chunk);
+      } else {
+        if (sniffBuf.byteLength + chunk.byteLength > 2 * 1024 * 1024) {
+          sniffBuf = null;
+          sniffDisabled = true;
+          return;
+        }
+        var merged = new Uint8Array(sniffBuf.byteLength + chunk.byteLength);
+        merged.set(sniffBuf, 0);
+        merged.set(chunk, sniffBuf.byteLength);
+        sniffBuf = merged;
+      }
+      var offset = 0;
+      while (offset + 5 <= sniffBuf.byteLength) {
+        var flags = sniffBuf[offset];
+        if ((flags & ~0x03) !== 0) {
+          sniffDisabled = true;
+          sniffBuf = null;
+          return;
+        }
+        var len = ((sniffBuf[offset + 1] << 24) >>> 0) + (sniffBuf[offset + 2] << 16) + (sniffBuf[offset + 3] << 8) + sniffBuf[offset + 4];
+        if (len > 2 * 1024 * 1024) {
+          sniffDisabled = true;
+          sniffBuf = null;
+          return;
+        }
+        if (offset + 5 + len > sniffBuf.byteLength) break;
+        if ((flags & 0x01) === 0 && len > 2) {
+          var slice = sniffBuf.subarray(offset + 5, offset + 5 + len);
+          if (slice[0] === 123) {
+            var jsonStr = textDecoder.decode(slice);
+            dispatchSniffedJson(jsonStr, (flags & 0x02) !== 0);
+          }
+        }
+        offset += 5 + len;
+      }
+      sniffBuf = offset > 0 ? sniffBuf.slice(offset) : sniffBuf;
+    } catch (_) {
+      sniffBuf = null;
+    }
+  }
+
+  function dispatchSniffedJson(jsonStr, isEndStream) {
+    try {
+      var obj = JSON.parse(jsonStr);
+      if (!obj || typeof obj !== 'object') return;
+      if (isEndStream && obj.error) {
+        var code = String(obj.error.code || '').toLowerCase();
+        var msg = String(obj.error.message || '');
+        if (code === 'resource_exhausted' || /quota|rate.?limit|429/i.test(msg)) {
+          if (typeof global.__agQuotaDetected === 'function') {
+            global.__agQuotaDetected({ code: code || 'resource_exhausted', message: msg });
+          }
+        }
+        return;
+      }
+      var upd = obj.update || obj;
+      if (upd && typeof upd.conversationId === 'string' && upd.status !== undefined) {
+        if (typeof global.__AGY_NOTIFY_AGENT_STATE__ === 'function') {
+          global.__AGY_NOTIFY_AGENT_STATE__(upd);
+        }
+      }
+      if (obj.summaries || (obj.trajectorySummaries && typeof obj.trajectorySummaries === 'object')) {
+        var mapObj = obj.summaries || obj.trajectorySummaries;
+        var pairs = Array.isArray(mapObj) ? mapObj : Object.keys(mapObj).map(function (k) { return [k, mapObj[k]]; });
+        if (pairs.length && typeof global.__AGY_NOTIFY_SUMMARIES__ === 'function') {
+          global.__AGY_NOTIFY_SUMMARIES__(pairs);
+        }
+      }
+      if (jsonStr.indexOf('TokenCount') !== -1 || jsonStr.indexOf('tokenUsage') !== -1 || jsonStr.indexOf('trajectorySlice') !== -1) {
+        try {
+          global.dispatchEvent && global.dispatchEvent(new global.CustomEvent('ag:context-usage', { detail: { url: streamUrlStr, payload: obj } }));
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
 
   function resolveResumeOnce() {
     if (resolveResume) {
@@ -571,6 +662,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
             activeStreamClosers.delete(entry);
             controller.close();
           } else {
+            sniffConnectChunk(res.value);
             controller.enqueue(res.value);
           }
         }).catch(function (err) {
@@ -681,6 +773,9 @@ function installFetchRewrite() {
       : function () { return origFetch(u, opts); };
     return doCall().then(function (resp) {
       if (typeof notifyNetworkSuccess === 'function') notifyNetworkSuccess();
+      if (resp && resp.status === 429 && typeof global.__agQuotaDetected === 'function') {
+        try { global.__agQuotaDetected({ code: 'http_429', message: 'HTTP 429' }); } catch (_) {}
+      }
       return resp;
     }).catch(function (err) {
       if (isAbortedError(err, opts)) {

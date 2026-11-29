@@ -28,6 +28,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.agy.bridge.AgentNotifications;
 import com.agy.bridge.AndroidBridge;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
@@ -692,6 +693,30 @@ public class MainActivity extends Activity
         webView.evaluateJavascript(js, null);
     }
 
+    /** Forwards native ConnectRPC agent completion events into the active WebView. */
+    public static void dispatchNativeAgentState(final String conversationId, final boolean finished) {
+        final MainActivity act = activeActivity;
+        if (act == null || conversationId == null || conversationId.isEmpty()) {
+            return;
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                WebView wv = act.webViewHost != null ? act.webViewHost.getWebView() : null;
+                if (wv == null) {
+                    return;
+                }
+                int status = finished ? 1 : 2;
+                String js = "window.__AGY_VERIFIED_AGENT_OBSERVE__&&window.__AGY_VERIFIED_AGENT_OBSERVE__({"
+                        + "conversationId:" + JSONObject.quote(conversationId)
+                        + ",status:" + status
+                        + ",fullyIdle:" + (finished ? "true" : "false")
+                        + "});";
+                wv.evaluateJavascript(js, null);
+            }
+        });
+    }
+
     private void handleSharedIntent(Intent intent) {
         if (intent == null) {
             return;
@@ -904,11 +929,46 @@ public class MainActivity extends Activity
         if (contentColumn != null) {
             contentColumn.requestApplyInsets();
         }
+        syncFoldableViewport();
+    }
+
+    private void syncFoldableViewport() {
+        if (rootLayout != null) {
+            rootLayout.requestLayout();
+        }
+        final WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        wv.requestLayout();
+        final String js = "(function(){try{"
+                + "if(window.scrollX||window.scrollY)window.scrollTo(0,0);"
+                + "var vv=window.visualViewport,de=document.documentElement;"
+                + "if(de){"
+                + "var h=(vv&&vv.height)?vv.height:window.innerHeight;"
+                + "var w=(vv&&vv.width)?vv.width:window.innerWidth;"
+                + "if(h>0)de.style.setProperty('--agy-vvh',Math.round(h)+'px');"
+                + "if(w>0)de.style.setProperty('--agy-vvw',Math.round(w)+'px');"
+                + "}"
+                + "window.dispatchEvent(new Event('resize'));"
+                + "window.dispatchEvent(new CustomEvent('agy:fold-layout'));"
+                + "}catch(e){}})();";
+        wv.evaluateJavascript(js, null);
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (activityResumed && webViewHost != null && webViewHost.getWebView() == wv) {
+                    wv.requestLayout();
+                    wv.evaluateJavascript(js, null);
+                }
+            }
+        }, 140L);
     }
 
     @Override
     protected void onPause() {
         activityResumed = false;
+        AgentNotifications.setForegroundState(false);
         if (awaitingStorageSettingsReturn) {
             awaitingStorageSettingsReturn = false;
         }
@@ -927,6 +987,7 @@ public class MainActivity extends Activity
     @Override
     protected void onStop() {
         super.onStop();
+        AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
     }
 
@@ -935,6 +996,7 @@ public class MainActivity extends Activity
         super.onResume();
         activityResumed = true;
         activeActivity = this;
+        AgentNotifications.setForegroundState(true);
         if (webViewHost != null && webViewPaused) {
             AppLifecycle.resume(webViewHost.getWebView());
             webViewPaused = false;
@@ -1189,6 +1251,52 @@ public class MainActivity extends Activity
     }
 
     public static final int REQUEST_DIR_CHOOSER = 2002;
+    public static final int REQUEST_BACKUP_EXPORT = 2003;
+    public static final int REQUEST_BACKUP_IMPORT = 2004;
+    private volatile String pendingBackupScopes = "skills,conversations,configs";
+
+    public void launchBackupExport(String scopesCsv) {
+        pendingBackupScopes = (scopesCsv != null && !scopesCsv.trim().isEmpty())
+                ? scopesCsv.trim() : "skills,conversations,configs";
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, "antigravity-backup-"
+                    + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                            .format(new java.util.Date()) + ".zip");
+            startActivityForResult(intent, REQUEST_BACKUP_EXPORT);
+        } catch (Throwable t) {
+            deliverBackupResult("{\"ok\":false,\"error\":\"cannot_open_save_dialog\"}");
+        }
+    }
+
+    public void launchBackupImport() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/octet-stream"});
+            startActivityForResult(intent, REQUEST_BACKUP_IMPORT);
+        } catch (Throwable t) {
+            deliverBackupResult("{\"ok\":false,\"error\":\"cannot_open_file_picker\"}");
+        }
+    }
+
+    private void deliverBackupResult(final String jsonResult) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
+                if (wv == null) {
+                    return;
+                }
+                String js = "window.__onBackupResult&&window.__onBackupResult("
+                        + JSONObject.quote(jsonResult != null ? jsonResult : "{}") + ");";
+                wv.evaluateJavascript(js, null);
+            }
+        });
+    }
 
     public void launchDirectoryPicker() {
         try {
@@ -1208,6 +1316,39 @@ public class MainActivity extends Activity
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (voiceDictation != null && voiceDictation.handleActivityResult(requestCode, resultCode, data)) {
+            return;
+        }
+        if (requestCode == REQUEST_BACKUP_EXPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final Uri destUri = data.getData();
+                final String scopes = pendingBackupScopes;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        JSONObject res = com.agy.util.BackupRestoreHelper.exportBackup(
+                                MainActivity.this, destUri, scopes);
+                        deliverBackupResult(res.toString());
+                    }
+                }, "AgyBackupExport").start();
+            } else {
+                deliverBackupResult("{\"ok\":false,\"cancelled\":true}");
+            }
+            return;
+        }
+        if (requestCode == REQUEST_BACKUP_IMPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final Uri srcUri = data.getData();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        JSONObject res = com.agy.util.BackupRestoreHelper.importBackup(
+                                MainActivity.this, srcUri);
+                        deliverBackupResult(res.toString());
+                    }
+                }, "AgyBackupImport").start();
+            } else {
+                deliverBackupResult("{\"ok\":false,\"cancelled\":true}");
+            }
             return;
         }
         if (requestCode == REQUEST_DIR_CHOOSER) {
