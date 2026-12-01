@@ -812,8 +812,11 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
       var target = document.body || document.documentElement;
       if (target) {
         var obs = new MutationObserver(function (mutations) {
+          if (!document.querySelector('section[aria-label="Accounts"]')) return;
           for (var i = 0; i < mutations.length; i++) {
-            if (!isInsideOurUi(mutations[i].target)) {
+            var mt = mutations[i].target;
+            if (mt && mt.closest && mt.closest('[data-testid="conversation-view"]')) continue;
+            if (!isInsideOurUi(mt)) {
               scheduleScan();
               return;
             }

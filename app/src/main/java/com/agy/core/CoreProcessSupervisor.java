@@ -97,6 +97,7 @@ public final class CoreProcessSupervisor {
 
     private void runCoreLoop() {
         int attempt = 0;
+        int consecutiveSigill = 0;
         while (!stopping) {
             clearCoreStateFile(appContext.getFilesDir());
             CoreLogWriter.RotatingWriter log = CoreLogWriter.open(appContext.getFilesDir());
@@ -116,6 +117,18 @@ public final class CoreProcessSupervisor {
                     clearCoreStateFile(appContext.getFilesDir());
                     if (stopping) {
                         break;
+                    }
+                    // A pre-ready SIGILL means the detected CPU features are wrong; retry once
+                    // on the baseline instruction set before declaring the launch fatal.
+                    if (!ProcessUtils.isAlive(proc) && ProcessUtils.exitCode(proc) == 132
+                            && !CoreEnvironment.isSafeArmGodebugFallbackEnabled()) {
+                        CoreEnvironment.enableSafeArmGodebugFallback();
+                        Log.w(TAG, "core died with SIGILL before ready; retrying with safe GODEBUG");
+                        CoreLogWriter.writeLine(log,
+                                "core died with SIGILL before ready; retrying with safe GODEBUG");
+                        CoreRuntimeState.lastError = null;
+                        destroy(proc);
+                        continue;
                     }
                     // Ready timeout / launch death is fatal: no blind auto-restart.
                     if (CoreRuntimeState.lastError == null) {
@@ -140,7 +153,18 @@ public final class CoreProcessSupervisor {
                 }
 
                 int code = ProcessUtils.exitCode(proc);
-                if (System.currentTimeMillis() - readyAt >= CoreRestartPolicy.SUSTAINED_READY_MS) {
+                boolean sustained = System.currentTimeMillis() - readyAt >= CoreRestartPolicy.SUSTAINED_READY_MS;
+                if (sustained || code != 132) {
+                    consecutiveSigill = 0;
+                }
+                if (code == 132) {
+                    consecutiveSigill++;
+                    if (consecutiveSigill >= 2 && !CoreEnvironment.isSafeArmGodebugFallbackEnabled()) {
+                        CoreEnvironment.enableSafeArmGodebugFallback();
+                        Log.w(TAG, "repeated SIGILL from the core; falling back to safe GODEBUG flags");
+                    }
+                }
+                if (sustained) {
                     attempt = 0;
                 }
                 CoreRuntimeState.serverUrl = null;
@@ -215,6 +239,7 @@ public final class CoreProcessSupervisor {
                 String readyStatus = "core ready on 127.0.0.1:" + port;
                 Log.i(TAG, readyStatus);
                 CoreLogWriter.writeLine(log, readyStatus);
+                WakeLockHolder.getShared().endBootLease(appContext);
                 return true;
             }
         }

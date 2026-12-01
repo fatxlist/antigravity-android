@@ -570,8 +570,23 @@ if (!global.__AG_PROJECT_DELETE_FOLDER_INSTALLED__) {
       var target = document.body || document.documentElement;
       if (target) {
         try {
-          var observer = new MutationObserver(function () {
-            scheduleScan();
+          var observer = new MutationObserver(function (mutations) {
+            for (var i = 0; i < mutations.length; i++) {
+              var m = mutations[i];
+              var mt = m && m.target;
+              if (mt && mt.closest && mt.closest('[data-testid="conversation-view"]')) continue;
+              var added = m && m.addedNodes;
+              if (!added || !added.length) continue;
+              for (var j = 0; j < added.length; j++) {
+                var node = added[j];
+                if (!node || node.nodeType !== 1) continue;
+                if ((node.matches && node.matches('[role="dialog"], [role="alertdialog"], .agy-dialog')) ||
+                    (node.querySelector && node.querySelector('[role="dialog"], [role="alertdialog"], .agy-dialog'))) {
+                  scheduleScan();
+                  return;
+                }
+              }
+            }
           });
           observer.observe(target, { childList: true, subtree: true });
         } catch (ignored) {}

@@ -9,21 +9,76 @@ import com.agy.util.MimeTypes;
 import com.agy.util.TrustedCoreOrigin;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
  * Serves our extracted web assets from filesDir/web for loopback requests,
  * bypassing the core for static files. RPC/streaming endpoints are left alone.
+ *
+ * <p>Small assets are cached in memory (bounded LRU, invalidated by length +
+ * mtime) so a warm start does not re-read them from disk on every request.
  */
 public final class LocalAssetServer {
 
     private static final String TAG = "WebViewHost";
     private static final int MIN_BUF_BYTES = 4 * 1024;
     private static final int MAX_BUF_BYTES = 64 * 1024;
+
+    public static final int MAX_CACHED_ENTRIES = 64;
+    public static final int MAX_CACHED_FILE_BYTES = 128 * 1024;
+    public static final long MAX_CACHE_TOTAL_BYTES = 2L * 1024L * 1024L;
+
+    /** Result of resolving a request path against the web root. */
+    public static final class ResolvedAsset {
+        public final String mime;
+        public final String encoding;
+        public final long length;
+        public final byte[] cachedBytes;
+        public final File streamFile;
+        public final boolean fromCache;
+
+        ResolvedAsset(String mime, String encoding, long length, byte[] cachedBytes,
+                      File streamFile, boolean fromCache) {
+            this.mime = mime;
+            this.encoding = encoding;
+            this.length = length;
+            this.cachedBytes = cachedBytes;
+            this.streamFile = streamFile;
+            this.fromCache = fromCache;
+        }
+
+        public InputStream openStream() {
+            if (cachedBytes != null) {
+                return new ByteArrayInputStream(cachedBytes);
+            }
+            int bufSize = (int) Math.min(MAX_BUF_BYTES, Math.max(MIN_BUF_BYTES, length));
+            try {
+                return new BufferedInputStream(new FileInputStream(streamFile), bufSize);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    private static final class CachedAsset {
+        final byte[] bytes;
+        final long length;
+        final long lastModified;
+
+        CachedAsset(byte[] bytes, long length, long lastModified) {
+            this.bytes = bytes;
+            this.length = length;
+            this.lastModified = lastModified;
+        }
+    }
 
     private static final class WebRoot {
         final File filesDir;
@@ -36,6 +91,11 @@ public final class LocalAssetServer {
             this.canonicalWeb = canonicalWeb;
         }
     }
+
+    private final Object cacheLock = new Object();
+    private final LinkedHashMap<String, CachedAsset> cache =
+            new LinkedHashMap<>(32, 0.75f, true);
+    private long cacheTotalBytes;
 
     private volatile WebRoot cachedWebRoot;
 
@@ -82,37 +142,133 @@ public final class LocalAssetServer {
             return null;
         }
         String relPath = path.startsWith("/") ? path.substring(1) : path;
-        File target = new File(root.webDir, relPath);
+        ResolvedAsset asset;
         try {
-            String canonicalTarget = target.getCanonicalPath();
-            if (!canonicalTarget.startsWith(root.canonicalWeb + File.separator)
-                    && !canonicalTarget.equals(root.canonicalWeb)) {
-                return null;
-            }
+            asset = resolveAsset(root.webDir, relPath);
+        } catch (Exception e) {
+            Log.w(TAG, "intercept failed for " + path, e);
+            return null;
+        }
+        if (asset == null) {
+            return null;
+        }
+        InputStream body = asset.openStream();
+        if (body == null) {
+            return null;
+        }
+        Map<String, String> headers = new HashMap<>(4);
+        headers.put("Access-Control-Allow-Origin", "*");
+        // Versioned asset URLs (?v=...) allow Chromium/V8 to persist compiled bytecode cache across restarts.
+        String versionParam = uri.getQueryParameter("v");
+        headers.put("Cache-Control",
+                (versionParam != null && !versionParam.isEmpty())
+                        ? "public, max-age=31536000, immutable"
+                        : "no-cache");
+        headers.put("Content-Length", String.valueOf(asset.length));
+        return new WebResourceResponse(asset.mime, asset.encoding, 200, "OK",
+                Collections.unmodifiableMap(headers), body);
+    }
+
+    /**
+     * Resolves {@code relPath} under {@code webDir}, enforcing canonical containment and
+     * serving small files from the in-memory LRU cache. Returns {@code null} for paths
+     * outside the web root or for unreadable files.
+     */
+    public ResolvedAsset resolveAsset(File webDir, String relPath) {
+        if (webDir == null || relPath == null || relPath.isEmpty() || relPath.contains("..")
+                || relPath.indexOf('\0') >= 0) {
+            return null;
+        }
+        String canonicalWeb;
+        String canonicalTarget;
+        try {
+            canonicalWeb = webDir.getCanonicalPath();
+            canonicalTarget = new File(webDir, relPath).getCanonicalPath();
         } catch (Exception e) {
             return null;
         }
-        if (target.isFile() && target.canRead()) {
-            long len = target.length();
-            try {
-                String mime = MimeTypes.getMimeType(target.getName());
-                String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
-                Map<String, String> headers = new HashMap<>(4);
-                headers.put("Access-Control-Allow-Origin", "*");
-                String versionParam = uri.getQueryParameter("v");
-                // Versioned asset URLs (?v=...) allow Chromium/V8 to persist compiled bytecode cache across restarts.
-                headers.put("Cache-Control",
-                        (versionParam != null && !versionParam.isEmpty())
-                                ? "public, max-age=31536000, immutable"
-                                : "no-cache");
-                headers.put("Content-Length", String.valueOf(len));
-                int bufSize = (int) Math.min(MAX_BUF_BYTES, Math.max(MIN_BUF_BYTES, len));
-                InputStream bis = new BufferedInputStream(new FileInputStream(target), bufSize);
-                return new WebResourceResponse(mime, encoding, 200, "OK", headers, bis);
-            } catch (Exception e) {
-                Log.w(TAG, "intercept failed for " + path, e);
+        if (!canonicalTarget.startsWith(canonicalWeb + File.separator)
+                && !canonicalTarget.equals(canonicalWeb)) {
+            return null;
+        }
+        File target = new File(canonicalTarget);
+        if (!target.isFile() || !target.canRead()) {
+            return null;
+        }
+        long len = target.length();
+        long mtime = target.lastModified();
+        String mime = MimeTypes.getMimeType(target.getName());
+        String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
+
+        synchronized (cacheLock) {
+            CachedAsset hit = cache.get(canonicalTarget);
+            if (hit != null && hit.length == len && hit.lastModified == mtime) {
+                return new ResolvedAsset(mime, encoding, len, hit.bytes, null, true);
+            }
+            if (hit != null) {
+                cache.remove(canonicalTarget);
+                cacheTotalBytes -= hit.bytes.length;
             }
         }
-        return null;
+
+        if (len > MAX_CACHED_FILE_BYTES) {
+            return new ResolvedAsset(mime, encoding, len, null, target, false);
+        }
+        byte[] bytes = new byte[(int) len];
+        try (InputStream in = new FileInputStream(target)) {
+            int off = 0;
+            while (off < bytes.length) {
+                int read = in.read(bytes, off, bytes.length - off);
+                if (read <= 0) {
+                    break;
+                }
+                off += read;
+            }
+            if (off != bytes.length) {
+                return new ResolvedAsset(mime, encoding, len, null, target, false);
+            }
+        } catch (Exception e) {
+            return new ResolvedAsset(mime, encoding, len, null, target, false);
+        }
+
+        synchronized (cacheLock) {
+            evictLocked(bytes.length);
+            cache.put(canonicalTarget, new CachedAsset(bytes, len, mtime));
+            cacheTotalBytes += bytes.length;
+        }
+        return new ResolvedAsset(mime, encoding, len, bytes, null, false);
+    }
+
+    public int cachedEntryCount() {
+        synchronized (cacheLock) {
+            return cache.size();
+        }
+    }
+
+    public long cachedTotalBytes() {
+        synchronized (cacheLock) {
+            return cacheTotalBytes;
+        }
+    }
+
+    public void clearCache() {
+        synchronized (cacheLock) {
+            cache.clear();
+            cacheTotalBytes = 0L;
+        }
+    }
+
+    private void evictLocked(int incomingBytes) {
+        while (!cache.isEmpty()
+                && (cache.size() >= MAX_CACHED_ENTRIES
+                || cacheTotalBytes + incomingBytes > MAX_CACHE_TOTAL_BYTES)) {
+            Iterator<Map.Entry<String, CachedAsset>> it = cache.entrySet().iterator();
+            if (!it.hasNext()) {
+                break;
+            }
+            CachedAsset eldest = it.next().getValue();
+            it.remove();
+            cacheTotalBytes -= eldest.bytes.length;
+        }
     }
 }

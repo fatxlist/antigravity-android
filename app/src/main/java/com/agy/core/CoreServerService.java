@@ -57,8 +57,8 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.serverUrl = null;
         CoreRuntimeState.notifyStateChanged();
 
-        wakeLock = new WakeLockHolder();
-        wakeLock.acquire(this);
+        wakeLock = WakeLockHolder.getShared();
+        wakeLock.setServiceActive(this, true);
 
         openUrlWatcher = new OpenUrlWatcher(this);
         openUrlWatcher.start();
@@ -272,7 +272,7 @@ public final class CoreServerService extends Service {
                 }
                 CoreRuntimeState.notifyStateChanged();
                 if (wakeLock != null) {
-                    wakeLock.release();
+                    wakeLock.setServiceActive(null, false);
                 }
                 if (runtime != null) {
                     runtime.stopNetworkMonitor();
@@ -307,7 +307,7 @@ public final class CoreServerService extends Service {
             nativeAgentObserver.stop();
         }
         if (wakeLock != null) {
-            wakeLock.release();
+            wakeLock.setServiceActive(null, false);
         }
         if (runtime != null) {
             runtime.stopNetworkMonitor();

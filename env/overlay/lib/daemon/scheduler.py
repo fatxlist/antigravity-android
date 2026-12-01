@@ -227,6 +227,10 @@ def _check_conversation_turns(state, brain_glob=None):
                 working.add(path)
             continue
 
+        if 0 <= step_idx < notified_steps.get(path, -1):
+            notified_steps.pop(path, None)
+            working.discard(path)
+
         if step_type == "USER_INPUT" or (step_type == "PLANNER_RESPONSE" and tool_names and "ask_question" not in tool_names):
             working.add(path)
         elif step_type == "PLANNER_RESPONSE" and status == "DONE":

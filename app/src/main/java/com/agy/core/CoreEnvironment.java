@@ -19,6 +19,7 @@ public final class CoreEnvironment {
     private static final String TAG = "CoreEnvironment";
     private static final long SIDECAR_MIN_RAM_BYTES = 4200L * 1024L * 1024L;
     private static volatile CpuFeatures cachedCpuFeatures;
+    private static volatile boolean forceSafeArmGodebug;
 
     public static final class CpuFeatures {
         public final boolean hasAes;
@@ -212,10 +213,19 @@ public final class CoreEnvironment {
 
     /** Builds Go GODEBUG arm64 feature disablement flags for the detected CPU. */
     public static String buildArmGodebugFlags(CpuFeatures cpu) {
-        if (cpu == null) {
+        return buildArmGodebugFlags(cpu, forceSafeArmGodebug);
+    }
+
+    /**
+     * Builds Go GODEBUG arm64 feature disablement flags. {@code forceSafe} disables every
+     * optional arm64 extension after repeated SIGILL crashes, so a misdetected CPU falls
+     * back to the baseline instruction set instead of crash-looping.
+     */
+    public static String buildArmGodebugFlags(CpuFeatures cpu, boolean forceSafe) {
+        if (cpu == null && !forceSafe) {
             return "";
         }
-        if (!cpu.is64Bit || cpu.isMt676x) {
+        if (forceSafe || cpu == null || !cpu.is64Bit || cpu.isMt676x) {
             return "cpu.all=off,arm64.aes=off,arm64.pmull=off,arm64.sha1=off,"
                     + "arm64.sha2=off,arm64.sha3=off,arm64.sha512=off,"
                     + "arm64.crc32=off,arm64.atomics=off,arm64.cpuid=off";
@@ -227,6 +237,19 @@ public final class CoreEnvironment {
         if (!cpu.hasSha2) sb.append(",arm64.sha2=off");
         if (!cpu.hasAtomics) sb.append(",arm64.atomics=off");
         return sb.length() > 0 ? sb.substring(1) : "";
+    }
+
+    /** Enables the baseline-instruction-set fallback for the rest of the process lifetime. */
+    public static void enableSafeArmGodebugFallback() {
+        forceSafeArmGodebug = true;
+    }
+
+    public static boolean isSafeArmGodebugFallbackEnabled() {
+        return forceSafeArmGodebug;
+    }
+
+    public static void resetSafeArmGodebugFallbackForTests() {
+        forceSafeArmGodebug = false;
     }
 
     /** Pure decision helper for sidecar gating on low-RAM / budget SoCs. */

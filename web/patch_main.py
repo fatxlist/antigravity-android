@@ -763,6 +763,390 @@ def _accelerate_mendel_boot_refresh(content):
     return patched, True
 
 
+def _fix_stop_button_already_stopped(content):
+    """Handle 'executor is not currently running' gracefully in Stop button catch block (#23)."""
+    if '"Agent already stopped"' in content:
+        print("[web-patch] Stop button already-stopped fix already present in main.js")
+        return content, False
+
+    pat = re.compile(
+        rf'catch\(({IDENT_RE})\)\{{({IDENT_RE})\(\),({IDENT_RE})\(({IDENT_RE})\.CONVERSATION_STOP_FAILED,\1\),({IDENT_RE})\(\{{title:"Failed to stop agent",\s*message:({IDENT_RE})\(\1\),tag:"stop-conversation-error"\}}\)\}}'
+    )
+    matches = list(pat.finditer(content))
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 stop-button catch match, got {len(matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    err, clr, rec, enum_id, toast, fmt = m.groups()
+    repl = (
+        f'catch({err}){{{clr}();var _m={fmt}({err});'
+        f'if(/executor is not currently running/i.test(String(_m||{err}))){{'
+        f'{toast}({{title:"Agent already stopped",message:_m,tag:"stop-conversation-error"}});'
+        f'try{{window.dispatchEvent(new CustomEvent("agy:host-resume",{{detail:{{reason:"stop_already_stopped"}}}}))}}catch(_){{}}'
+        f'}}else{{{rec}({enum_id}.CONVERSATION_STOP_FAILED,{err}),'
+        f'{toast}({{title:"Failed to stop agent",message:_m,tag:"stop-conversation-error"}})}}}}'
+    )
+    patched = content[: m.start()] + repl + content[m.end() :]
+    print("[web-patch] Patched Stop button already-stopped recovery in main.js")
+    return patched, True
+
+
+def _fix_spurious_signout_on_resume(content):
+    """Avoid spurious SIGN_OUT on resume when live signedIn session gets transient invalid auth (#20)."""
+    if '"transient_invalid_auth"' in content:
+        print("[web-patch] Resume spurious sign-out guard already present in main.js")
+        return content, False
+
+    pat = re.compile(
+        rf'async function\s+(?P<fn>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE})=0\)\{{'
+        rf'var\s+(?P<c>{IDENT_RE})={IDENT_RE},(?P<d>{IDENT_RE})={IDENT_RE};try\{{if\(!(?P=a)\.isLoggingOut\)\{{'
+        rf'var\s+(?P<f>{IDENT_RE})=(?P=a)\.sessionTracker\.id,'
+        rf'(?P<g>{IDENT_RE})=(?P=a)\._authState\.state==="uninitialized";.*?'
+        rf'var\s+(?P<k>{IDENT_RE})=(?P=d)\(await\s+(?P=c)\((?P=a)\._lsClient\.hasAuthToken\(\{{\}},(?P=g)\)\)\);'
+        rf'if\(!(?P=a)\.isLoggingOut&&(?P=a)\.sessionTracker\.id===(?P=f)\)\{{'
+        rf'var\s+(?P<l>{IDENT_RE})=(?P=a)\._authState\.state;.*?'
+        rf'var\s+(?P<n>{IDENT_RE})=\s*{IDENT_RE}\.authResult;if\((?P=n)\?\.hasValidAuth\)\{{.*?\}}'
+        rf'(?P<else_part>else\s+(?P<cond>(?P=n)&&!(?P=n)\.hasValidAuth&&(?P=n)\.failureDetails\?\.case==="generalError"'
+        rf'&&(?P=n)\.uiMessage&&{IDENT_RE}\((?P=n)\.uiMessage\)&&\((?P=l)==="signedIn"\|\|(?P=l)==="uninitialized"'
+        rf'&&(?P=k)\.hasToken&&\(!(?P=k)\.isGcpTos\|\|(?P=k)\.projectId\)\))\?'
+        rf'\((?P<br1>(?P=l)==="uninitialized"&&{IDENT_RE}\((?P=a),(?P=k)\),(?P=a)\.recordError\((?P<yg>{IDENT_RE})\.AUTH_STATUS_VALIDATION_FAILED,(?P=n)\?\.uiMessage\))\):'
+        rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),(?P=n),(?P=k),(?P=g)\)\)\)))',
+        re.DOTALL,
+    )
+    matches = list(pat.finditer(content))
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 auth status validation match, got {len(matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    fn = m.group("fn")
+    a = m.group("a")
+    b = m.group("b")
+    c = m.group("c")
+    d = m.group("d")
+    f = m.group("f")
+    l = m.group("l")
+    n = m.group("n")
+    yg = m.group("yg")
+    cond = m.group("cond")
+    br1 = m.group("br1")
+    fallback = m.group("fallback")
+
+    repl_else = (
+        f'else if({cond}){{{br1}}}'
+        f'else if({l}==="signedIn"&&(!{n}||!{n}.failureDetails?.case)){{'
+        f'if({b}>0){{{d}(await {c}(new Promise(_w=>{{setTimeout(_w,1E3*2**(4-{b}))}})));'
+        f'return {a}.isLoggingOut||{a}.sessionTracker.id!=={f}?void 0:{fn}({a},{b}-1)}}'
+        f'{a}.recordError({yg}.AUTH_STATUS_VALIDATION_FAILED,{n}?.uiMessage||"transient_invalid_auth")}}'
+        f'else {fallback}'
+    )
+    patched = content[: m.start("else_part")] + repl_else + content[m.end("else_part") :]
+    print(f"[web-patch] Patched resume transient auth guard in main.js (fn={fn})")
+    return patched, True
+
+
+def _hoist_pr_markdown_styles(content):
+    """Hoist CustomMarkdown per-render <style> tags into a single document.head injection."""
+    if "_agPrCss" in content or 'data-agy="pr-markdown-styles"' in content:
+        print("[web-patch] CustomMarkdown style hoisting already present in main.js")
+        return content, False
+
+    disp_m = re.search(rf'({IDENT_RE})\.displayName="CustomMarkdown"', content)
+    if not disp_m:
+        print("[web-patch] WARNING: CustomMarkdown displayName anchor not found; skipping.", file=sys.stderr)
+        return content, False
+
+    comp = disp_m.group(1)
+    comp_re = re.compile(rf'var\s+{re.escape(comp)}=({IDENT_RE})\.memo\(')
+    comp_matches = list(comp_re.finditer(content, max(0, disp_m.start() - 20000), disp_m.start()))
+    if len(comp_matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 CustomMarkdown memo decl, got {len(comp_matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    cm = comp_matches[0]
+    react_id = cm.group(1)
+    style_prefix = f'{react_id}.createElement("style",null,'
+    style_start = content.find(style_prefix, cm.start(), disp_m.start())
+    if style_start == -1:
+        print("[web-patch] WARNING: CustomMarkdown <style> element not found; skipping.", file=sys.stderr)
+        return content, False
+
+    pos = style_start + len(style_prefix)
+    base_strs = []
+    cond_flag = None
+    cond_str = None
+    while pos < disp_m.start():
+        while pos < disp_m.start() and content[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= disp_m.start():
+            break
+        if content[pos] == ")":
+            style_end = pos + 1
+            break
+        if content[pos] == '"':
+            j = pos + 1
+            while j < disp_m.start():
+                if content[j] == "\\":
+                    j += 2
+                elif content[j] == '"':
+                    break
+                else:
+                    j += 1
+            if j >= disp_m.start() or content[j] != '"':
+                style_end = -1
+                break
+            base_strs.append(content[pos : j + 1])
+            pos = j + 1
+        else:
+            cm_cond = re.match(rf'({IDENT_RE})&&(")', content[pos : disp_m.start()])
+            if not cm_cond:
+                style_end = -1
+                break
+            cond_flag = cm_cond.group(1)
+            q_start = pos + cm_cond.start(2)
+            j = q_start + 1
+            while j < disp_m.start():
+                if content[j] == "\\":
+                    j += 2
+                elif content[j] == '"':
+                    break
+                else:
+                    j += 1
+            if j >= disp_m.start() or content[j] != '"':
+                style_end = -1
+                break
+            cond_str = content[q_start : j + 1]
+            pos = j + 1
+    else:
+        style_end = -1
+
+    if style_end == -1 or not base_strs:
+        print("[web-patch] WARNING: CustomMarkdown <style> args parse failed; skipping.", file=sys.stderr)
+        return content, False
+
+    base_expr = "+".join(base_strs)
+    cond_expr = cond_str if cond_str is not None else '""'
+    call_arg = cond_flag if cond_flag is not None else "!1"
+    helper = (
+        f'var _agPrCssBase={base_expr},_agPrCssCond={cond_expr},_agPrCssDone=0,_agPrCssCondDone=0;'
+        f'function _agPrCss(f){{try{{var d=document,h=d&&(d.head||d.documentElement);if(!h)return;'
+        f'if(!_agPrCssDone){{var s=d.querySelector(\'style[data-agy="pr-markdown-styles"]\');'
+        f'if(!s){{s=d.createElement("style");s.setAttribute("data-agy","pr-markdown-styles");s.textContent=_agPrCssBase;h.appendChild(s)}}'
+        f'_agPrCssDone=1}}'
+        f'if(f&&_agPrCssCond&&!_agPrCssCondDone){{var s2=d.querySelector(\'style[data-agy="pr-markdown-styles-divider"]\');'
+        f'if(!s2){{s2=d.createElement("style");s2.setAttribute("data-agy","pr-markdown-styles-divider");s2.textContent=_agPrCssCond;h.appendChild(s2)}}'
+        f'_agPrCssCondDone=1}}}}catch(_){{}}}}'
+    )
+    patched = (
+        content[: cm.start()]
+        + helper
+        + content[cm.start() : style_start]
+        + f"(_agPrCss({call_arg}),null)"
+        + content[style_end:]
+    )
+    print(f"[web-patch] Hoisted CustomMarkdown <style> ({len(base_strs)} base parts, cond={cond_flag}) in main.js")
+    return patched, True
+
+
+def _optimize_scroll_distance(content):
+    """Avoid layout thrashing & repeated querySelector in getDistanceFromBottom."""
+    if "_agLatestTurn" in content:
+        print("[web-patch] Scroll distance cache already present in main.js")
+        return content, False
+
+    pat = re.compile(
+        rf'function\s+({IDENT_RE})\(({IDENT_RE})\)\{{var\s+({IDENT_RE})=typeof\s+\2\.querySelector==="function"\?\2\.querySelector\(\'\[data-turn-content="latest"\]\'\):null;'
+        rf'return\s+\3\?\(\3=\3\.getBoundingClientRect\(\)\.bottom,\2=\2\.getBoundingClientRect\(\)\.bottom,\3-\2\):\2\.scrollHeight-\2\.clientHeight-\2\.scrollTop\}}'
+    )
+    matches = list(pat.finditer(content))
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 scroll-distance fn match, got {len(matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    fn, a, b = m.groups()
+    repl = (
+        f'var _agLatestTurn=new WeakMap;function {fn}({a}){{'
+        f'var _r={a}.scrollHeight-{a}.clientHeight-{a}.scrollTop;'
+        f'if(_r>Math.max(2000,{a}.clientHeight*2))return _r;'
+        f'var {b}=_agLatestTurn.get({a});'
+        f'if(!{b}||!{b}.isConnected||{b}.getAttribute("data-turn-content")!=="latest"||!{a}.contains({b})){{'
+        f'{b}=typeof {a}.querySelector==="function"?{a}.querySelector(\'[data-turn-content="latest"]\'):null;'
+        f'{b}?_agLatestTurn.set({a},{b}):_agLatestTurn.delete({a})}}'
+        f'return {b}?({b}={b}.getBoundingClientRect().bottom,{a}={a}.getBoundingClientRect().bottom,{b}-{a}):_r}}'
+    )
+    patched = content[: m.start()] + repl + content[m.end() :]
+    print(f"[web-patch] Patched scroll distance fast-path & cache in main.js (fn={fn})")
+    return patched, True
+
+
+def _optimize_pagination_and_scroll_anchor(content):
+    """Tune upward pagination batch size and coordinate scroll-anchor restore with passive rAF scroll."""
+    patched = content
+    changed = False
+
+    pag_old = "expansion:{minBatchSize:15,multiplier:.5,maxBatchSize:50},timing:{throttleMs:100,"
+    pag_new = "expansion:{minBatchSize:8,multiplier:.35,maxBatchSize:15},timing:{throttleMs:150,"
+    if pag_new in patched:
+        print("[web-patch] Upward pagination tuning already present in main.js")
+    elif patched.count(pag_old) == 1:
+        patched = patched.replace(pag_old, pag_new, 1)
+        changed = True
+        print("[web-patch] Tuned upward pagination batch size in main.js")
+    else:
+        print(
+            f"[web-patch] WARNING: expected 1 pagination config match, got {patched.count(pag_old)}; skipping.",
+            file=sys.stderr,
+        )
+
+    if "_agRestoreAnchor" in patched:
+        print("[web-patch] Scroll anchor coordination already present in main.js")
+        return patched, changed
+
+    ceb_anchor = patched.find("getSnapshotBeforeUpdate(a){var b=this.props,c=b.anchorKey")
+    if ceb_anchor == -1:
+        ceb_anchor = patched.find(".anchorKey")
+    cq_anchor = patched.find("overflowAnchor=")
+    if ceb_anchor == -1 or cq_anchor == -1:
+        print(
+            f"[web-patch] WARNING: scroll anchor anchors missing (cEb={ceb_anchor}, cQ={cq_anchor}); skipping.",
+            file=sys.stderr,
+        )
+        return patched, changed
+
+    ceb_win_start = max(0, ceb_anchor - 500)
+    ceb_win_end = min(len(patched), ceb_anchor + 2200)
+    ceb_win = patched[ceb_win_start:ceb_win_end]
+
+    ceb_re = re.compile(
+        rf'(?P<decl>var\s+{IDENT_RE}=class\s+extends\s+{IDENT_RE}\.Component\{{.*?getSnapshotBeforeUpdate\([^)]*\)\{{var\s+{IDENT_RE}=this\.props,{IDENT_RE}={IDENT_RE}\.anchorKey.*?)'
+        rf'(?P<mark>(?P<h>{IDENT_RE})=(?P<a>{IDENT_RE})\.scrollTop,(?P=h)!==(?P<g>{IDENT_RE})&&(?P<map>{IDENT_RE})\.set\((?P=a),\{{targetTop:(?P=h),markedAt:performance\.now\(\)\}}\))',
+        re.DOTALL,
+    )
+    cq_re = re.compile(
+        rf'(?P<z_block>var\s+(?P<z>{IDENT_RE})=\(0,{IDENT_RE}\.useCallback\)\(\(\)=>\{{var\s+(?P<zd>{IDENT_RE})=(?P<m>{IDENT_RE})\.current;'
+        rf'(?P=zd)&&\((?P=zd)\.style\.overflowAnchor=\s*(?P<p>{IDENT_RE})\.current&&!(?P<y>{IDENT_RE})\.current\?"none":"auto"\)\}},\[\]\))'
+        rf'(?P<mid>.*?)'
+        rf'(?P<eff>var\s+(?P<E>{IDENT_RE})=\(\)=>\{{var\s+(?P<H>{IDENT_RE})=(?P=m)\.current;if\((?P=H)\)\{{'
+        rf'var\s+(?P<J>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\),'
+        rf'(?P<L>{IDENT_RE})=(?P=I)-(?P=J)<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?P=I)<(?P<r>{IDENT_RE})\.current&&(?P=J)>=(?P=I)-1,'
+        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\),(?P<P>{IDENT_RE})=(?P=I)-(?P=r)\.current;'
+        rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&(?P=P)>0&&(?P=N)<=(?P=P)\+1;var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
+        rf'(?P=N)<0&&!(?P=M)&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
+        rf'(?P=L)&&!(?P=y)\.current&&!(?P=P)&&\((?P=p)\.current=!0\);(?P=Q)!==(?P=p)\.current&&\((?P=z)\(\),(?P<w>{IDENT_RE})\.current\?\.\((?P=p)\.current\)\);'
+        rf'(?P<C>{IDENT_RE})\((?P=J)\);(?P=q)\.current=(?P=J);(?P=r)\.current=(?P=I)\}}\}};'
+        rf'(?P<D>{IDENT_RE})\.addEventListener\("scroll",(?P=E),\{{passive:!0\}}\);return\(\)=>\{{(?P=D)\.removeEventListener\("scroll",(?P=E)\)\}}\}})',
+        re.DOTALL,
+    )
+
+    ceb_matches = list(ceb_re.finditer(ceb_win))
+    cq_win_start = max(0, cq_anchor - 500)
+    cq_win_end = min(len(patched), cq_anchor + 2200)
+    cq_matches = list(cq_re.finditer(patched[cq_win_start:cq_win_end]))
+    if len(ceb_matches) != 1 or len(cq_matches) != 1:
+        print(
+            f"[web-patch] WARNING: scroll anchor matches cEb={len(ceb_matches)} cQ={len(cq_matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return patched, changed
+
+    cm = ceb_matches[0]
+    helper = (
+        'var _agRestoreAnchor=new WeakMap,_agAnchorSync=new WeakMap,'
+        '_agMarkRestoreAnchor=function(el){if(!el)return;'
+        'var prev=_agRestoreAnchor.get(el);prev&&prev.t&&clearTimeout(prev.t);'
+        'var rec={at:performance.now(),t:setTimeout(function(){'
+        'if(_agRestoreAnchor.get(el)===rec){_agRestoreAnchor.delete(el);var fn=_agAnchorSync.get(el);fn&&fn()}'
+        '},260)};_agRestoreAnchor.set(el,rec);var fn=_agAnchorSync.get(el);fn?fn():(el.style.overflowAnchor="none")};'
+    )
+    h, a, g, mp = cm.group("h"), cm.group("a"), cm.group("g"), cm.group("map")
+    new_mark = f'{h}={a}.scrollTop,{h}!=={g}&&({mp}.set({a},{{targetTop:{h},markedAt:performance.now()}}),_agMarkRestoreAnchor({a}))'
+    insert_at = ceb_win_start + cm.start("decl")
+    patched = (
+        patched[:insert_at]
+        + helper
+        + patched[insert_at : ceb_win_start + cm.start("mark")]
+        + new_mark
+        + patched[ceb_win_start + cm.end("mark") :]
+    )
+
+    # The helper itself mentions overflowAnchor, so resume the search past it.
+    cq_anchor2 = patched.find("overflowAnchor=", insert_at + len(helper))
+    cq_win_start2 = max(0, cq_anchor2 - 500)
+    cq_win_end2 = min(len(patched), cq_anchor2 + 2200)
+    qm = cq_re.search(patched, cq_win_start2, cq_win_end2)
+    if not qm:
+        print("[web-patch] WARNING: cQ re-match failed after cEb patch; skipping cQ.", file=sys.stderr)
+        return patched, True
+
+    z = qm.group("z")
+    zd = qm.group("zd")
+    m_ref = qm.group("m")
+    p = qm.group("p")
+    y = qm.group("y")
+    E = qm.group("E")
+    H = qm.group("H")
+    J = qm.group("J")
+    I = qm.group("I")
+    L = qm.group("L")
+    thr = qm.group("thr")
+    M = qm.group("M")
+    r = qm.group("r")
+    N = qm.group("N")
+    q = qm.group("q")
+    O = qm.group("O")
+    beb = qm.group("beb")
+    P = qm.group("P")
+    Q = qm.group("Q")
+    bq = qm.group("bq")
+    w = qm.group("w")
+    C = qm.group("C")
+    D = qm.group("D")
+
+    z_new = qm.group("z_block").replace(
+        f'{p}.current&&!{y}.current?"none":"auto"',
+        f'({p}.current&&!{y}.current)||_agRestoreAnchor.has({zd})?"none":"auto"',
+        1,
+    )
+    eff_new = (
+        f'_agAnchorSync.set({D},{z});var _rf=0,'
+        f'{E}=()=>{{var {H}={m_ref}.current;if({H}){{'
+        f'var {J}={H}.scrollTop,{I}=Math.max(0,{H}.scrollHeight-{H}.clientHeight),'
+        f'{L}={I}-{J}<={thr},{M}={I}<{r}.current&&{J}>={I}-1,'
+        f'{N}={J}-{q}.current,{O}={beb}({H})||_agRestoreAnchor.has({H}),{P}={I}-{r}.current;'
+        f'{P}={O}||{N}>0&&{P}>0&&{N}<={P}+1;var {Q}={p}.current;'
+        f'{N}<0&&!{M}&&!{O}?({p}.current=!1,{bq}.delete({H})):{N}>0&&'
+        f'{L}&&!{y}.current&&!{P}&&({p}.current=!0);{Q}!=={p}.current&&({z}(),{w}.current?.({p}.current));'
+        f'if({p}.current){C}({J});else if(!_rf)_rf=requestAnimationFrame(()=>{{_rf=0;var _h={m_ref}.current;_h&&{C}(_h.scrollTop)}});'
+        f'{q}.current={J};{r}.current={I}}}}};'
+        f'{D}.addEventListener("scroll",{E},{{passive:!0}});'
+        f'return()=>{{{D}.removeEventListener("scroll",{E});_rf&&cancelAnimationFrame(_rf);'
+        f'_agAnchorSync.get({D})==={z}&&_agAnchorSync.delete({D})}}}}'
+    )
+    patched = (
+        patched[: qm.start("z_block")]
+        + z_new
+        + qm.group("mid")
+        + eff_new
+        + patched[qm.end("eff") :]
+    )
+    print("[web-patch] Patched scroll-anchor coordination & rAF coalescing in main.js")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -784,6 +1168,11 @@ def patch_main(file_path):
         _inject_external_models,
         _keep_customizations_in_settings,
         _accelerate_mendel_boot_refresh,
+        _fix_stop_button_already_stopped,
+        _fix_spurious_signout_on_resume,
+        _hoist_pr_markdown_styles,
+        _optimize_scroll_distance,
+        _optimize_pagination_and_scroll_anchor,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

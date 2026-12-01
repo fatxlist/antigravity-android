@@ -922,8 +922,10 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('--agy-safe-top'), 'Safe-area top CSS variable must be defined');
   assert.ok(injectedStyle.textContent.includes('--agy-safe-bottom'), 'Safe-area bottom CSS variable must be defined');
   assert.ok(injectedStyle.textContent.includes('html.agy-extra-keys'), 'Extra-keys bottom safe-area override must be present');
-  assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Chat articles must use content-visibility: auto for long-thread scroll performance');
-  assert.ok(injectedStyle.textContent.includes('contain-intrinsic-block-size: auto 180px'), 'Chat articles must reserve intrinsic height with contain-intrinsic-block-size');
+  assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
+  assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility');
+  assert.ok(!injectedStyle.textContent.includes('content-visibility: auto'), 'content-visibility:auto must not be applied (breaks scroll anchoring)');
+  assert.ok(injectedStyle.textContent.includes('[data-testid="autoscroll-viewport"],'), 'Autoscroll viewport must suppress its mask-image');
 
   let resizeCalls = 0;
   let vvResizeCalls = 0;
@@ -2010,4 +2012,109 @@ function createMockDom() {
     fs.rmSync(tmpDrift, { recursive: true, force: true });
   }
   console.log('test external_models patch & drift: OK');
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1 & 2 main.js patches: Stop (#23), Resume Auth (#20), Markdown/Scroll Perf, Idempotence
+// ---------------------------------------------------------------------------
+{
+  const mainJsPath = path.join(GEN_DIR, 'main.js');
+  if (fs.existsSync(mainJsPath)) {
+    const patchedMain = fs.readFileSync(mainJsPath, 'utf8');
+    assert.ok(patchedMain.includes('"Agent already stopped"'), 'main.js must include Stop already-stopped fix');
+    assert.ok(patchedMain.includes('"transient_invalid_auth"'), 'main.js must include resume transient auth guard');
+    assert.ok(patchedMain.includes('_agPrCss'), 'main.js must hoist CustomMarkdown styles');
+    assert.ok(patchedMain.includes('_agLatestTurn'), 'main.js must include scroll distance cache');
+    assert.ok(patchedMain.includes('_agRestoreAnchor'), 'main.js must include scroll anchor coordination');
+    assert.ok(
+      patchedMain.includes('expansion:{minBatchSize:8,multiplier:.35,maxBatchSize:15},timing:{throttleMs:150,'),
+      'main.js must include tuned upward pagination config'
+    );
+
+    // Idempotence: running patch_main.py a second time on a copy must be a no-op
+    const tmpIdem = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-idem-'));
+    try {
+      const copyMain = path.join(tmpIdem, 'main.js');
+      fs.copyFileSync(mainJsPath, copyMain);
+      execFileSync('python3', [path.join(WEB_DIR, 'patch_main.py'), copyMain], { stdio: 'pipe' });
+      assert.equal(fs.readFileSync(copyMain, 'utf8'), patchedMain, 'patch_main.py must be idempotent');
+    } finally {
+      fs.rmSync(tmpIdem, { recursive: true, force: true });
+    }
+  }
+
+  // Behavioral test for Stop button catch & Resume auth guard via patch_main.py on synthetic snippets
+  const tmpSynth = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-synth-'));
+  try {
+    const synthFile = path.join(tmpSynth, 'synth.js');
+    const stopSnippet =
+      'async function doStop(errMode){' +
+      'var r=function(){},n=function(c,e){calls.push(["err",c,e])},Yg={CONVERSATION_STOP_FAILED:"CSF"},' +
+      'p=function(o){calls.push(["toast",o.title,o.message])},qq=function(e){return e.message||String(e)};' +
+      'try{throw new Error(errMode)}catch(v){r(),n(Yg.CONVERSATION_STOP_FAILED,v),p({title:"Failed to stop agent",message:qq(v),tag:"stop-conversation-error"})}' +
+      '}';
+    const authSnippet =
+      'var e=x=>x,jmbCalls=0;function jmb(){jmbCalls++;return Promise.resolve()}function gmb(){return !1}function imb(){}' +
+      'var Yg={AUTH_STATUS_VALIDATION_FAILED:"ASVF"};' +
+      'async function mL(a,b=0){var c=e,d=e;try{if(!a.isLoggingOut){var f=a.sessionTracker.id,g=a._authState.state==="uninitialized";' +
+      'var k=d(await c(a._lsClient.hasAuthToken({},g)));if(!a.isLoggingOut&&a.sessionTracker.id===f){var l=a._authState.state;' +
+      'if(k.hasToken){var m=d(await c(a._lsClient.getAuthStatus({},g)));if(!a.isLoggingOut&&a.sessionTracker.id===f){var n=m.authResult;' +
+      'if(n?.hasValidAuth){a._authActor.send({type:"AUTH_SUCCESS"})}' +
+      'else n&&!n.hasValidAuth&&n.failureDetails?.case==="generalError"&&n.uiMessage&&gmb(n.uiMessage)&&(l==="signedIn"||l==="uninitialized"&&k.hasToken&&(!k.isGcpTos||k.projectId))?(l==="uninitialized"&&imb(a,k),a.recordError(Yg.AUTH_STATUS_VALIDATION_FAILED,n?.uiMessage)):d(await c(jmb(a,n,k,g)))' +
+      '}}}}}catch(p){}}';
+    fs.writeFileSync(synthFile, stopSnippet + '\n' + authSnippet, 'utf8');
+    execFileSync('python3', [path.join(WEB_DIR, 'patch_main.py'), synthFile], { stdio: 'pipe' });
+    const patchedSynth = fs.readFileSync(synthFile, 'utf8');
+
+    const events = [];
+    const ctx = vm.createContext({
+      calls: [],
+      CustomEvent: function (name, init) { this.type = name; this.detail = init?.detail; },
+      window: { dispatchEvent: (ev) => events.push(ev) },
+      setTimeout: (fn) => { fn(); return 0; },
+      Promise,
+    });
+    vm.runInContext(patchedSynth, ctx);
+
+    await ctx.doStop('Executor is not currently running for cascade');
+    assert.deepStrictEqual(Array.from(ctx.calls[0]), ['toast', 'Agent already stopped', 'Executor is not currently running for cascade']);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'agy:host-resume');
+    assert.equal(events[0].detail.reason, 'stop_already_stopped');
+
+    ctx.calls.length = 0;
+    await ctx.doStop('network timeout');
+    assert.equal(ctx.calls[0][0], 'err');
+    assert.equal(ctx.calls[1][1], 'Failed to stop agent');
+
+    // Live signedIn session with transient invalid auth (no failureDetails) retries & stays signedIn
+    let authCalls = 0;
+    const errors = [];
+    const signedInAgent = {
+      isLoggingOut: false,
+      sessionTracker: { id: 1 },
+      _authState: { state: 'signedIn' },
+      _authActor: { send: () => {} },
+      _lsClient: {
+        hasAuthToken: async () => ({ hasToken: true }),
+        getAuthStatus: async () => {
+          authCalls++;
+          return { authResult: { hasValidAuth: false } };
+        },
+      },
+      recordError: (code, msg) => errors.push([code, msg]),
+    };
+    await ctx.mL(signedInAgent, 1);
+    assert.equal(authCalls, 2, 'signedIn transient invalid auth must retry');
+    assert.equal(ctx.jmbCalls, 0, 'signedIn transient invalid auth must not call jmb');
+    assert.deepEqual(errors, [['ASVF', 'transient_invalid_auth']]);
+
+    // Explicit failureDetails or uninitialized still calls jmb
+    const uninitAgent = { ...signedInAgent, _authState: { state: 'uninitialized' } };
+    await ctx.mL(uninitAgent, 0);
+    assert.equal(ctx.jmbCalls, 1, 'uninitialized invalid auth must still call jmb');
+  } finally {
+    fs.rmSync(tmpSynth, { recursive: true, force: true });
+  }
+  console.log('test Stage 1 & 2 main.js patches: OK');
 }

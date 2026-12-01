@@ -10,6 +10,7 @@ import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServerService;
 import com.agy.core.OpenUrlWatcher;
 import com.agy.core.VoiceForegroundService;
+import com.agy.core.WakeLockHolder;
 import com.agy.gateway.SystemGatewayServer;
 import com.agy.gateway.handlers.DoctorHandler;
 import com.agy.log.CommandHistory;
@@ -32,6 +33,7 @@ import com.agy.ui.UpdateChecker;
 import com.agy.ui.download.FileDownloader;
 import com.agy.ui.extra.VoiceDictationController;
 import com.agy.ui.webview.AppHtmlInjector;
+import com.agy.ui.webview.LocalAssetServer;
 import com.agy.ui.webview.LoopbackSidecarProxy;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
@@ -1056,6 +1058,9 @@ public final class UnitTests {
         testNativeObserverCapacityAndEviction();
         testPhase4QuotaDashboardAndSafeDelete();
         testExternalModelStoreAndSecurity();
+        testWakeLockHolderLeases();
+        testCoreEnvironmentSigillFallback();
+        testLocalAssetServerCache();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -1405,6 +1410,136 @@ public final class UnitTests {
                     BackupRestoreHelper.isExcludedSecret(".agy_external_slots.json"));
         } finally {
             deleteRecursively(tmpDir);
+        }
+    }
+
+    private static final class FakeClock implements WakeLockHolder.Clock {
+        long nowMs;
+
+        FakeClock(long start) {
+            this.nowMs = start;
+        }
+
+        @Override
+        public long nowMs() {
+            return nowMs;
+        }
+    }
+
+    private static void testWakeLockHolderLeases() {
+        FakeClock clock = new FakeClock(1_000_000L);
+        WakeLockHolder holder = new WakeLockHolder(clock);
+
+        check("inactive service never holds", !holder.shouldHold());
+        check("clampLeaseMs floor", WakeLockHolder.clampLeaseMs(0L) == WakeLockHolder.MIN_LEASE_MS);
+        check("clampLeaseMs ceiling", WakeLockHolder.clampLeaseMs(Long.MAX_VALUE) == WakeLockHolder.MAX_LEASE_MS);
+
+        holder.setServiceActive(null, true);
+        check("boot lease holds", holder.shouldHold());
+        check("boot lease deadline",
+                holder.getLeaseUntilMs() == 1_000_000L + WakeLockHolder.BOOT_LEASE_MS);
+
+        holder.endBootLease(null);
+        check("boot lease shrinks to the post-boot grace",
+                holder.getLeaseUntilMs() == 1_000_000L + WakeLockHolder.POST_BOOT_GRACE_MS);
+        clock.nowMs += WakeLockHolder.POST_BOOT_GRACE_MS + 1L;
+        check("grace expiry drops the lock", !holder.shouldHold());
+        check("expired lease releases the OS lock", !holder.isHeld());
+
+        holder.acquireRef(null, "gateway");
+        holder.acquireRef(null, "gateway");
+        check("nested acquireRef counts twice", holder.getRefCount("gateway") == 2);
+        check("outstanding ref holds", holder.shouldHold());
+        holder.releaseRef("gateway");
+        check("first release keeps one ref", holder.getRefCount("gateway") == 1 && holder.shouldHold());
+        holder.releaseRef("gateway");
+        check("last release clears the ref", holder.getRefCount("gateway") == 0);
+        check("refs alone do not extend the lease", !holder.shouldHold());
+        holder.releaseRef("gateway");
+        check("release without a ref is a no-op", holder.getRefCount("gateway") == 0);
+
+        holder.setTagHeld(null, "agent", true);
+        check("tag hold keeps the lock", holder.shouldHold());
+        holder.setTagHeld(null, "agent", false);
+        check("tag release drops the lock", !holder.shouldHold());
+
+        holder.renewLeaseThrottled(null, WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+        long firstRenew = holder.getLeaseUntilMs();
+        check("throttled renew extends the lease",
+                firstRenew == clock.nowMs + WakeLockHolder.ACTIVITY_LEASE_MS);
+        holder.renewLeaseThrottled(null, WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+        check("renew inside the throttle window is ignored", holder.getLeaseUntilMs() == firstRenew);
+        clock.nowMs += 5_001L;
+        holder.renewLeaseThrottled(null, WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+        check("renew after the throttle window applies", holder.getLeaseUntilMs() > firstRenew);
+
+        holder.release();
+        check("release() clears the service state", !holder.shouldHold());
+    }
+
+    private static void testCoreEnvironmentSigillFallback() {
+        CoreEnvironment.CpuFeatures reliable =
+                new CoreEnvironment.CpuFeatures(true, true, true, true, true, false, true);
+        checkEquals("detected CPU keeps its flags", "", CoreEnvironment.buildArmGodebugFlags(reliable, false));
+        check("forced safe flags disable every arm64 extension",
+                CoreEnvironment.buildArmGodebugFlags(reliable, true).startsWith("cpu.all=off,"));
+
+        try {
+            check("safe fallback starts disabled", !CoreEnvironment.isSafeArmGodebugFallbackEnabled());
+            CoreEnvironment.enableSafeArmGodebugFallback();
+            check("safe fallback reports enabled", CoreEnvironment.isSafeArmGodebugFallbackEnabled());
+            check("one-arg builder honours the fallback",
+                    CoreEnvironment.buildArmGodebugFlags(reliable).startsWith("cpu.all=off,"));
+        } finally {
+            CoreEnvironment.resetSafeArmGodebugFallbackForTests();
+        }
+        check("reset restores detection-based flags", !CoreEnvironment.isSafeArmGodebugFallbackEnabled());
+    }
+
+    private static void testLocalAssetServerCache() throws Exception {
+        File webDir = createTempTestDir("agy_asset_cache_");
+        try {
+            LocalAssetServer server = new LocalAssetServer();
+            File small = new File(webDir, "a.js");
+            Files.write(small.toPath(), "alert(1);".getBytes("UTF-8"));
+
+            LocalAssetServer.ResolvedAsset first = server.resolveAsset(webDir, "a.js");
+            check("small asset resolves", first != null && first.cachedBytes != null && !first.fromCache);
+            checkEquals("js asset mime", "application/javascript", first.mime);
+            LocalAssetServer.ResolvedAsset second = server.resolveAsset(webDir, "a.js");
+            check("repeat resolve is a cache hit", second != null && second.fromCache);
+            check("cache reports one entry", server.cachedEntryCount() == 1);
+
+            Files.write(small.toPath(), "alert(12345);".getBytes("UTF-8"));
+            small.setLastModified(small.lastModified() + 2_000L);
+            LocalAssetServer.ResolvedAsset changed = server.resolveAsset(webDir, "a.js");
+            check("modified file misses the cache", changed != null && !changed.fromCache);
+
+            File big = new File(webDir, "big.js");
+            byte[] bigBytes = new byte[LocalAssetServer.MAX_CACHED_FILE_BYTES + 1];
+            java.util.Arrays.fill(bigBytes, (byte) 'x');
+            Files.write(big.toPath(), bigBytes);
+            LocalAssetServer.ResolvedAsset streamed = server.resolveAsset(webDir, "big.js");
+            check("oversized asset streams from disk",
+                    streamed != null && !streamed.fromCache && streamed.cachedBytes == null
+                            && streamed.streamFile != null);
+
+            for (int i = 0; i < LocalAssetServer.MAX_CACHED_ENTRIES + 5; i++) {
+                Files.write(new File(webDir, "f" + i + ".js").toPath(), ("/*" + i + "*/").getBytes("UTF-8"));
+                server.resolveAsset(webDir, "f" + i + ".js");
+            }
+            check("cache entry count stays bounded",
+                    server.cachedEntryCount() <= LocalAssetServer.MAX_CACHED_ENTRIES);
+
+            check("parent traversal is rejected", server.resolveAsset(webDir, "../etc/passwd") == null);
+            check("absolute path is rejected", server.resolveAsset(webDir, "/etc/passwd") == null);
+            check("missing asset is rejected", server.resolveAsset(webDir, "nope.js") == null);
+
+            server.clearCache();
+            check("clearCache empties the cache",
+                    server.cachedEntryCount() == 0 && server.cachedTotalBytes() == 0L);
+        } finally {
+            deleteRecursively(webDir);
         }
     }
 }

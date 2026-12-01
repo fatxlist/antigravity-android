@@ -195,6 +195,7 @@ public final class SystemGatewayServer {
     }
 
     private void handleClient(Socket client) {
+        boolean gatewayRefHeld = false;
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
              OutputStream out = sock.getOutputStream()) {
@@ -237,7 +238,11 @@ public final class SystemGatewayServer {
             String statusText = "OK";
 
             if (path.startsWith("/gateway")) {
-                if (!isAuthorized(gatewayToken, headers)) {
+                gatewayRefHeld = isAuthorized(gatewayToken, headers);
+                if (gatewayRefHeld) {
+                    com.agy.core.WakeLockHolder.getShared().acquireRef(context, "gateway");
+                }
+                if (!gatewayRefHeld) {
                     statusCode = 401;
                     statusText = "Unauthorized";
                     responseJson.put("ok", false);
@@ -295,6 +300,10 @@ public final class SystemGatewayServer {
             out.flush();
         } catch (Exception e) {
             Log.d(TAG, "client error: " + e.getMessage());
+        } finally {
+            if (gatewayRefHeld) {
+                com.agy.core.WakeLockHolder.getShared().releaseRef("gateway");
+            }
         }
     }
 

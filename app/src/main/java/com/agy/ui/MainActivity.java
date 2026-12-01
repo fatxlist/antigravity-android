@@ -16,7 +16,6 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -36,7 +35,6 @@ import com.agy.core.CoreServiceLauncher;
 import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.oauth.OAuthManager;
-import com.agy.oauth.OAuthTokenStore;
 import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
@@ -1095,6 +1093,9 @@ public class MainActivity extends Activity
     @Override
     protected void onPause() {
         activityResumed = false;
+        com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", false);
+        com.agy.core.WakeLockHolder.getShared()
+                .renewLease(this, com.agy.core.WakeLockHolder.PAUSE_GRACE_LEASE_MS);
         AgentNotifications.setForegroundState(false);
         if (awaitingStorageSettingsReturn) {
             awaitingStorageSettingsReturn = false;
@@ -1130,6 +1131,7 @@ public class MainActivity extends Activity
         super.onResume();
         activityResumed = true;
         activeActivity = this;
+        com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", true);
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
         handler.removeCallbacks(idleBackgroundPauseTask);

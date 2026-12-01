@@ -842,6 +842,23 @@ public final class AndroidBridge {
         return com.agy.ai.ExternalModelStore.saveConfigJson(appContext.getFilesDir(), configJson);
     }
 
+    @JavascriptInterface
+    public void acquireWakeLease(String token, long durationMs) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.WakeLockHolder.getShared().renewLeaseThrottled(appContext,
+                durationMs > 0 ? durationMs : com.agy.core.WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+    }
+
+    @JavascriptInterface
+    public void setAgentTurnActive(String token, boolean active) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.WakeLockHolder.getShared().setTagHeld(appContext, "js_agent_turn", active);
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;
