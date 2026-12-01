@@ -789,7 +789,8 @@ function wrapStreamingFetch(origFetch, url, opts) {
  * the background.
  */
 var BOOT_AUTH_KEY = 'agy_boot_auth_status_v1';
-var BOOT_MENDEL_KEY = 'agy_boot_mendel_v1';
+var BOOT_MENDEL_KEY = 'agy_boot_mendel_v2';
+var BOOT_MENDEL_LEGACY_KEY = 'agy_boot_mendel_v1';
 var BOOT_USERINFO_KEY = 'agy_boot_userinfo_v1';
 var BOOT_SERVERCFG_KEY = 'agy_boot_servercfg_v1';
 var BOOT_AUTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -821,6 +822,7 @@ function removeCacheKey(key) {
 function clearBootAuthCache() {
   removeCacheKey(BOOT_AUTH_KEY);
   removeCacheKey(BOOT_MENDEL_KEY);
+  removeCacheKey(BOOT_MENDEL_LEGACY_KEY);
 }
 
 global.__agClearBootAuthCache = clearBootAuthCache;
@@ -994,6 +996,9 @@ function makeCachedRpcResponse(entry) {
 
 function readBootCacheEntry(spec) {
   try {
+    if (spec.key === BOOT_MENDEL_KEY) {
+      removeCacheKey(BOOT_MENDEL_LEGACY_KEY);
+    }
     if (!global.localStorage || typeof global.localStorage.getItem !== 'function') {
       return null;
     }
@@ -1039,11 +1044,11 @@ function readBootCacheEntry(spec) {
 function storeBootCacheEntry(spec, bytes, parsed, contentType) {
   try {
     if (!global.localStorage || typeof global.localStorage.setItem !== 'function') {
-      return;
+      return null;
     }
     var encoding = parsed.isGrpcWeb ? 'base64' : 'utf8';
     var bodyStr = parsed.isGrpcWeb ? bytesToBase64(bytes) : parsed.plainText;
-    if (typeof bodyStr !== 'string') return;
+    if (typeof bodyStr !== 'string') return null;
     var record = {
       ts: Date.now(),
       contentType: contentType || 'application/json',
@@ -1054,7 +1059,10 @@ function storeBootCacheEntry(spec, bytes, parsed, contentType) {
       record.appVer = getAppVerTag();
     }
     global.localStorage.setItem(spec.key, JSON.stringify(record));
-  } catch (_) {}
+    return bodyStr;
+  } catch (_) {
+    return null;
+  }
 }
 
 function handleBootAuthInvalidated() {
@@ -1085,7 +1093,7 @@ function writeBootCacheFromResponse(spec, resp) {
   });
 }
 
-function revalidateBootRpcInBackground(spec, doRealFetch) {
+function revalidateBootRpcInBackground(spec, doRealFetch, servedBody) {
   Promise.resolve().then(doRealFetch).then(function (resp) {
     if (!resp || !resp.ok) return;
     var ct = (resp.headers && typeof resp.headers.get === 'function' && resp.headers.get('content-type'))
@@ -1095,9 +1103,17 @@ function revalidateBootRpcInBackground(spec, doRealFetch) {
       var parsed = parseRpcPayload(bytes, ct);
       if (!parsed) return;
       if (spec.validate(parsed.json)) {
-        storeBootCacheEntry(spec, bytes, parsed, ct);
-      } else if (spec.onBackgroundInvalid) {
-        spec.onBackgroundInvalid(parsed.json);
+        var storedBody = storeBootCacheEntry(spec, bytes, parsed, ct);
+        if (typeof spec.onBackgroundUpdated === 'function' && servedBody && storedBody && storedBody !== servedBody) {
+          spec.onBackgroundUpdated();
+        }
+      } else {
+        if (spec.isExplicitlyInvalid && spec.isExplicitlyInvalid(parsed.json)) {
+          removeCacheKey(spec.key);
+        }
+        if (spec.onBackgroundInvalid) {
+          spec.onBackgroundInvalid(parsed.json);
+        }
       }
     });
   }).catch(function () {});
@@ -1141,7 +1157,26 @@ var BOOT_CACHE_SPECS = [
     requiresSessionToken: false,
     requiresAppVer: true,
     validate: function (json) {
-      return !!(json && typeof json === 'object' && json.experimentConfig);
+      return !!(
+        json && typeof json === 'object'
+        && json.experimentConfig
+        && Array.isArray(json.experimentConfig.experiments)
+        && json.experimentConfig.experiments.length > 0
+      );
+    },
+    isExplicitlyInvalid: function (json) {
+      return !!(
+        json && typeof json === 'object'
+        && json.experimentConfig
+        && (!Array.isArray(json.experimentConfig.experiments) || json.experimentConfig.experiments.length === 0)
+      );
+    },
+    onBackgroundUpdated: function () {
+      try {
+        if (typeof global.__agRefreshMendelFlags === 'function') {
+          global.__agRefreshMendelFlags();
+        }
+      } catch (_) {}
     }
   },
   {
@@ -1188,7 +1223,7 @@ function handleBootAuthFetch(urlStr, doRealFetch) {
         try {
           console.info('[AGY Startup] SWR cache hit: ' + spec.method);
         } catch (_) {}
-        revalidateBootRpcInBackground(spec, doRealFetch);
+        revalidateBootRpcInBackground(spec, doRealFetch, cached.body);
         return Promise.resolve(makeCachedRpcResponse(cached));
       }
     }

@@ -48,6 +48,7 @@ fn catalog_and_orchestrator_roles_injection() {
     let entry = &cat["models"]["agy-ext-ds-flash"];
     assert_eq!(entry["model"], "MODEL_PLACEHOLDER_M1200");
     assert_eq!(entry["displayName"], "deepseek-flash · api.deepseek.com");
+    assert_eq!(entry["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
     assert_eq!(entry["recommended"], true);
     assert_eq!(entry["maxTokens"], 168000);
     assert!(cat["agentModelSorts"][0]["groups"][0]["modelIds"]

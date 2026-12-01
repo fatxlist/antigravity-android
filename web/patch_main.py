@@ -658,6 +658,111 @@ def _inject_external_models(content):
     return patched, True
 
 
+def _keep_customizations_in_settings(content):
+    """Keep Customizations visible in Settings nav and section map even when enable-plugins is true."""
+    if "__agKeepCustomizations" in content:
+        print("[web-patch] Keep Customizations in Settings already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    del_idx = patched.find('.delete("Customizations")')
+    if del_idx != -1:
+        win_start = max(0, del_idx - 240)
+        win_end = min(len(patched), del_idx + 120)
+        win = patched[win_start:win_end]
+        k2b_re = re.compile(
+            rf'(function\s+{IDENT_RE}\(\)\{{var\s+({IDENT_RE})={IDENT_RE}\(\)\.get\("plugins"\)\?\?!1;'
+            rf'return\(0,{IDENT_RE}\.useMemo\)\(\(\)=>\{{if\(!\2\)return\s+({IDENT_RE});var\s+({IDENT_RE})=new Map\(\3\);)'
+            rf'\4\.delete\("Customizations"\);'
+            rf'(return\s+\4\}},\[\2\]\)\}})'
+        )
+        m_k2b = k2b_re.search(win)
+        if m_k2b:
+            repl = f'{m_k2b.group(1)}void "__agKeepCustomizations";{m_k2b.group(5)}'
+            patched = (
+                patched[: win_start + m_k2b.start()]
+                + repl
+                + patched[win_start + m_k2b.end() :]
+            )
+            changed = True
+
+    flt_idx = patched.find('!=="Customizations"')
+    if flt_idx != -1:
+        win_start = max(0, flt_idx - 140)
+        win_end = min(len(patched), flt_idx + 80)
+        win = patched[win_start:win_end]
+        lec_re = re.compile(
+            rf'{IDENT_RE}\.get\("plugins"\)&&\(({IDENT_RE})=\1\.filter\(({IDENT_RE})=>\2!=="Customizations"\)\)'
+        )
+        m_lec = lec_re.search(win)
+        if m_lec:
+            patched = (
+                patched[: win_start + m_lec.start()]
+                + 'void "__agKeepCustomizations"'
+                + patched[win_start + m_lec.end() :]
+            )
+            changed = True
+
+    if changed:
+        print("[web-patch] Patched Settings to keep Customizations always visible")
+    else:
+        print("[web-patch] WARNING: Settings Customizations anchors not matched; skipping.", file=sys.stderr)
+    return patched, changed
+
+
+def _accelerate_mendel_boot_refresh(content):
+    """Retry empty GetMendelFlags responses rapidly and expose __agRefreshMendelFlags."""
+    if "__agRefreshMendelFlags" in content:
+        print("[web-patch] Mendel boot refresh acceleration already present in main.js")
+        return content, False
+
+    anchor_idx = content.find("flagOverrideSync.retry()")
+    if anchor_idx == -1:
+        print("[web-patch] WARNING: Mendel flagOverrideSync anchor not found; skipping.", file=sys.stderr)
+        return content, False
+
+    win_start = max(0, anchor_idx - 280)
+    win_end = min(len(content), anchor_idx + 300)
+    win = content[win_start:win_end]
+    mendel_re = re.compile(
+        rf'(?P<gna_head>async function\s+(?P<gna>{IDENT_RE})\((?P<arg>{IDENT_RE})\)\{{'
+        rf'var\s+{IDENT_RE}={IDENT_RE},{IDENT_RE}={IDENT_RE};try\{{'
+        rf'let\s+(?P<res>{IDENT_RE})={IDENT_RE}\(await\s+{IDENT_RE}\({IDENT_RE}\((?P=arg)\.lsClient\)\)\);'
+        rf'if\((?P=res)!==void 0\)\{{var\s+{IDENT_RE}=(?P=arg)\.loaded;(?P=arg)\.loaded=!0;'
+        rf'(?P=arg)\.flagOverrideSync\.retry\(\);[^}}]+\.setState\((?P=res)\))'
+        rf'(?P<gna_tail>\}}\}}finally\{{{IDENT_RE}\(\)\}}\}})'
+        rf'(?P<hna_head>function\s+{IDENT_RE}\((?P<harg>{IDENT_RE})\)\{{'
+        rf'{IDENT_RE}\((?P=harg)\);(?P=harg)\.pollTimer=setInterval\(\(\)=>\{{(?P=gna)\((?P=harg)\)\}},3E5\)\}})'
+    )
+    m = mendel_re.search(win)
+    if not m:
+        print("[web-patch] WARNING: Mendel polling signature not matched; skipping.", file=sys.stderr)
+        return content, False
+
+    gna = m.group("gna")
+    arg = m.group("arg")
+    res = m.group("res")
+    harg = m.group("harg")
+    retry_js = (
+        f";if(Object.keys({res}).length===0){{var _agR=({arg}._agMendelRetry||0)+1;"
+        f"if(_agR<=8){{{arg}._agMendelRetry=_agR;clearTimeout({arg}._agMendelRetryTimer);"
+        f"{arg}._agMendelRetryTimer=setTimeout(()=>{{{arg}.pollTimer!==null&&{gna}({arg})}},Math.min(1500*_agR,5000))}}}}"
+        f"else{{{arg}._agMendelRetry=0;clearTimeout({arg}._agMendelRetryTimer)}}"
+    )
+    hna_head = m.group("hna_head")[:-1]
+    refresh_hook = f";globalThis.__agRefreshMendelFlags=()=>{{{harg}.pollTimer!==null&&{gna}({harg})}}}}"
+    repl = f"{m.group('gna_head')}{retry_js}{m.group('gna_tail')}{hna_head}{refresh_hook}"
+    patched = (
+        content[: win_start + m.start()]
+        + repl
+        + content[win_start + m.end() :]
+    )
+    print(f"[web-patch] Patched Mendel boot retry & __agRefreshMendelFlags (fn={gna})")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -677,6 +782,8 @@ def patch_main(file_path):
         _inject_swipe_dom_perf,
         _force_plugin_auth_redirect_mode,
         _inject_external_models,
+        _keep_customizations_in_settings,
+        _accelerate_mendel_boot_refresh,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

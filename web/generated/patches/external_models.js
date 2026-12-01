@@ -183,6 +183,7 @@ if (!global.__agExternalModels) {
       var b = getBridge();
       if (b && typeof b.restartCoreForAccountSwitch === 'function') {
         setStatusMsg('Saved. Restarting core...');
+        try { if (typeof global.__agClearBootAuthCache === 'function') global.__agClearBootAuthCache(); } catch (_) {}
         b.restartCoreForAccountSwitch(getBridgeToken());
       } else {
         setBusy(false);

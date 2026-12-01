@@ -1891,7 +1891,7 @@ function createMockDom() {
   await lceColdEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
   await lceColdEnv.fetch(INFO_URL, { method: 'POST', body: '{}' });
   await lceColdEnv.fetch(CFG_URL, { method: 'POST', body: '{}' });
-  const mendelRaw = lceColdEnv.localStorage.getItem('agy_boot_mendel_v1');
+  const mendelRaw = lceColdEnv.localStorage.getItem('agy_boot_mendel_v2');
   const infoRaw = lceColdEnv.localStorage.getItem('agy_boot_userinfo_v1');
   const cfgRaw = lceColdEnv.localStorage.getItem('agy_boot_servercfg_v1');
   assert.ok(mendelRaw && infoRaw && cfgRaw, 'All 3 lce() boot RPCs must populate localStorage');
@@ -1907,7 +1907,7 @@ function createMockDom() {
       }, 15);
     });
   }, {
-    agy_boot_mendel_v1: mendelRaw,
+    agy_boot_mendel_v2: mendelRaw,
     agy_boot_userinfo_v1: infoRaw,
     agy_boot_servercfg_v1: cfgRaw
   });
@@ -1930,10 +1930,38 @@ function createMockDom() {
       return new globalThis.Response(encodeGrpcWebJson({ experimentConfig: { experiments: [] } }), { status: 200, headers: grpcHeader });
     }
     return new globalThis.Response('{}', { status: 200 });
-  }, { agy_boot_mendel_v1: mendelRaw }, { appVersionCode: 20800 });
+  }, { agy_boot_mendel_v2: mendelRaw }, { appVersionCode: 20800 });
   vm.runInContext(bridgeCode, vm.createContext(verEnv));
   await verEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
   assert.equal(verMissCalls, 1, 'App version change must invalidate cached GetMendelFlags');
+  assert.equal(verEnv.localStorage.getItem('agy_boot_mendel_v2'), null, 'Empty GetMendelFlags must NOT be cached');
+
+  // Background revalidation with changed Mendel flags calls __agRefreshMendelFlags, unchanged does not
+  let mendelRefreshCount = 0;
+  const bgSameEnv = makeAuthEnv(async (url) => {
+    if (String(url) === MENDEL_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ experimentConfig: { experiments: [{ keyString: 'k1' }] } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_mendel_v2: mendelRaw, agy_boot_mendel_v1: '{"ts":1,"body":"{}"}' });
+  bgSameEnv.__agRefreshMendelFlags = () => { mendelRefreshCount++; };
+  vm.runInContext(bridgeCode, vm.createContext(bgSameEnv));
+  await bgSameEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(mendelRefreshCount, 0, 'Unchanged Mendel background revalidation must not trigger refresh');
+  assert.equal(bgSameEnv.localStorage.getItem('agy_boot_mendel_v1'), null, 'Legacy v1 Mendel cache key must be evicted');
+
+  const bgChangedEnv = makeAuthEnv(async (url) => {
+    if (String(url) === MENDEL_URL) {
+      return new globalThis.Response(encodeGrpcWebJson({ experimentConfig: { experiments: [{ keyString: 'k1' }, { keyString: 'enable-orchestrator-model-selection' }] } }), { status: 200, headers: grpcHeader });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  }, { agy_boot_mendel_v2: mendelRaw });
+  bgChangedEnv.__agRefreshMendelFlags = () => { mendelRefreshCount++; };
+  vm.runInContext(bridgeCode, vm.createContext(bgChangedEnv));
+  await bgChangedEnv.fetch(MENDEL_URL, { method: 'POST', body: '{}' });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(mendelRefreshCount, 1, 'Changed Mendel background revalidation must trigger __agRefreshMendelFlags');
 
   // Non-zero grpc-status (e.g. grpc-status: 2) must NEVER be cached
   const errGrpcEnv = makeAuthEnv(async (url) => {
@@ -1957,10 +1985,15 @@ function createMockDom() {
   if (fs.existsSync(mainJsPath)) {
     const patchedMain = fs.readFileSync(mainJsPath, 'utf8');
     assert.ok(patchedMain.includes('__agExternalModels'), 'generated/main.js must include __agExternalModels hook');
+    assert.ok(patchedMain.includes('__agKeepCustomizations'), 'generated/main.js must include __agKeepCustomizations');
+    assert.ok(patchedMain.includes('__agRefreshMendelFlags'), 'generated/main.js must include __agRefreshMendelFlags');
+    assert.ok(!patchedMain.includes('.delete("Customizations")'), 'generated/main.js must not delete Customizations');
+    assert.ok(!patchedMain.includes('!=="Customizations"'), 'generated/main.js must not filter out Customizations');
   }
   const extScript = path.join(GEN_DIR, 'patches', 'external_models.js');
   assert.ok(fs.existsSync(extScript), 'generated/patches/external_models.js must exist');
   const extCode = fs.readFileSync(extScript, 'utf8');
+  assert.ok(extCode.includes('__agClearBootAuthCache'), 'external_models.js must clear boot auth cache on restart');
   const ctx = vm.createContext({ window: {}, globalThis: {} });
   ctx.window = ctx;
   ctx.globalThis = ctx;

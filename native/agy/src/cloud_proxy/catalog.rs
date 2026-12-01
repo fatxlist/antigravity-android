@@ -141,6 +141,7 @@ pub fn inject_catalogue(doc: &mut Value, cfg: &ExternalModelsConfig, slots: &mut
             json!({
                 "model": slot_name,
                 "displayName": conn.display_name(),
+                "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
                 "modelProvider": "MODEL_PROVIDER_GOOGLE",
                 "supportsImages": false,
                 "supportsThinking": conn.thinking,
