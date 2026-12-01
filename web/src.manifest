@@ -59,6 +59,9 @@ src/patches/theme_sync/public-api.js
 bundle iife patches/account_switcher.js
 src/patches/account_switcher/install.js
 
+bundle iife patches/external_models.js
+src/patches/external_models/install.js
+
 bundle iife patches/back_navigation.js
 src/patches/back_navigation/install.js
 

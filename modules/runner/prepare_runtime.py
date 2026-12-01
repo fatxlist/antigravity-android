@@ -22,7 +22,7 @@ import pipeline
 TARGET_SHA = "a54b984e461936ed8ce2166b7619866717d222a277d0f57ae23b9ce35957db7f"
 DEFAULT_DEST = "/data/user/0/com.agy/files/standalone_runtime"
 
-def prepare(dest_runtime_dir: str = DEFAULT_DEST) -> bool:
+def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> bool:
     print("=" * 60)
     print("  PREPARING NEW MODULAR RUNTIME")
     print("=" * 60)
@@ -76,7 +76,7 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST) -> bool:
         if os.path.exists(dest_runtime_dir):
             shutil.rmtree(dest_runtime_dir)
         
-        manifest = assemble.assemble_runtime(staged_bin, core_dir, dest_runtime_dir)
+        manifest = assemble.assemble_runtime(staged_bin, core_dir, dest_runtime_dir, native_agy_bin=native_agy_bin)
         print(f"  [OK] Runtime assembled with {len(manifest['files'])} files.")
 
         # 4. Verify cryptographic manifest

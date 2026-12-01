@@ -113,6 +113,7 @@ public final class CoreLauncher {
         // Phase 1 only: extract + verify the core (fail-closed, throws on
         // corruption) and return. Never wait on the ~90 MB bionic env here.
         runtime.installCore();
+        CloudProxySupervisor.ensureStartedIfNeeded(runtime);
         // Phase 2: env toolchain + bridges on a daemon thread, deferred
         // by 6000ms to avoid peak disk I/O and CPU contention during UI boot.
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {

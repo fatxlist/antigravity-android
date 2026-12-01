@@ -127,6 +127,12 @@ public final class CoreEnvironment {
         env.put("AGY_GATEWAY_PORT", String.valueOf(com.agy.gateway.SystemGatewayServer.getActivePort()));
         env.put("AGY_GATEWAY_TOKEN_FILE", new File(files, "logs/gateway.token").getAbsolutePath());
         env.put("AGY_CORE_STATE_FILE", new File(files, CoreProcessSupervisor.CORE_STATE_REL_PATH).getAbsolutePath());
+        String cloudProxyEndpoint = CloudProxySupervisor.getActiveEndpointUrl();
+        if (cloudProxyEndpoint != null) {
+            env.put("CLOUD_CODE_URL", cloudProxyEndpoint);
+        } else {
+            env.remove("CLOUD_CODE_URL");
+        }
         // The glibc loader resolves libraries via --library-path; keep bionic's out of the way.
         env.remove("LD_LIBRARY_PATH");
         // Do NOT export LD_PRELOAD into the process environment!

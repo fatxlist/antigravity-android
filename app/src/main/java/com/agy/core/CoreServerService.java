@@ -299,6 +299,7 @@ public final class CoreServerService extends Service {
         if (supervisor != null) {
             supervisor.stop();
         }
+        CloudProxySupervisor.stop();
         if (openUrlWatcher != null) {
             openUrlWatcher.stop();
         }

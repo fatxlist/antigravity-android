@@ -613,6 +613,51 @@ def _force_plugin_auth_redirect_mode(content):
     return patched, True
 
 
+def _inject_external_models(content):
+    """Inject External Models (DeepSeek / OpenAI API) panel into Settings -> Models."""
+    if "__agExternalModels" in content:
+        print("[web-patch] External Models panel already present in main.js")
+        return content, False
+
+    pattern = re.compile(
+        rf"({IDENT_RE})\.createElement\(({IDENT_RE}),null\),({IDENT_RE})\?\1\.createElement\(({IDENT_RE}),\{{title:\"Model Quota\",[^}}]*\}},\1\.createElement\(({IDENT_RE}),null,"
+    )
+    m = None
+    m_offset = 0
+    pos = 0
+    while True:
+        idx = content.find('title:"Model Quota"', pos)
+        if idx == -1:
+            break
+        win_start = max(0, idx - 240)
+        win = content[win_start : min(len(content), idx + 200)]
+        cand = pattern.search(win)
+        if cand:
+            m = cand
+            m_offset = win_start
+            break
+        pos = idx + 19
+
+    if not m:
+        print("[web-patch] WARNING: external models Settings -> Models anchor not matched; skipping.", file=sys.stderr)
+        return content, False
+
+    react_id, orch_comp, quota_cond, section_comp, card_comp = (
+        m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+    )
+    inject = (
+        f"{react_id}.createElement({orch_comp},null),"
+        f"(globalThis.__agExternalModels?{react_id}.createElement(globalThis.__agExternalModels.Panel,"
+        f"{{React:{react_id},Section:{section_comp},Card:{card_comp}}}):null),"
+        f"{quota_cond}?{react_id}.createElement({section_comp},"
+    )
+    start = m_offset + m.start()
+    tail_start = start + len(f"{react_id}.createElement({orch_comp},null),{quota_cond}?{react_id}.createElement({section_comp},")
+    patched = content[:start] + inject + content[tail_start:]
+    print(f"[web-patch] Patched External Models panel into Settings -> Models (react={react_id})")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -631,6 +676,7 @@ def patch_main(file_path):
         _inject_terminal_swipe_ignore,
         _inject_swipe_dom_perf,
         _force_plugin_auth_redirect_mode,
+        _inject_external_models,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

@@ -823,6 +823,25 @@ public final class AndroidBridge {
         return ProjectFolderDeleter.deleteProjectFolder(appContext, rawPath);
     }
 
+    @JavascriptInterface
+    public String getExternalModelsConfig(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"error\":\"unauthorized\"}";
+        }
+        return com.agy.ai.ExternalModelStore.getMaskedConfigJson(
+                appContext.getFilesDir(),
+                com.agy.core.CloudProxySupervisor.isRunning(),
+                com.agy.core.CloudProxySupervisor.getPort());
+    }
+
+    @JavascriptInterface
+    public String saveExternalModelsConfig(String token, String configJson) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{\"ok\":false,\"error\":\"unauthorized\"}";
+        }
+        return com.agy.ai.ExternalModelStore.saveConfigJson(appContext.getFilesDir(), configJson);
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;

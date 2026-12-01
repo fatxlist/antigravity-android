@@ -57,6 +57,9 @@ def can_reuse_staged_runtime(runtime_dst, project_root=PROJECT_ROOT):
             src_dir = os.path.join(project_root, "modules", "core", rel)
             if _latest_mtime(src_dir) > manifest_mtime:
                 return False
+        native_agy = os.path.join(project_root, "env", "overlay", "bin", "agy")
+        if os.path.isfile(native_agy) and _latest_mtime(native_agy) > manifest_mtime:
+            return False
         return bool(manifest_verifier.verify_manifest(manifest_path, runtime_dst))
     except Exception:
         return False
@@ -124,7 +127,8 @@ def stage_assets(staging_dir, fast_build=False):
         print(f"[FAST] Reusing verified staged runtime assets -> {runtime_dst}")
     else:
         print(f"[*] Staging fully patched runtime assets -> {runtime_dst}...")
-        ok = prepare_runtime.prepare(dest_runtime_dir=runtime_dst)
+        native_agy = os.path.join(PROJECT_ROOT, "env", "overlay", "bin", "agy")
+        ok = prepare_runtime.prepare(dest_runtime_dir=runtime_dst, native_agy_bin=native_agy)
         if not ok:
             raise RuntimeError("Failed to prepare and stage runtime assets!")
 

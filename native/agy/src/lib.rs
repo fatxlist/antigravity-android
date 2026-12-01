@@ -1,3 +1,4 @@
+pub mod cloud_proxy;
 pub mod fix_paths;
 pub mod gateway;
 pub mod notify;
@@ -19,6 +20,7 @@ where
     match prog {
         "agy-fix-paths" => fix_paths::run(&collected[1..]),
         "agy-notify" => notify::run(&collected[1..]),
+        "agy-cloud-proxy" => cloud_proxy::run(&collected[1..]),
         _ => {
             if collected.len() < 2 {
                 print_usage();
@@ -31,6 +33,7 @@ where
                 }
                 "fix-paths" => fix_paths::run(&collected[2..]),
                 "notify" => notify::run(&collected[2..]),
+                "cloud-proxy" => cloud_proxy::run(&collected[2..]),
                 "help" | "-h" | "--help" => {
                     print_usage();
                     0
@@ -51,12 +54,14 @@ fn print_usage() {
          Usage:\n  \
            agy <subcommand> [args...]\n  \
            agy-fix-paths [PATH...]\n  \
-           agy-notify [post|cancel|list] [options]\n\n\
+           agy-notify [post|cancel|list] [options]\n  \
+           agy-cloud-proxy --port <port> --config <path> --slots <path>\n\n\
          Subcommands:\n  \
-           version     Print agy version\n  \
-           fix-paths   Rewrite hardcoded Android app prefixes and /usr/bin/env shebangs\n  \
-           notify      Post, cancel, or list Android notifications\n  \
-           help        Show this help message",
+           version      Print agy version\n  \
+           fix-paths    Rewrite hardcoded Android app prefixes and /usr/bin/env shebangs\n  \
+           notify       Post, cancel, or list Android notifications\n  \
+           cloud-proxy  Run local CloudCode proxy for external OpenAI-compatible models\n  \
+           help         Show this help message",
         VERSION
     );
 }

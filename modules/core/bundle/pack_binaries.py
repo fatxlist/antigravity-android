@@ -19,7 +19,7 @@ def copy_text_lf(src: str, dst: str):
     with open(dst, "wb") as f:
         f.write(data)
 
-def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin_dir: str) -> list:
+def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin_dir: str, native_agy_bin: str = "") -> list:
     os.makedirs(dest_bin_dir, exist_ok=True)
     installed = []
 
@@ -113,6 +113,12 @@ def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin
             dst_dex = os.path.join(dest_bin_dir, "rish_shizuku.dex")
             shutil.copyfile(src_dex, dst_dex)
             installed.append("rish_shizuku.dex")
+
+    if native_agy_bin and os.path.isfile(native_agy_bin):
+        dst_agy = os.path.join(dest_bin_dir, "agy")
+        shutil.copyfile(native_agy_bin, dst_agy)
+        make_exec(dst_agy)
+        installed.append("agy")
 
     return installed
 

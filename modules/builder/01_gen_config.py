@@ -42,6 +42,7 @@ def main():
     port = env.get("PORT_DEV", "45158") if is_dev else env.get("PORT", "45157")
     port_dev = env.get("PORT_DEV", "45158")
     gw_port = env.get("GATEWAY_PORT_DEV", "45161") if is_dev else env.get("GATEWAY_PORT", "45160")
+    cloud_proxy_port = env.get("CLOUD_PROXY_PORT_DEV", "45163") if is_dev else env.get("CLOUD_PROXY_PORT", "45162")
     core_version = env.get("CORE_VERSION", "2.11.0")
     app_version_name = env.get("APP_VERSION_NAME", "2.4.1")
     app_version_code = env.get("APP_VERSION_CODE", "17")
@@ -66,6 +67,7 @@ def main():
         f.write("    public static final int PORT = %s;\n" % port)
         f.write("    public static final int PORT_DEV = %s;\n" % port_dev)
         f.write("    public static final int GATEWAY_PORT = %s;\n" % gw_port)
+        f.write("    public static final int CLOUD_PROXY_PORT = %s;\n" % cloud_proxy_port)
         f.write("    public static final String CORE_VERSION = %s;\n" % java_string(core_version))
         f.write("    public static final String APP_VERSION_NAME = %s;\n" % java_string(app_version_name))
         f.write("    public static final int APP_VERSION_CODE = %s;\n" % app_version_code)
@@ -84,6 +86,7 @@ def main():
         f.write('    <string name="app_name">%s</string>\n' % html.escape(app_name, quote=True))
         f.write('    <integer name="https_server_port">%s</integer>\n' % port)
         f.write('    <integer name="gateway_port">%s</integer>\n' % gw_port)
+        f.write('    <integer name="cloud_proxy_port">%s</integer>\n' % cloud_proxy_port)
         f.write('    <string name="oauth_scheme">%s</string>\n' % html.escape(oauth_scheme, quote=True))
         f.write("</resources>\n")
 

@@ -144,6 +144,11 @@ public final class RuntimeManager {
         if (CoreEnvironment.isSidecarsSupported(appContext)) {
             cmd.add("--enable_sidecars");
         }
+        String cloudProxyEndpoint = com.agy.core.CloudProxySupervisor.getActiveEndpointUrl();
+        if (cloudProxyEndpoint != null) {
+            cmd.add("--cloud_code_endpoint");
+            cmd.add(cloudProxyEndpoint);
+        }
 
         return cmd.toArray(new String[0]);
     }

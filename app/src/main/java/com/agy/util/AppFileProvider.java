@@ -166,6 +166,8 @@ public class AppFileProvider extends ContentProvider {
         if (filesDirCanonical != null && !filesDirCanonical.isEmpty()) {
             String[] deniedUnderFiles = new String[] {
                 filesDirCanonical + File.separator + ".gemini",
+                filesDirCanonical + File.separator + ".agy_external_models.json",
+                filesDirCanonical + File.separator + ".agy_external_slots.json",
                 filesDirCanonical + File.separator + "logs" + File.separator + "gateway.token",
                 filesDirCanonical + File.separator + "logs" + File.separator + "core.state.json",
                 filesDirCanonical + File.separator + "logs" + File.separator + "approvals.json"

@@ -20,7 +20,7 @@ import pack_certs
 import pack_seed
 import manifest_builder
 
-def assemble_runtime(core_bin_path: str, module_root: str, out_dir: str, dry_run: bool = False) -> dict:
+def assemble_runtime(core_bin_path: str, module_root: str, out_dir: str, dry_run: bool = False, native_agy_bin: str = "") -> dict:
     glibc_dir = os.path.join(module_root, "glibc")
     loader_path = os.path.join(glibc_dir, "ld-linux-aarch64.so.1")
     shims_dir = os.path.join(module_root, "shims")
@@ -42,7 +42,7 @@ def assemble_runtime(core_bin_path: str, module_root: str, out_dir: str, dry_run
     dirs = layout.create_layout(out_dir)
 
     # 2. Pack binaries and shims
-    bins = pack_binaries.pack_binaries(core_bin_path, loader_path, shims_dir, dirs["bin"])
+    bins = pack_binaries.pack_binaries(core_bin_path, loader_path, shims_dir, dirs["bin"], native_agy_bin=native_agy_bin)
     print(f"  + Packed {len(bins)} binaries and shims")
 
     # 3. Pack libraries and network configs

@@ -1948,3 +1948,33 @@ function createMockDom() {
 
   console.log('test boot-auth-cache & loopback unary retry: OK');
 }
+
+// ---------------------------------------------------------------------------
+// External Models panel patch & graceful drift check
+// ---------------------------------------------------------------------------
+{
+  const mainJsPath = path.join(GEN_DIR, 'main.js');
+  if (fs.existsSync(mainJsPath)) {
+    const patchedMain = fs.readFileSync(mainJsPath, 'utf8');
+    assert.ok(patchedMain.includes('__agExternalModels'), 'generated/main.js must include __agExternalModels hook');
+  }
+  const extScript = path.join(GEN_DIR, 'patches', 'external_models.js');
+  assert.ok(fs.existsSync(extScript), 'generated/patches/external_models.js must exist');
+  const extCode = fs.readFileSync(extScript, 'utf8');
+  const ctx = vm.createContext({ window: {}, globalThis: {} });
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.runInContext(extCode, ctx);
+  assert.equal(typeof ctx.__agExternalModels?.Panel, 'function', 'external_models.js must export __agExternalModels.Panel');
+
+  // Graceful drift test: patch_main.py must succeed even when Model Quota anchor is absent
+  const tmpDrift = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drift-'));
+  try {
+    const fakeMain = path.join(tmpDrift, 'main.js');
+    fs.writeFileSync(fakeMain, 'function noop(){return 1;}', 'utf8');
+    execFileSync('python3', [path.join(WEB_DIR, 'patch_main.py'), fakeMain], { stdio: 'pipe' });
+  } finally {
+    fs.rmSync(tmpDrift, { recursive: true, force: true });
+  }
+  console.log('test external_models patch & drift: OK');
+}

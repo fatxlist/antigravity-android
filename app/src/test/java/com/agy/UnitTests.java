@@ -1055,6 +1055,7 @@ public final class UnitTests {
         testPhase2OAuthAndUrlFilters();
         testNativeObserverCapacityAndEviction();
         testPhase4QuotaDashboardAndSafeDelete();
+        testExternalModelStoreAndSecurity();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -1357,6 +1358,51 @@ public final class UnitTests {
                     "[{\"id\":\"t1\",\"enabled\":true,\"trigger\":{\"type\":\"delay\",\"run_at\":2000000000}}]".getBytes(StandardCharsets.UTF_8));
             check("hasPendingTasks true with active scheduled task",
                     com.agy.core.BootCompletedReceiver.hasPendingTasks(filesDir));
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    private static void testExternalModelStoreAndSecurity() throws Exception {
+        File tmpDir = createTempTestDir("agy-ext-models-test");
+        try {
+            File filesDir = new File(tmpDir, "files");
+            filesDir.mkdirs();
+            check("hasActiveExternalModels false initially",
+                    !com.agy.ai.ExternalModelStore.hasActiveExternalModels(filesDir));
+
+            String rejectHttp = com.agy.ai.ExternalModelStore.saveConfigJson(filesDir,
+                    "{\"enabled\":true,\"connections\":[{\"id\":\"ds\",\"enabled\":true,\"baseUrl\":\"http://api.deepseek.com\",\"apiKey\":\"sk-12345678\",\"model\":\"deepseek-chat\"}]}");
+            check("rejects public http baseUrl", !new JSONObject(rejectHttp).optBoolean("ok", false));
+
+            String okSave = com.agy.ai.ExternalModelStore.saveConfigJson(filesDir,
+                    "{\"enabled\":true,\"connections\":[{\"id\":\"ds-flash\",\"enabled\":true,\"baseUrl\":\"https://api.deepseek.com\",\"apiKey\":\"sk-secret-987654\",\"model\":\"deepseek-chat\",\"displayModel\":\"deepseek-flash\",\"roles\":[\"executor\",\"orchestrator\"]}]}");
+            check("accepts valid DeepSeek config", new JSONObject(okSave).optBoolean("ok", false));
+            check("hasActiveExternalModels true after valid save",
+                    com.agy.ai.ExternalModelStore.hasActiveExternalModels(filesDir));
+
+            String maskedRaw = com.agy.ai.ExternalModelStore.getMaskedConfigJson(filesDir, true, 45162);
+            check("masked config never leaks raw apiKey", !maskedRaw.contains("sk-secret-987654"));
+            JSONObject masked = new JSONObject(maskedRaw);
+            JSONObject conn0 = masked.getJSONArray("connections").getJSONObject(0);
+            check("masked config sets hasApiKey", conn0.optBoolean("hasApiKey", false));
+
+            String keepKeySave = com.agy.ai.ExternalModelStore.saveConfigJson(filesDir,
+                    "{\"enabled\":true,\"connections\":[{\"id\":\"ds-flash\",\"enabled\":true,\"baseUrl\":\"https://api.deepseek.com\",\"apiKey\":\"\",\"model\":\"deepseek-chat\"}]}");
+            check("blank apiKey preserves existing key", new JSONObject(keepKeySave).optBoolean("ok", false));
+            check("hasActiveExternalModels still true after blank-key save",
+                    com.agy.ai.ExternalModelStore.hasActiveExternalModels(filesDir));
+
+            String filesCanon = filesDir.getCanonicalPath();
+            String[] roots = new String[]{filesCanon};
+            check("AppFileProvider blocks .agy_external_models.json",
+                    !AppFileProvider.isAllowedPath(filesCanon + File.separator + ".agy_external_models.json", filesCanon, roots));
+            check("AppFileProvider blocks .agy_external_slots.json",
+                    !AppFileProvider.isAllowedPath(filesCanon + File.separator + ".agy_external_slots.json", filesCanon, roots));
+            check("BackupRestoreHelper excludes .agy_external_models.json",
+                    BackupRestoreHelper.isExcludedSecret(".agy_external_models.json"));
+            check("BackupRestoreHelper excludes .agy_external_slots.json",
+                    BackupRestoreHelper.isExcludedSecret(".agy_external_slots.json"));
         } finally {
             deleteRecursively(tmpDir);
         }

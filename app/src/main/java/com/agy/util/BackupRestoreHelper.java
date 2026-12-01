@@ -49,6 +49,8 @@ public final class BackupRestoreHelper {
             "oauth_token.json",
             "oauth_creds.json",
             "agy-account-vault.json",
+            ".agy_external_models.json",
+            ".agy_external_slots.json",
             "gateway.token",
             "core.state.json",
             "approvals.json",
@@ -281,7 +283,7 @@ public final class BackupRestoreHelper {
         return new File(canonicalCandidate);
     }
 
-    private static boolean isExcludedSecret(String fileName) {
+    public static boolean isExcludedSecret(String fileName) {
         if (fileName == null || fileName.isEmpty()) {
             return true;
         }
