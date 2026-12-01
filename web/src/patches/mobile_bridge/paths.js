@@ -6,6 +6,17 @@
  * action card to install APKs, open the file, open the folder, or copy path.
  */
 var pathCardListenerInstalled = false;
+var SOURCE_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|rs|java|kt|kts|go|c|h|cc|cpp|hpp|md|json|xml|yaml|yml|toml|sh|bash|css|scss|html|htm|sql|gradle|properties)$/i;
+
+function isApkPath(p) {
+  return /\.apk$/i.test(String(p || ''));
+}
+
+function shouldSkipNonApkAnchor(raw, extracted) {
+  if (isApkPath(extracted)) return false;
+  if (/#L\d+/i.test(String(raw || ''))) return true;
+  return SOURCE_EXT_RE.test(extracted);
+}
 
 function extractLocalPath(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -41,12 +52,14 @@ function findClickedPathInfo(target) {
       var dataUri = cur.getAttribute('data-file-uri') || cur.getAttribute('data-uri') || cur.getAttribute('data-path');
       var extractedAttr = extractLocalPath(dataUri || '');
       if (extractedAttr) {
+        if (shouldSkipNonApkAnchor(dataUri, extractedAttr)) return null;
         return { path: extractedAttr, element: cur };
       }
       if (tag === 'A') {
         var href = cur.getAttribute('href') || '';
         var extractedHref = extractLocalPath(href);
         if (extractedHref) {
+          if (shouldSkipNonApkAnchor(href, extractedHref)) return null;
           return { path: extractedHref, element: cur };
         }
       }
@@ -110,7 +123,7 @@ function showPathActionCard(pathStr) {
   var actions = doc.createElement('div');
   actions.className = 'ag-mb-voice-row';
 
-  if (/\.apk$/i.test(pathStr)) {
+  if (isApkPath(pathStr)) {
     var apkBtn = doc.createElement('button');
     apkBtn.type = 'button';
     apkBtn.id = 'ag-mb-path-install-apk';
@@ -127,22 +140,22 @@ function showPathActionCard(pathStr) {
       }
     });
     actions.appendChild(apkBtn);
-  }
-
-  var openBtn = doc.createElement('button');
-  openBtn.type = 'button';
-  openBtn.id = 'ag-mb-path-open-file';
-  openBtn.className = 'ag-mb-btn-secondary';
-  openBtn.textContent = 'Open';
-  openBtn.addEventListener('click', function () {
-    dismissPathCard();
-    if (android && typeof android.openLocalPath === 'function') {
-      if (!android.openLocalPath(getNativeToken(), pathStr, false)) {
-        showBridgeToast('File not found or restricted');
+  } else {
+    var openBtn = doc.createElement('button');
+    openBtn.type = 'button';
+    openBtn.id = 'ag-mb-path-open-file';
+    openBtn.className = 'ag-mb-btn-secondary';
+    openBtn.textContent = 'Open';
+    openBtn.addEventListener('click', function () {
+      dismissPathCard();
+      if (android && typeof android.openLocalPath === 'function') {
+        if (!android.openLocalPath(getNativeToken(), pathStr, false)) {
+          showBridgeToast('File not found or restricted');
+        }
       }
-    }
-  });
-  actions.appendChild(openBtn);
+    });
+    actions.appendChild(openBtn);
+  }
 
   var folderBtn = doc.createElement('button');
   folderBtn.type = 'button';

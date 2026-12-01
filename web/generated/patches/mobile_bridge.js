@@ -17,6 +17,7 @@ var doc = global.document;
 var STORAGE_KEYS = {
   desktopMode: 'ag_desktop_mode',
   extraKeys: 'ag_extra_keys_visible',
+  enterNewlineDesktop: 'ag_enter_newline_desktop',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -34,6 +35,8 @@ var state = {
   voiceDeliveries: 0,
   imagePastes: 0,
   pasteInterceptorInstalled: false,
+  composerExpanded: false,
+  desktopErgonomicsInstalled: false,
   dictating: false,
   voiceInterim: '',
   voiceServiceActive: false,
@@ -128,6 +131,16 @@ function setExtraKeysState(visible) {
     try { console.warn('[agMobileBridge] setExtraKeysVisible failed:', e); } catch (_) {}
   }
   return false;
+}
+
+function getEnterNewlineDesktopState() {
+  return readStorage(STORAGE_KEYS.enterNewlineDesktop) === 'true';
+}
+
+function setEnterNewlineDesktopState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.enterNewlineDesktop, next ? 'true' : 'false');
+  return next;
 }
 
 function normalizeLocalPreviewUrl(raw) {
@@ -442,6 +455,117 @@ function insertTextIntoEditable(el, text, separatorIfNonEmpty) {
     return insertIntoTextControl(el, text, separatorIfNonEmpty);
   }
   return insertIntoContentEditable(el, text, separatorIfNonEmpty);
+}
+
+function findComposerHost(el) {
+  var target = el || findComposer();
+  if (!target) return null;
+  if (target.closest) {
+    var root = target.closest('[data-agent-composer-root], [data-testid="agent-input-box"]');
+    if (root) return root;
+  }
+  return target.parentNode || target;
+}
+
+function toggleComposerExpand(forceState) {
+  var next = typeof forceState === 'boolean' ? forceState : !state.composerExpanded;
+  state.composerExpanded = next;
+  var host = findComposerHost();
+  if (host && host.classList) {
+    if (next) host.classList.add('ag-mb-composer-expanded');
+    else host.classList.remove('ag-mb-composer-expanded');
+  }
+  var btn = doc ? doc.getElementById('ag-mb-composer-expand-btn') : null;
+  if (btn) {
+    btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    btn.textContent = next ? '\u2922' : '\u2921';
+    btn.setAttribute('aria-label', next ? 'Collapse composer' : 'Expand composer');
+  }
+  return next;
+}
+
+function ensureComposerExpandButton() {
+  if (!doc || !doc.body) return;
+  var comp = findComposer();
+  if (!comp) return;
+  var host = findComposerHost(comp);
+  if (!host || typeof host.appendChild !== 'function') return;
+  var existing = doc.getElementById('ag-mb-composer-expand-btn');
+  if (existing && existing.isConnected) return;
+  ensureBridgeStyles();
+  var btn = doc.createElement('button');
+  btn.id = 'ag-mb-composer-expand-btn';
+  btn.type = 'button';
+  btn.setAttribute('data-ag-mobile-bridge', 'true');
+  btn.setAttribute('data-ag-composer-expand', 'true');
+  btn.setAttribute('aria-pressed', state.composerExpanded ? 'true' : 'false');
+  btn.setAttribute('aria-label', state.composerExpanded ? 'Collapse composer' : 'Expand composer');
+  btn.textContent = state.composerExpanded ? '\u2922' : '\u2921';
+  btn.addEventListener('click', function (ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    toggleComposerExpand();
+  });
+  host.appendChild(btn);
+}
+
+function installDesktopComposerErgonomics() {
+  if (state.desktopErgonomicsInstalled || !doc || typeof doc.addEventListener !== 'function') return;
+  state.desktopErgonomicsInstalled = true;
+  ensureComposerExpandButton();
+
+  doc.addEventListener('keydown', function (ev) {
+    if (!ev || ev.key !== 'Enter' || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (!getDesktopModeState() || !getEnterNewlineDesktopState()) return;
+    var t = ev.target;
+    if (!t || !isEditableElement(t)) return;
+    if (String(t.tagName || '').toUpperCase() === 'INPUT') return;
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    insertTextIntoEditable(t, '\n', '');
+  }, true);
+
+  doc.addEventListener('click', function (ev) {
+    if (!getDesktopModeState() || !ev || !ev.target) return;
+    var t = ev.target;
+    if (isOwnBridgeElement(t) || isEditableElement(t)) return;
+    var inDialog = t.closest && t.closest('[role="dialog"], [role="alertdialog"], [data-testid*="permission"], [data-testid*="confirm"], [data-testid*="approval"]');
+    if (!inDialog) return;
+    if (typeof global.__agSuppressComposerFocus === 'function') {
+      global.__agSuppressComposerFocus(900);
+    }
+    setTimeout(function () {
+      try {
+        var active = doc.activeElement;
+        if (active && isEditableElement(active) && typeof active.blur === 'function') {
+          active.blur();
+        }
+      } catch (_) {}
+    }, 0);
+  }, true);
+}
+
+function handleDesktopMutationErgonomics(mutations) {
+  if (!state.desktopErgonomicsInstalled) return;
+  if (getDesktopModeState() && Array.isArray(mutations)) {
+    for (var i = 0; i < mutations.length; i++) {
+      var rem = mutations[i].removedNodes;
+      if (!rem) continue;
+      for (var j = 0; j < rem.length; j++) {
+        var n = rem[j];
+        if (n && n.nodeType === 1 && n.matches &&
+            (n.matches('[role="dialog"], [role="alertdialog"]') ||
+             (n.querySelector && n.querySelector('[role="dialog"], [role="alertdialog"]')))) {
+          if (typeof global.__agSuppressComposerFocus === 'function') {
+            global.__agSuppressComposerFocus(900);
+          }
+          break;
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -1871,7 +1995,11 @@ function ensureBridgeStyles() {
     '  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;',
     '}',
     'html.light #ag-mb-path-card { background: rgba(255,255,255,0.98); color: #0f172a; border-color: rgba(15,23,42,0.14); }',
-    '.ag-mb-path-text { font: 11px/1.35 monospace; opacity: 0.78; word-break: break-all; margin-bottom: 10px; }'
+    '.ag-mb-path-text { font: 11px/1.35 monospace; opacity: 0.78; word-break: break-all; margin-bottom: 10px; }',
+    '.ag-mb-composer-expanded { max-height: 55dvh !important; min-height: 180px !important; overflow-y: auto !important; }',
+    '#ag-mb-composer-expand-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; border: 1px solid rgba(148,163,184,0.28); background: rgba(148,163,184,0.12); color: inherit; font-size: 13px; cursor: pointer; flex-shrink: 0; }',
+    '#ag-mb-composer-expand-btn::after { content: ""; position: absolute; inset: -9px; }',
+    '.ag-mb-select { height: 32px; padding: 0 8px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(148,163,184,0.08); color: inherit; font: 600 12px/1 inherit; }'
   ].join('\n');
   (doc.head || doc.documentElement).appendChild(style);
 }
@@ -1905,6 +2033,19 @@ function syncDrawerState() {
   var extraBtn = doc.getElementById('ag-mb-toggle-extrakeys');
   if (extraBtn) {
     extraBtn.setAttribute('aria-checked', getExtraKeysState() ? 'true' : 'false');
+  }
+  var enterNewlineBtn = doc.getElementById('ag-mb-toggle-enter-newline');
+  if (enterNewlineBtn) {
+    enterNewlineBtn.setAttribute('aria-checked', getEnterNewlineDesktopState() ? 'true' : 'false');
+  }
+  var swarmChipBtn = doc.getElementById('ag-mb-toggle-swarm-chip');
+  if (swarmChipBtn) {
+    var chipOn = !(global.__agSwarmPaneChip && typeof global.__agSwarmPaneChip.isEnabled === 'function' && !global.__agSwarmPaneChip.isEnabled());
+    swarmChipBtn.setAttribute('aria-checked', chipOn ? 'true' : 'false');
+  }
+  var langSelect = doc.getElementById('ag-mb-select-lang');
+  if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
+    langSelect.value = global.__agI18n.getLocale();
   }
   var shareBtn = doc.getElementById('ag-mb-drawer-share');
   if (shareBtn) {
@@ -2027,6 +2168,64 @@ function buildAndroidToolsCard(onActionDone) {
       showBridgeToast(next ? 'Extra-Keys Bar shown' : 'Extra-Keys Bar hidden');
     }
   ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-enter-newline',
+    'Enter = Newline (Desktop)',
+    'Use Enter for line break in Desktop Mode',
+    function (next) {
+      setEnterNewlineDesktopState(next);
+      showBridgeToast(next ? 'Enter inserts newline in Desktop Mode' : 'Enter submits in Desktop Mode');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-swarm-chip',
+    'Swarm Quick Chip',
+    'Show Swarm shortcut in chat toolbar',
+    function (next) {
+      if (global.__agSwarmPaneChip && typeof global.__agSwarmPaneChip.setEnabled === 'function') {
+        global.__agSwarmPaneChip.setEnabled(next);
+      } else {
+        writeStorage('ag_swarm_chip_enabled', next ? 'true' : 'false');
+      }
+      showBridgeToast(next ? 'Swarm Quick Chip shown' : 'Swarm Quick Chip hidden');
+    }
+  ));
+
+  var langRow = doc.createElement('div');
+  langRow.className = 'ag-mb-row';
+  var langText = doc.createElement('div');
+  langText.className = 'ag-mb-row-label';
+  var langTitle = doc.createElement('span');
+  langTitle.className = 'ag-mb-row-title';
+  langTitle.textContent = 'UI Language';
+  var langSub = doc.createElement('span');
+  langSub.className = 'ag-mb-row-sub';
+  langSub.textContent = 'Interface chrome language (EN / RU / ZH)';
+  langText.appendChild(langTitle);
+  langText.appendChild(langSub);
+  var langSelect = doc.createElement('select');
+  langSelect.id = 'ag-mb-select-lang';
+  langSelect.className = 'ag-mb-select';
+  langSelect.setAttribute('aria-label', 'UI Language');
+  [['en', 'English'], ['ru', 'Русский'], ['zh', '中文']].forEach(function (pair) {
+    var opt = doc.createElement('option');
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    langSelect.appendChild(opt);
+  });
+  if (global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
+    langSelect.value = global.__agI18n.getLocale();
+  }
+  langSelect.addEventListener('change', function () {
+    if (global.__agI18n && typeof global.__agI18n.setLocale === 'function') {
+      global.__agI18n.setLocale(langSelect.value);
+    }
+  });
+  langRow.appendChild(langText);
+  langRow.appendChild(langSelect);
+  card.appendChild(langRow);
 
   // Localhost Preview
   var previewRow = doc.createElement('div');
@@ -2355,6 +2554,9 @@ function tryInjectSettingsSection() {
 }
 
 function scheduleSettingsScan(mutations) {
+  if (typeof handleDesktopMutationErgonomics === 'function') {
+    handleDesktopMutationErgonomics(mutations);
+  }
   var existing = doc && doc.getElementById('ag-mb-settings-section');
   if (existing && existing.isConnected) return;
   if (!shouldScanMutationsForSettings(mutations)) return;
@@ -2362,6 +2564,9 @@ function scheduleSettingsScan(mutations) {
   settingsScanTimer = setTimeout(function () {
     settingsScanTimer = 0;
     tryInjectSettingsSection();
+    if (typeof ensureComposerExpandButton === 'function') {
+      ensureComposerExpandButton();
+    }
   }, 200);
 }
 
@@ -2666,6 +2871,17 @@ function buildBackupSyncRows(card) {
  * action card to install APKs, open the file, open the folder, or copy path.
  */
 var pathCardListenerInstalled = false;
+var SOURCE_EXT_RE = /\.(?:js|mjs|cjs|ts|tsx|jsx|py|rs|java|kt|kts|go|c|h|cc|cpp|hpp|md|json|xml|yaml|yml|toml|sh|bash|css|scss|html|htm|sql|gradle|properties)$/i;
+
+function isApkPath(p) {
+  return /\.apk$/i.test(String(p || ''));
+}
+
+function shouldSkipNonApkAnchor(raw, extracted) {
+  if (isApkPath(extracted)) return false;
+  if (/#L\d+/i.test(String(raw || ''))) return true;
+  return SOURCE_EXT_RE.test(extracted);
+}
 
 function extractLocalPath(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -2701,12 +2917,14 @@ function findClickedPathInfo(target) {
       var dataUri = cur.getAttribute('data-file-uri') || cur.getAttribute('data-uri') || cur.getAttribute('data-path');
       var extractedAttr = extractLocalPath(dataUri || '');
       if (extractedAttr) {
+        if (shouldSkipNonApkAnchor(dataUri, extractedAttr)) return null;
         return { path: extractedAttr, element: cur };
       }
       if (tag === 'A') {
         var href = cur.getAttribute('href') || '';
         var extractedHref = extractLocalPath(href);
         if (extractedHref) {
+          if (shouldSkipNonApkAnchor(href, extractedHref)) return null;
           return { path: extractedHref, element: cur };
         }
       }
@@ -2770,7 +2988,7 @@ function showPathActionCard(pathStr) {
   var actions = doc.createElement('div');
   actions.className = 'ag-mb-voice-row';
 
-  if (/\.apk$/i.test(pathStr)) {
+  if (isApkPath(pathStr)) {
     var apkBtn = doc.createElement('button');
     apkBtn.type = 'button';
     apkBtn.id = 'ag-mb-path-install-apk';
@@ -2787,22 +3005,22 @@ function showPathActionCard(pathStr) {
       }
     });
     actions.appendChild(apkBtn);
-  }
-
-  var openBtn = doc.createElement('button');
-  openBtn.type = 'button';
-  openBtn.id = 'ag-mb-path-open-file';
-  openBtn.className = 'ag-mb-btn-secondary';
-  openBtn.textContent = 'Open';
-  openBtn.addEventListener('click', function () {
-    dismissPathCard();
-    if (android && typeof android.openLocalPath === 'function') {
-      if (!android.openLocalPath(getNativeToken(), pathStr, false)) {
-        showBridgeToast('File not found or restricted');
+  } else {
+    var openBtn = doc.createElement('button');
+    openBtn.type = 'button';
+    openBtn.id = 'ag-mb-path-open-file';
+    openBtn.className = 'ag-mb-btn-secondary';
+    openBtn.textContent = 'Open';
+    openBtn.addEventListener('click', function () {
+      dismissPathCard();
+      if (android && typeof android.openLocalPath === 'function') {
+        if (!android.openLocalPath(getNativeToken(), pathStr, false)) {
+          showBridgeToast('File not found or restricted');
+        }
       }
-    }
-  });
-  actions.appendChild(openBtn);
+    });
+    actions.appendChild(openBtn);
+  }
 
   var folderBtn = doc.createElement('button');
   folderBtn.type = 'button';
@@ -2923,6 +3141,7 @@ function installMobileBridge() {
   installMicrophonePermissionShim();
   installClipboardImageInterceptor();
   installPathClickInterceptor();
+  installDesktopComposerErgonomics();
   installFocusTracking();
   mountQuickControls();
   // Drain any payload stashed by native before mobile_bridge.js executed.
@@ -2974,6 +3193,10 @@ global.__agMobileBridge = {
   setDesktopMode: setDesktopModeState,
   isExtraKeysVisible: getExtraKeysState,
   setExtraKeysVisible: setExtraKeysState,
+  isEnterNewlineDesktop: getEnterNewlineDesktopState,
+  setEnterNewlineDesktop: setEnterNewlineDesktopState,
+  toggleComposerExpand: toggleComposerExpand,
+  isComposerExpanded: function () { return !!state.composerExpanded; },
   openLocalPreview: triggerLocalPreview,
   openRemotePortal: triggerRemotePortal,
   startVoiceDictation: startNativeVoiceDictation,

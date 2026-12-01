@@ -9,6 +9,7 @@ const SLOT_FIRST: u32 = 1200;
 const SLOT_LAST: u32 = 1650;
 const HOST_OUTPUT_RESERVE: u64 = 40_000;
 const ROLE_FLAG: &str = "orchestrator-model-roles";
+const GENERATIVE_UI_FLAG: &str = "jetski-generative-ui";
 const AICODE_FLAGS: [&str; 3] = [
     "use-aicode-mendel",
     "shadow-call-aicode-mendel",
@@ -143,7 +144,7 @@ pub fn inject_catalogue(doc: &mut Value, cfg: &ExternalModelsConfig, slots: &mut
                 "displayName": conn.display_name(),
                 "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
                 "modelProvider": "MODEL_PROVIDER_GOOGLE",
-                "supportsImages": false,
+                "supportsImages": conn.supports_images,
                 "supportsThinking": conn.thinking,
                 "recommended": true,
                 "maxTokens": max_tokens,
@@ -183,13 +184,25 @@ pub fn inject_orchestrator_roles(doc: &mut Value, cfg: &ExternalModelsConfig) {
     }
 
     let Some(flags) = doc.get_mut("flags").and_then(Value::as_array_mut) else { return };
+    let mut has_gen_ui = false;
     for flag in flags.iter_mut() {
         let name = flag.get("name").and_then(Value::as_str).unwrap_or("");
-        if AICODE_FLAGS.contains(&name) && flag.get("boolValue").and_then(Value::as_bool) == Some(true) {
+        let is_aicode = AICODE_FLAGS.contains(&name)
+            && flag.get("boolValue").and_then(Value::as_bool) == Some(true);
+        let is_gen_ui = name == GENERATIVE_UI_FLAG;
+        if is_aicode {
             if let Some(obj) = flag.as_object_mut() {
                 obj.insert("boolValue".to_string(), Value::Bool(false));
             }
+        } else if is_gen_ui {
+            has_gen_ui = true;
+            if let Some(obj) = flag.as_object_mut() {
+                obj.insert("boolValue".to_string(), Value::Bool(true));
+            }
         }
+    }
+    if !has_gen_ui {
+        flags.push(json!({ "name": GENERATIVE_UI_FLAG, "boolValue": true }));
     }
 
     let orch_ids: Vec<String> = active

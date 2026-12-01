@@ -1398,6 +1398,26 @@ public final class UnitTests {
             check("hasActiveExternalModels still true after blank-key save",
                     com.agy.ai.ExternalModelStore.hasActiveExternalModels(filesDir));
 
+            String antSave = com.agy.ai.ExternalModelStore.saveConfigJson(filesDir,
+                    "{\"enabled\":true,\"connections\":[{\"id\":\"claude-sonnet\",\"enabled\":true,\"baseUrl\":\"https://api.anthropic.com\",\"apiKey\":\"sk-ant-123456\",\"model\":\"claude-sonnet-4-5\",\"protocol\":\"anthropic\",\"supportsImages\":true,\"promptCaching\":true,\"compactThresholdTokens\":60000,\"keepRecentMessages\":12}]}");
+            check("accepts Anthropic config with Stage 3 fields", new JSONObject(antSave).optBoolean("ok", false));
+            JSONObject antConn = new JSONObject(com.agy.ai.ExternalModelStore.getMaskedConfigJson(filesDir, true, 45162))
+                    .getJSONArray("connections").getJSONObject(0);
+            check("persists protocol anthropic", "anthropic".equals(antConn.optString("protocol")));
+            check("persists supportsImages true", antConn.optBoolean("supportsImages", false));
+            check("persists promptCaching true", antConn.optBoolean("promptCaching", false));
+            check("persists compactThresholdTokens 60000", antConn.optInt("compactThresholdTokens") == 60000);
+            check("persists keepRecentMessages 12", antConn.optInt("keepRecentMessages") == 12);
+
+            String sanitizeSave = com.agy.ai.ExternalModelStore.saveConfigJson(filesDir,
+                    "{\"enabled\":true,\"connections\":[{\"id\":\"bad-proto\",\"enabled\":true,\"baseUrl\":\"https://api.openai.com\",\"apiKey\":\"sk-12345678\",\"model\":\"gpt-4o\",\"protocol\":\"grpc\",\"compactThresholdTokens\":500,\"keepRecentMessages\":999}]}");
+            check("accepts and sanitizes invalid protocol/bounds", new JSONObject(sanitizeSave).optBoolean("ok", false));
+            JSONObject sanConn = new JSONObject(com.agy.ai.ExternalModelStore.getMaskedConfigJson(filesDir, true, 45162))
+                    .getJSONArray("connections").getJSONObject(0);
+            check("invalid protocol falls back to openai", "openai".equals(sanConn.optString("protocol")));
+            check("compactThresholdTokens clamped to >= 4000", sanConn.optInt("compactThresholdTokens") == 4000);
+            check("keepRecentMessages clamped to <= 64", sanConn.optInt("keepRecentMessages") == 64);
+
             String filesCanon = filesDir.getCanonicalPath();
             String[] roots = new String[]{filesCanon};
             check("AppFileProvider blocks .agy_external_models.json",

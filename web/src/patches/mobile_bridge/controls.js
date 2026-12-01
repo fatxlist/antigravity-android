@@ -144,7 +144,11 @@ function ensureBridgeStyles() {
     '  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;',
     '}',
     'html.light #ag-mb-path-card { background: rgba(255,255,255,0.98); color: #0f172a; border-color: rgba(15,23,42,0.14); }',
-    '.ag-mb-path-text { font: 11px/1.35 monospace; opacity: 0.78; word-break: break-all; margin-bottom: 10px; }'
+    '.ag-mb-path-text { font: 11px/1.35 monospace; opacity: 0.78; word-break: break-all; margin-bottom: 10px; }',
+    '.ag-mb-composer-expanded { max-height: 55dvh !important; min-height: 180px !important; overflow-y: auto !important; }',
+    '#ag-mb-composer-expand-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; border: 1px solid rgba(148,163,184,0.28); background: rgba(148,163,184,0.12); color: inherit; font-size: 13px; cursor: pointer; flex-shrink: 0; }',
+    '#ag-mb-composer-expand-btn::after { content: ""; position: absolute; inset: -9px; }',
+    '.ag-mb-select { height: 32px; padding: 0 8px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.3); background: rgba(148,163,184,0.08); color: inherit; font: 600 12px/1 inherit; }'
   ].join('\n');
   (doc.head || doc.documentElement).appendChild(style);
 }
@@ -178,6 +182,19 @@ function syncDrawerState() {
   var extraBtn = doc.getElementById('ag-mb-toggle-extrakeys');
   if (extraBtn) {
     extraBtn.setAttribute('aria-checked', getExtraKeysState() ? 'true' : 'false');
+  }
+  var enterNewlineBtn = doc.getElementById('ag-mb-toggle-enter-newline');
+  if (enterNewlineBtn) {
+    enterNewlineBtn.setAttribute('aria-checked', getEnterNewlineDesktopState() ? 'true' : 'false');
+  }
+  var swarmChipBtn = doc.getElementById('ag-mb-toggle-swarm-chip');
+  if (swarmChipBtn) {
+    var chipOn = !(global.__agSwarmPaneChip && typeof global.__agSwarmPaneChip.isEnabled === 'function' && !global.__agSwarmPaneChip.isEnabled());
+    swarmChipBtn.setAttribute('aria-checked', chipOn ? 'true' : 'false');
+  }
+  var langSelect = doc.getElementById('ag-mb-select-lang');
+  if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
+    langSelect.value = global.__agI18n.getLocale();
   }
   var shareBtn = doc.getElementById('ag-mb-drawer-share');
   if (shareBtn) {
@@ -300,6 +317,64 @@ function buildAndroidToolsCard(onActionDone) {
       showBridgeToast(next ? 'Extra-Keys Bar shown' : 'Extra-Keys Bar hidden');
     }
   ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-enter-newline',
+    'Enter = Newline (Desktop)',
+    'Use Enter for line break in Desktop Mode',
+    function (next) {
+      setEnterNewlineDesktopState(next);
+      showBridgeToast(next ? 'Enter inserts newline in Desktop Mode' : 'Enter submits in Desktop Mode');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-swarm-chip',
+    'Swarm Quick Chip',
+    'Show Swarm shortcut in chat toolbar',
+    function (next) {
+      if (global.__agSwarmPaneChip && typeof global.__agSwarmPaneChip.setEnabled === 'function') {
+        global.__agSwarmPaneChip.setEnabled(next);
+      } else {
+        writeStorage('ag_swarm_chip_enabled', next ? 'true' : 'false');
+      }
+      showBridgeToast(next ? 'Swarm Quick Chip shown' : 'Swarm Quick Chip hidden');
+    }
+  ));
+
+  var langRow = doc.createElement('div');
+  langRow.className = 'ag-mb-row';
+  var langText = doc.createElement('div');
+  langText.className = 'ag-mb-row-label';
+  var langTitle = doc.createElement('span');
+  langTitle.className = 'ag-mb-row-title';
+  langTitle.textContent = 'UI Language';
+  var langSub = doc.createElement('span');
+  langSub.className = 'ag-mb-row-sub';
+  langSub.textContent = 'Interface chrome language (EN / RU / ZH)';
+  langText.appendChild(langTitle);
+  langText.appendChild(langSub);
+  var langSelect = doc.createElement('select');
+  langSelect.id = 'ag-mb-select-lang';
+  langSelect.className = 'ag-mb-select';
+  langSelect.setAttribute('aria-label', 'UI Language');
+  [['en', 'English'], ['ru', 'Русский'], ['zh', '中文']].forEach(function (pair) {
+    var opt = doc.createElement('option');
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    langSelect.appendChild(opt);
+  });
+  if (global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
+    langSelect.value = global.__agI18n.getLocale();
+  }
+  langSelect.addEventListener('change', function () {
+    if (global.__agI18n && typeof global.__agI18n.setLocale === 'function') {
+      global.__agI18n.setLocale(langSelect.value);
+    }
+  });
+  langRow.appendChild(langText);
+  langRow.appendChild(langSelect);
+  card.appendChild(langRow);
 
   // Localhost Preview
   var previewRow = doc.createElement('div');
@@ -628,6 +703,9 @@ function tryInjectSettingsSection() {
 }
 
 function scheduleSettingsScan(mutations) {
+  if (typeof handleDesktopMutationErgonomics === 'function') {
+    handleDesktopMutationErgonomics(mutations);
+  }
   var existing = doc && doc.getElementById('ag-mb-settings-section');
   if (existing && existing.isConnected) return;
   if (!shouldScanMutationsForSettings(mutations)) return;
@@ -635,6 +713,9 @@ function scheduleSettingsScan(mutations) {
   settingsScanTimer = setTimeout(function () {
     settingsScanTimer = 0;
     tryInjectSettingsSection();
+    if (typeof ensureComposerExpandButton === 'function') {
+      ensureComposerExpandButton();
+    }
   }, 200);
 }
 

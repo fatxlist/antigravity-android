@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod catalog;
 pub mod config;
 pub mod http_io;

@@ -74,6 +74,14 @@ src/patches/swarm_pane_chip/install.js
 bundle iife patches/project_delete_folder.js
 src/patches/project_delete_folder/install.js
 
+bundle iife patches/chat_ergonomics.js
+src/patches/chat_ergonomics/install.js
+
+bundle iife patches/i18n.js
+src/patches/i18n/dict_ru.js
+src/patches/i18n/dict_zh.js
+src/patches/i18n/install.js
+
 bundle iife patches/mobile_bridge.js
 src/patches/mobile_bridge/config.js
 src/patches/mobile_bridge/composer.js

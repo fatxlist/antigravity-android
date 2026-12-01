@@ -1,8 +1,9 @@
 use crate::cloud_proxy::config::ConnectionConfig;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const PLACEHOLDER_THOUGHT_SIG: &str = "skip_thought_signature_validator";
+pub type ToolSchemas = HashMap<String, Value>;
 
 const INTEGER_KEYWORDS: [&str; 6] = [
     "minItems",
@@ -11,6 +12,18 @@ const INTEGER_KEYWORDS: [&str; 6] = [
     "maxLength",
     "minProperties",
     "maxProperties",
+];
+
+const ARG_ALIAS_GROUPS: [&[&str]; 9] = [
+    &["command", "cmd", "command_line", "CommandLine", "shell_command"],
+    &["path", "file_path", "filepath", "file", "Path", "AbsolutePath", "TargetFile"],
+    &["content", "contents", "text", "code", "body", "Content", "CodeContent"],
+    &["query", "pattern", "search", "regex", "Query"],
+    &["directory", "dir", "cwd", "Cwd", "SearchPath", "DirectoryPath"],
+    &["target", "old_str", "old_string", "Target", "TargetContent"],
+    &["replacement", "new_str", "new_string", "Replacement", "ReplacementContent"],
+    &["start_line", "StartLine", "from_line"],
+    &["end_line", "EndLine", "to_line"],
 ];
 
 pub fn normalize_schema(schema: &Value) -> Value {
@@ -44,7 +57,7 @@ pub fn normalize_schema(schema: &Value) -> Value {
     }
 }
 
-fn normalize_tool_parameters(decl: &Value) -> Value {
+pub(crate) fn normalize_tool_parameters(decl: &Value) -> Value {
     let raw = decl
         .get("parametersJsonSchema")
         .or_else(|| decl.get("parameters"))
@@ -57,6 +70,108 @@ fn normalize_tool_parameters(decl: &Value) -> Value {
         }
     }
     norm
+}
+
+pub fn extract_tool_schemas(gemini_req: &Value) -> ToolSchemas {
+    let mut out = ToolSchemas::new();
+    if let Some(tool_groups) = gemini_req.get("tools").and_then(Value::as_array) {
+        for group in tool_groups {
+            if let Some(decls) = group.get("functionDeclarations").and_then(Value::as_array) {
+                for decl in decls {
+                    if let Some(name) = decl.get("name").and_then(Value::as_str) {
+                        if !name.is_empty() {
+                            out.insert(name.to_string(), normalize_tool_parameters(decl));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn is_safe_image_mime(mime: &str) -> bool {
+    !mime.is_empty()
+        && mime.len() <= 64
+        && mime.starts_with("image/")
+        && mime
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'+' | b'-' | b'.'))
+}
+
+pub(crate) fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
+    if max_bytes >= s.len() {
+        return s.len();
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+pub(crate) fn ceil_char_boundary(s: &str, min_bytes: usize) -> usize {
+    if min_bytes >= s.len() {
+        return s.len();
+    }
+    let mut idx = min_bytes;
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+pub(crate) fn estimate_value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(n) => n.to_string().len(),
+        Value::String(s) => s.len(),
+        Value::Array(arr) => 2 + arr.iter().map(estimate_value_bytes).sum::<usize>() + arr.len().saturating_sub(1),
+        Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, val)| k.len() + 1 + estimate_value_bytes(val))
+                .sum::<usize>()
+                + map.len().saturating_sub(1)
+        }
+    }
+}
+
+pub(crate) fn compact_text_if_large(s: &str) -> Option<String> {
+    if s.len() <= 2000 {
+        return None;
+    }
+    let orig = s.len();
+    let prefix_end = floor_char_boundary(s, 600);
+    let suffix_start = ceil_char_boundary(s, orig.saturating_sub(300));
+    Some(format!(
+        "{}\n...[compacted {orig} bytes]...\n{}",
+        &s[..prefix_end],
+        &s[suffix_start..]
+    ))
+}
+
+enum UserPart {
+    Text(String),
+    Image { mime: String, data: String },
+}
+
+fn inline_data_parts(part: &Value, conn: &ConnectionConfig) -> Option<UserPart> {
+    let inline = part.get("inlineData")?;
+    let mime = inline
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("application/octet-stream");
+    let data = inline.get("data").and_then(Value::as_str).unwrap_or("");
+    if conn.supports_images && is_safe_image_mime(mime) && !data.is_empty() {
+        Some(UserPart::Image {
+            mime: mime.to_string(),
+            data: data.to_string(),
+        })
+    } else {
+        Some(UserPart::Text(format!("[Attachment omitted: {mime}]")))
+    }
 }
 
 fn extract_text_or_placeholder(part: &Value) -> Option<String> {
@@ -127,7 +242,7 @@ fn sanitize_openai_messages(raw_messages: Vec<Value>) -> Vec<Value> {
 pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream: bool) -> Result<Value, String> {
     let mut raw_messages: Vec<Value> = Vec::new();
     let mut pending_calls: Vec<(String, String)> = Vec::new();
-    let mut pending_user_text: Vec<String> = Vec::new();
+    let mut pending_user_parts: Vec<UserPart> = Vec::new();
     let mut call_seq: usize = 0;
 
     if let Some(sys_parts) = gemini_req
@@ -145,16 +260,48 @@ pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream:
         }
     }
 
+    fn build_user_content(parts: Vec<UserPart>) -> Value {
+        if parts.iter().all(|p| matches!(p, UserPart::Text(_))) {
+            let joined = parts
+                .into_iter()
+                .map(|p| match p {
+                    UserPart::Text(t) => t,
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>()
+                .join("");
+            return Value::String(joined);
+        }
+        let mut blocks = Vec::new();
+        let mut text_buf = String::new();
+        for p in parts {
+            match p {
+                UserPart::Text(t) => text_buf.push_str(&t),
+                UserPart::Image { mime, data } => {
+                    if !text_buf.is_empty() {
+                        blocks.push(json!({ "type": "text", "text": std::mem::take(&mut text_buf) }));
+                    }
+                    blocks.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{data}") }
+                    }));
+                }
+            }
+        }
+        if !text_buf.is_empty() {
+            blocks.push(json!({ "type": "text", "text": text_buf }));
+        }
+        Value::Array(blocks)
+    }
+
     let flush_user = |pending_calls: &Vec<(String, String)>,
-                      pending_user_text: &mut Vec<String>,
+                      pending_user_parts: &mut Vec<UserPart>,
                       raw_messages: &mut Vec<Value>| {
-        if !pending_calls.is_empty() || pending_user_text.is_empty() {
+        if !pending_calls.is_empty() || pending_user_parts.is_empty() {
             return;
         }
-        let joined = pending_user_text.drain(..).collect::<Vec<_>>().join("");
-        if !joined.is_empty() {
-            raw_messages.push(json!({ "role": "user", "content": joined }));
-        }
+        let content = build_user_content(std::mem::take(pending_user_parts));
+        raw_messages.push(json!({ "role": "user", "content": content }));
     };
 
     if let Some(contents) = gemini_req.get("contents").and_then(Value::as_array) {
@@ -195,7 +342,7 @@ pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream:
             }
 
             if role == "model" {
-                flush_user(&pending_calls, &mut pending_user_text, &mut raw_messages);
+                flush_user(&pending_calls, &mut pending_user_parts, &mut raw_messages);
                 if non_resp_parts.is_empty() {
                     continue;
                 }
@@ -248,17 +395,30 @@ pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream:
                 raw_messages.push(Value::Object(msg));
             } else {
                 for part in non_resp_parts {
-                    if let Some(t) = extract_text_or_placeholder(part) {
-                        pending_user_text.push(t);
+                    if let Some(t) = part.get("text").and_then(Value::as_str) {
+                        pending_user_parts.push(UserPart::Text(t.to_string()));
+                    } else if let Some(ip) = inline_data_parts(part, conn) {
+                        pending_user_parts.push(ip);
+                    } else if let Some(file_data) = part.get("fileData") {
+                        let mime = file_data
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("file");
+                        pending_user_parts.push(UserPart::Text(format!("[File omitted: {mime}]")));
                     }
                 }
-                flush_user(&pending_calls, &mut pending_user_text, &mut raw_messages);
+                flush_user(&pending_calls, &mut pending_user_parts, &mut raw_messages);
             }
         }
     }
 
-    flush_user(&pending_calls, &mut pending_user_text, &mut raw_messages);
-    let messages = sanitize_openai_messages(raw_messages);
+    flush_user(&pending_calls, &mut pending_user_parts, &mut raw_messages);
+    let mut messages = sanitize_openai_messages(raw_messages);
+    compact_openai_messages(
+        &mut messages,
+        conn.compact_threshold_tokens,
+        conn.keep_recent_messages,
+    );
 
     let mut payload = Map::new();
     payload.insert("model".to_string(), Value::String(conn.model.clone()));
@@ -329,6 +489,208 @@ pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream:
     Ok(Value::Object(payload))
 }
 
+fn normalize_key(k: &str) -> String {
+    k.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn coerce_json_type(val: Value, ty: &str) -> Value {
+    match ty {
+        "integer" => match val {
+            Value::String(s) => {
+                let t = s.trim();
+                if let Ok(n) = t.parse::<i64>() {
+                    Value::Number(n.into())
+                } else if let Ok(f) = t.parse::<f64>() {
+                    if f.is_finite() && f.fract() == 0.0 {
+                        Value::Number((f as i64).into())
+                    } else {
+                        Value::String(s)
+                    }
+                } else {
+                    Value::String(s)
+                }
+            }
+            Value::Number(ref n) if n.as_f64().map(|f| f.fract() != 0.0).unwrap_or(false) => {
+                if let Some(f) = n.as_f64() {
+                    if f.is_finite() && f.fract() == 0.0 {
+                        return Value::Number((f as i64).into());
+                    }
+                }
+                val
+            }
+            _ => val,
+        },
+        "number" => match val {
+            Value::String(s) => match s.trim().parse::<f64>() {
+                Ok(f) if f.is_finite() => json!(f),
+                _ => Value::String(s),
+            },
+            _ => val,
+        },
+        "boolean" => match val {
+            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => Value::Bool(true),
+                "false" | "0" | "no" => Value::Bool(false),
+                _ => Value::String(s),
+            },
+            Value::Number(ref n) => {
+                if n.as_i64() == Some(1) {
+                    Value::Bool(true)
+                } else if n.as_i64() == Some(0) {
+                    Value::Bool(false)
+                } else {
+                    val
+                }
+            }
+            _ => val,
+        },
+        "string" => match val {
+            Value::Number(n) => Value::String(n.to_string()),
+            Value::Bool(b) => Value::String(b.to_string()),
+            _ => val,
+        },
+        "array" => match val {
+            Value::String(ref s) => {
+                let t = s.trim();
+                if t.starts_with('[') {
+                    if let Ok(v @ Value::Array(_)) = serde_json::from_str::<Value>(t) {
+                        return v;
+                    }
+                }
+                val
+            }
+            _ => val,
+        },
+        "object" => match val {
+            Value::String(ref s) => {
+                let t = s.trim();
+                if t.starts_with('{') {
+                    if let Ok(v @ Value::Object(_)) = serde_json::from_str::<Value>(t) {
+                        return v;
+                    }
+                }
+                val
+            }
+            _ => val,
+        },
+        _ => val,
+    }
+}
+
+pub fn auto_heal_tool_args(tool_name: &str, args: Value, schemas: &ToolSchemas) -> Value {
+    let mut obj = match args {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.starts_with('{') {
+                match serde_json::from_str::<Value>(t) {
+                    Ok(v @ Value::Object(_)) => v,
+                    _ => return Value::String(s),
+                }
+            } else {
+                return Value::String(s);
+            }
+        }
+        Value::Object(m) => Value::Object(m),
+        other => return other,
+    };
+
+    let Some(schema) = schemas.get(tool_name) else {
+        return obj;
+    };
+    let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+        return obj;
+    };
+
+    let map = obj.as_object_mut().unwrap();
+
+    let mut keys_to_remove = Vec::new();
+    let mut remapped = Vec::new();
+    for (k, v) in map.iter() {
+        if props.contains_key(k) {
+            continue;
+        }
+        if let Some((canonical, _)) = ARG_ALIAS_GROUPS
+            .iter()
+            .find(|grp| grp.contains(&k.as_str()))
+            .and_then(|grp| {
+                grp.iter()
+                    .find_map(|cand| props.get_key_value(*cand).map(|(pk, _)| (pk.clone(), ())))
+            })
+            .map(|(pk, _)| (pk, ()))
+        {
+            if !map.contains_key(&canonical) {
+                keys_to_remove.push(k.clone());
+                remapped.push((canonical, v.clone()));
+            }
+        } else {
+            let nk = normalize_key(k);
+            if nk.len() >= 2 {
+                if let Some((pk, _)) = props
+                    .iter()
+                    .find(|(pk, _)| !map.contains_key(*pk) && normalize_key(pk) == nk)
+                    .map(|(pk, _)| (pk.clone(), ()))
+                {
+                    keys_to_remove.push(k.clone());
+                    remapped.push((pk, v.clone()));
+                }
+            }
+        }
+    }
+    for k in keys_to_remove {
+        map.remove(&k);
+    }
+    for (k, v) in remapped {
+        map.insert(k, v);
+    }
+
+    for (k, prop_schema) in props {
+        if let Some(v) = map.get_mut(k) {
+            let ty = prop_schema.get("type").and_then(Value::as_str).unwrap_or("");
+            if !ty.is_empty() {
+                let old = std::mem::replace(v, Value::Null);
+                *v = coerce_json_type(old, ty);
+            }
+        }
+    }
+
+    obj
+}
+
+pub fn compact_openai_messages(messages: &mut Vec<Value>, threshold_tokens: u64, keep_recent: usize) {
+    if threshold_tokens == 0 || messages.is_empty() {
+        return;
+    }
+    let mut total_bytes: usize = messages.iter().map(estimate_value_bytes).sum();
+    if (total_bytes / 4) as u64 <= threshold_tokens {
+        return;
+    }
+    let cutoff = messages.len().saturating_sub(keep_recent);
+    for msg in messages.iter_mut().take(cutoff) {
+        if (total_bytes / 4) as u64 <= threshold_tokens {
+            break;
+        }
+        if msg.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(content) = msg.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(compacted) = compact_text_if_large(content) {
+            let old_len = content.len();
+            let new_len = compacted.len();
+            if new_len < old_len {
+                total_bytes = total_bytes.saturating_sub(old_len - new_len);
+                if let Some(m) = msg.as_object_mut() {
+                    m.insert("content".to_string(), Value::String(compacted));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct PendingToolCall {
     id: String,
@@ -340,6 +702,7 @@ pub struct StreamTranslator {
     tool_calls: BTreeMap<usize, PendingToolCall>,
     emitted_finish: bool,
     last_usage: Option<Value>,
+    tool_schemas: ToolSchemas,
 }
 
 impl StreamTranslator {
@@ -348,6 +711,14 @@ impl StreamTranslator {
             tool_calls: BTreeMap::new(),
             emitted_finish: false,
             last_usage: None,
+            tool_schemas: ToolSchemas::new(),
+        }
+    }
+
+    pub fn with_schemas(tool_schemas: ToolSchemas) -> Self {
+        Self {
+            tool_schemas,
+            ..Self::new()
         }
     }
 
@@ -358,6 +729,23 @@ impl StreamTranslator {
         let Ok(ev) = serde_json::from_str::<Value>(data) else {
             return Vec::new();
         };
+
+        if let Some(err_val) = ev.get("error") {
+            let msg = if let Some(s) = err_val.as_str() {
+                s.to_string()
+            } else if let Some(s) = err_val.get("message").and_then(Value::as_str) {
+                s.to_string()
+            } else {
+                err_val.to_string()
+            };
+            return vec![json!({
+                "error": {
+                    "code": 502,
+                    "message": format!("Upstream stream error: {msg}"),
+                    "status": "INTERNAL"
+                }
+            })];
+        }
 
         if let Some(u) = ev.get("usage").filter(|v| !v.is_null()) {
             self.last_usage = Some(map_usage(u));
@@ -469,11 +857,12 @@ impl StreamTranslator {
             if tc.name.is_empty() {
                 continue;
             }
-            let args: Value = if tc.arguments.trim().is_empty() {
+            let raw_args: Value = if tc.arguments.trim().is_empty() {
                 json!({})
             } else {
                 serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}))
             };
+            let args = auto_heal_tool_args(&tc.name, raw_args, &self.tool_schemas);
             let call_id = if tc.id.is_empty() {
                 format!("call_stream_{idx}")
             } else {

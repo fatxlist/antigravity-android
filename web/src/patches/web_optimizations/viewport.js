@@ -13,10 +13,24 @@ function installViewport(global, doc) {
       var foldCss = doc.createElement('style');
       foldCss.id = 'agy-foldable-css';
       foldCss.textContent =
+        'html { scroll-padding-bottom: calc(4rem + var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px))); }' +
         '@media (max-width: 420px) {' +
         '  [role="dialog"][data-base-ui-swipe-ignore], [data-testid="sidebar"], aside {' +
-        '    max-width: 100vw !important;' +
+        '    max-width: min(320px, 90vw) !important;' +
+        '    width: min(320px, 90vw) !important;' +
+        '    box-sizing: border-box;' +
         '  }' +
+        '  [data-agent-composer-root] > *, .ag-mb-row-label { min-inline-size: 0; }' +
+        '}' +
+        '@media (max-width: 360px) {' +
+        '  [role="menu"], [role="listbox"], [data-testid="model-selector-panel"] {' +
+        '    max-width: calc(100vw - 16px) !important;' +
+        '  }' +
+        '  [data-testid="agent-input-box"] {' +
+        '    padding-left: 6px !important;' +
+        '    padding-right: 6px !important;' +
+        '  }' +
+        '  [data-agent-composer-root] .flex { flex-wrap: wrap; gap: 4px; }' +
         '}';
       doc.head.appendChild(foldCss);
     }

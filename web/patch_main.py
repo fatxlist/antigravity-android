@@ -1147,6 +1147,18 @@ def _optimize_pagination_and_scroll_anchor(content):
     return patched, True
 
 
+def _unlock_generative_ui(content):
+    target = 'generativeUi:{feature:{enabled:!1},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]}'
+    replacement = 'generativeUi:{feature:{enabled:!0},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]}'
+    if replacement in content:
+        return content, False
+    if target not in content:
+        print("[web-patch] WARN: generativeUi anchor not found in main.js; skipping", file=sys.stderr)
+        return content, False
+    print("[web-patch] Unlocked generativeUi default feature flag in main.js")
+    return content.replace(target, replacement, 1), True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1173,6 +1185,7 @@ def patch_main(file_path):
         _hoist_pr_markdown_styles,
         _optimize_scroll_distance,
         _optimize_pagination_and_scroll_anchor,
+        _unlock_generative_ui,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

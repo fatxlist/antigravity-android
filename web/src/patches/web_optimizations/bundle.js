@@ -235,6 +235,12 @@ function installFocusGuard(win, documentRef) {
     var hasAnyUserTap = false;
     var lastPopupTapTime = 0;
     var lastPopupElement = null;
+    var suppressComposerUntil = 0;
+
+    win.__agSuppressComposerFocus = function (ms) {
+      var dur = Number(ms) > 0 ? Number(ms) : 900;
+      suppressComposerUntil = Math.max(suppressComposerUntil, Date.now() + dur);
+    };
 
     var POPUP_SELECTOR =
       '[data-testid="model-selector-trigger"],' +
@@ -246,9 +252,13 @@ function installFocusGuard(win, documentRef) {
       '[data-testid="bottom-sheet-backdrop"],' +
       '[data-testid="sidebar-toggle"],' +
       '[data-testid="sidebar-popover-backdrop"],' +
+      '[data-testid*="permission"],' +
+      '[data-testid*="confirm"],' +
+      '[data-testid*="approval"],' +
+      '[data-testid*="command-status"],' +
       '[role="navigation"], [role="menu"], [role="menuitem"],' +
       '[role="menuitemradio"], [role="menuitemcheckbox"],' +
-      '[role="listbox"], [role="option"], [role="dialog"]';
+      '[role="listbox"], [role="option"], [role="dialog"], [role="alertdialog"]';
 
     var INPUT_SELECTOR = '[data-lexical-editor="true"], [contenteditable="true"], textarea, input';
 
@@ -256,7 +266,9 @@ function installFocusGuard(win, documentRef) {
       if (ev && ev.target && !ev.__agTouchSynthetic) {
         hasAnyUserTap = true;
         var el = ev.target.closest ? ev.target : ev.target.parentElement;
-        if (el && el.closest && !el.closest(INPUT_SELECTOR)) {
+        if (el && el.closest && el.closest(INPUT_SELECTOR)) {
+          suppressComposerUntil = 0;
+        } else if (el && el.closest) {
           var popup = el.closest(POPUP_SELECTOR);
           if (popup) {
             lastPopupTapTime = Date.now();
@@ -278,10 +290,16 @@ function installFocusGuard(win, documentRef) {
           (this.getAttribute && (
             this.getAttribute('contenteditable') === 'true' ||
             this.hasAttribute('data-lexical-editor')
-          ));
+          )) ||
+          (String(this.tagName || '').toUpperCase() === 'TEXTAREA' &&
+            this.closest &&
+            Boolean(this.closest('[data-agent-composer-root], [data-testid="agent-input-box"]')));
 
         if (isEditor) {
           if (!hasAnyUserTap) {
+            return;
+          }
+          if (suppressComposerUntil && Date.now() < suppressComposerUntil) {
             return;
           }
           if (lastPopupTapTime && (Date.now() - lastPopupTapTime) < 700) {

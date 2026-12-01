@@ -202,6 +202,14 @@ public final class ExternalModelStore {
                     norm.put("maxOutputTokens", maxOut);
                     norm.put("roles", roles);
                     norm.put("thinking", c.optBoolean("thinking", false));
+                    String protocol = c.optString("protocol", "openai").trim().toLowerCase(Locale.US);
+                    norm.put("protocol", "anthropic".equals(protocol) ? "anthropic" : "openai");
+                    norm.put("supportsImages", c.optBoolean("supportsImages", false));
+                    norm.put("promptCaching", c.optBoolean("promptCaching", false));
+                    int compactThresh = c.optInt("compactThresholdTokens", 0);
+                    compactThresh = compactThresh > 0 ? Math.max(4000, Math.min(MAX_CONTEXT_TOKENS, compactThresh)) : 0;
+                    norm.put("compactThresholdTokens", compactThresh);
+                    norm.put("keepRecentMessages", Math.max(2, Math.min(64, c.optInt("keepRecentMessages", 8))));
                     outConns.put(norm);
                 }
             }

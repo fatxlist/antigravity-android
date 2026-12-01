@@ -1,7 +1,8 @@
+use crate::cloud_proxy::anthropic::{build_anthropic_request, translate_unary, AnthropicStreamTranslator, ANTHROPIC_VERSION};
 use crate::cloud_proxy::catalog::{inject_catalogue, inject_orchestrator_roles, SlotTable};
-use crate::cloud_proxy::config::{normalize_base_url, ConfigLoader, ConnectionConfig, ExternalModelsConfig};
+use crate::cloud_proxy::config::{normalize_endpoint_url, ConfigLoader, ConnectionConfig, ExternalModelsConfig, Protocol};
 use crate::cloud_proxy::http_io::{read_http_request, write_json, write_sse_event, write_sse_headers, HttpRequest};
-use crate::cloud_proxy::translate::{build_openai_request, StreamTranslator};
+use crate::cloud_proxy::translate::{build_openai_request, extract_tool_schemas, floor_char_boundary, StreamTranslator, ToolSchemas};
 use crate::cloud_proxy::ProxyArgs;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,6 +15,55 @@ const CLOUDCODE_DAILY: &str = "https://daily-cloudcode-pa.googleapis.com";
 const CLOUDCODE_PROD: &str = "https://cloudcode-pa.googleapis.com";
 const MAX_ACTIVE_CONNS: usize = 64;
 const CONNECT_RETRIES: usize = 3;
+
+pub fn is_retryable_status(code: u16) -> bool {
+    matches!(code, 429 | 502 | 503)
+}
+
+pub fn retry_delay_ms(attempt: usize, retry_after: Option<&str>) -> u64 {
+    if let Some(s) = retry_after.and_then(|v| v.trim().parse::<u64>().ok()) {
+        if (1..=5).contains(&s) {
+            return s * 1000;
+        }
+    }
+    if attempt == 0 {
+        1000
+    } else {
+        3000
+    }
+}
+
+fn extract_readable_error(raw: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        if let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .or_else(|| v.get("message").and_then(Value::as_str))
+            .or_else(|| v.get("error").and_then(Value::as_str))
+        {
+            return msg.to_string();
+        }
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "empty response body".to_string();
+    }
+    let end = floor_char_boundary(trimmed, 512);
+    trimmed[..end].to_string()
+}
+
+fn grpc_status_for_http(code: u16) -> &'static str {
+    match code {
+        400 => "INVALID_ARGUMENT",
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 => "NOT_FOUND",
+        429 => "RESOURCE_EXHAUSTED",
+        502 | 503 | 504 => "UNAVAILABLE",
+        _ => "INTERNAL",
+    }
+}
 
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
@@ -177,7 +227,7 @@ fn handle_external_generate(
         return;
     };
 
-    let (endpoint, _) = match normalize_base_url(&conn.base_url) {
+    let (endpoint, _) = match normalize_endpoint_url(&conn.base_url, conn.protocol) {
         Ok(u) => u,
         Err(msg) => {
             let err = serde_json::to_vec(&json!({ "error": { "code": 400, "message": msg } })).unwrap_or_default();
@@ -187,7 +237,13 @@ fn handle_external_generate(
     };
 
     let inner_req = envelope.get("request").unwrap_or(envelope);
-    let payload = match build_openai_request(inner_req, &conn, is_stream) {
+    let tool_schemas: ToolSchemas = extract_tool_schemas(inner_req);
+
+    let payload = match conn.protocol {
+        Protocol::OpenAi => build_openai_request(inner_req, &conn, is_stream),
+        Protocol::Anthropic => build_anthropic_request(inner_req, &conn, is_stream),
+    };
+    let payload = match payload {
         Ok(p) => p,
         Err(msg) => {
             let err = serde_json::to_vec(&json!({ "error": { "code": 400, "message": msg } })).unwrap_or_default();
@@ -199,22 +255,45 @@ fn handle_external_generate(
     let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut resp_opt = None;
     let mut last_err = String::new();
+    let mut last_status: u16 = 502;
+
     for attempt in 0..CONNECT_RETRIES {
-        let req = state
+        let mut req = state
             .agent
             .post(&endpoint)
             .set("Content-Type", "application/json")
-            .set("Accept", if is_stream { "text/event-stream" } else { "application/json" })
-            .set("Authorization", &format!("Bearer {}", conn.api_key));
+            .set("Accept", if is_stream { "text/event-stream" } else { "application/json" });
+        match conn.protocol {
+            Protocol::OpenAi => {
+                req = req.set("Authorization", &format!("Bearer {}", conn.api_key));
+            }
+            Protocol::Anthropic => {
+                req = req
+                    .set("x-api-key", &conn.api_key)
+                    .set("anthropic-version", ANTHROPIC_VERSION);
+            }
+        }
         match req.send_bytes(&payload_bytes) {
             Ok(r) => {
                 resp_opt = Some(r);
                 break;
             }
             Err(ureq::Error::Status(code, r)) => {
-                let msg = r.into_string().unwrap_or_default();
+                let raw_msg = r.into_string().unwrap_or_default();
+                if is_retryable_status(code) && attempt + 1 < CONNECT_RETRIES {
+                    let delay = retry_delay_ms(attempt, None);
+                    last_err = format!("Upstream HTTP {code}: {}", extract_readable_error(&raw_msg));
+                    last_status = code;
+                    std::thread::sleep(Duration::from_millis(delay));
+                    continue;
+                }
+                let msg = extract_readable_error(&raw_msg);
                 let err = serde_json::to_vec(&json!({
-                    "error": { "code": code, "message": format!("Upstream HTTP {code}: {msg}") }
+                    "error": {
+                        "code": code,
+                        "message": format!("Upstream HTTP {code}: {msg}"),
+                        "status": grpc_status_for_http(code)
+                    }
                 }))
                 .unwrap_or_default();
                 write_json(stream, code, &err);
@@ -223,7 +302,8 @@ fn handle_external_generate(
             Err(ureq::Error::Transport(t)) => {
                 last_err = t.to_string();
                 if attempt + 1 < CONNECT_RETRIES {
-                    std::thread::sleep(Duration::from_millis(500 * (1 << attempt)));
+                    let delay = retry_delay_ms(attempt, None);
+                    std::thread::sleep(Duration::from_millis(delay));
                 }
             }
         }
@@ -231,23 +311,36 @@ fn handle_external_generate(
 
     let Some(resp) = resp_opt else {
         let err = serde_json::to_vec(&json!({
-            "error": { "code": 502, "message": format!("Upstream unreachable: {last_err}") }
+            "error": {
+                "code": last_status,
+                "message": format!("Upstream unreachable: {last_err}"),
+                "status": grpc_status_for_http(last_status)
+            }
         }))
         .unwrap_or_default();
-        write_json(stream, 502, &err);
+        write_json(stream, last_status, &err);
         return;
     };
 
     if !is_stream {
         let text = resp.into_string().unwrap_or_default();
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            let mut tr = StreamTranslator::new();
-            let mut evs = tr.feed_data(&serde_json::to_string(&json!({
-                "choices": v.get("choices").cloned().unwrap_or_else(|| json!([])),
-                "usage": v.get("usage").cloned()
-            })).unwrap_or_default());
+            let mut evs = match conn.protocol {
+                Protocol::OpenAi => {
+                    let mut tr = StreamTranslator::with_schemas(tool_schemas);
+                    let mut e = tr.feed_data(&serde_json::to_string(&json!({
+                        "choices": v.get("choices").cloned().unwrap_or_else(|| json!([])),
+                        "usage": v.get("usage").cloned()
+                    })).unwrap_or_default());
+                    if e.is_empty() {
+                        e = tr.finish();
+                    }
+                    e
+                }
+                Protocol::Anthropic => vec![translate_unary(&v, &tool_schemas)],
+            };
             if evs.is_empty() {
-                evs = tr.finish();
+                evs.push(json!({}));
             }
             let body = evs
                 .first()
@@ -255,7 +348,12 @@ fn handle_external_generate(
                 .unwrap_or_else(|| b"{}".to_vec());
             write_json(stream, 200, &body);
         } else {
-            write_json(stream, 502, b"{\"error\":{\"code\":502,\"message\":\"Invalid upstream JSON\"}}");
+            let msg = extract_readable_error(&text);
+            let err = serde_json::to_vec(&json!({
+                "error": { "code": 502, "message": format!("Invalid upstream JSON: {msg}"), "status": "INTERNAL" }
+            }))
+            .unwrap_or_default();
+            write_json(stream, 502, &err);
         }
         return;
     }
@@ -264,25 +362,60 @@ fn handle_external_generate(
         return;
     }
     let mut reader = BufReader::new(resp.into_reader());
-    let mut translator = StreamTranslator::new();
     let mut line = String::new();
     let mut data_buf = String::new();
+    let mut event_type_buf = String::new();
+
+    let flush_frame = |data_str: &str,
+                       ev_type: &str,
+                       oai_tr: &mut StreamTranslator,
+                       ant_tr: &mut AnthropicStreamTranslator,
+                       out_stream: &mut TcpStream|
+     -> bool {
+        let evs = match conn.protocol {
+            Protocol::OpenAi => oai_tr.feed_data(data_str),
+            Protocol::Anthropic => ant_tr.feed_event(if ev_type.is_empty() { "message" } else { ev_type }, data_str),
+        };
+        for ev in evs {
+            if let Ok(s) = serde_json::to_string(&ev) {
+                if write_sse_event(out_stream, &s).is_err() {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    let mut oai_tr = StreamTranslator::with_schemas(tool_schemas.clone());
+    let mut ant_tr = AnthropicStreamTranslator::with_schemas(tool_schemas);
 
     loop {
         line.clear();
         let n = match reader.read_line(&mut line) {
             Ok(n) => n,
-            Err(_) => break,
+            Err(e) => {
+                let ev = json!({
+                    "error": {
+                        "code": 502,
+                        "message": format!("Upstream stream interrupted: {e}"),
+                        "status": "UNAVAILABLE"
+                    }
+                });
+                if let Ok(s) = serde_json::to_string(&ev) {
+                    let _ = write_sse_event(stream, &s);
+                }
+                break;
+            }
         };
         if n == 0 {
             if !data_buf.is_empty() {
-                for ev in translator.feed_data(&data_buf) {
-                    if let Ok(s) = serde_json::to_string(&ev) {
-                        let _ = write_sse_event(stream, &s);
-                    }
-                }
+                let _ = flush_frame(&data_buf, &event_type_buf, &mut oai_tr, &mut ant_tr, stream);
             }
-            for ev in translator.finish() {
+            let evs = match conn.protocol {
+                Protocol::OpenAi => oai_tr.finish(),
+                Protocol::Anthropic => ant_tr.finish(),
+            };
+            for ev in evs {
                 if let Ok(s) = serde_json::to_string(&ev) {
                     let _ = write_sse_event(stream, &s);
                 }
@@ -293,16 +426,14 @@ fn handle_external_generate(
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             if !data_buf.is_empty() {
-                let events = translator.feed_data(&data_buf);
-                data_buf.clear();
-                for ev in events {
-                    if let Ok(s) = serde_json::to_string(&ev) {
-                        if write_sse_event(stream, &s).is_err() {
-                            return;
-                        }
-                    }
+                if !flush_frame(&data_buf, &event_type_buf, &mut oai_tr, &mut ant_tr, stream) {
+                    return;
                 }
+                data_buf.clear();
+                event_type_buf.clear();
             }
+        } else if let Some(rest) = trimmed.strip_prefix("event:") {
+            event_type_buf = rest.strip_prefix(' ').unwrap_or(rest).trim().to_string();
         } else if let Some(rest) = trimmed.strip_prefix("data:") {
             let payload_part = rest.strip_prefix(' ').unwrap_or(rest);
             if !data_buf.is_empty() {

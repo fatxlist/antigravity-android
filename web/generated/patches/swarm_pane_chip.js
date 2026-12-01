@@ -12,8 +12,26 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
 
   var CHIP_ATTR = 'data-agy-swarm-chip';
   var STYLE_ID = 'agy-swarm-pane-chip-style';
+  var PREF_KEY = 'ag_swarm_chip_enabled';
   var scanPending = false;
   var openTimer = 0;
+
+  function isEnabled() {
+    try {
+      return !global.localStorage || global.localStorage.getItem(PREF_KEY) !== 'false';
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function setEnabled(next) {
+    var val = next ? 'true' : 'false';
+    try {
+      if (global.localStorage) global.localStorage.setItem(PREF_KEY, val);
+    } catch (_) {}
+    syncChip();
+    return isEnabled();
+  }
 
   function ensureStyles(doc) {
     if (!doc || !doc.createElement) return;
@@ -198,13 +216,17 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
     var doc = global.document;
     if (!doc || !doc.body) return;
     ensureStyles(doc);
+    var existing = doc.querySelector('[' + CHIP_ATTR + '="true"]');
+    if (!isEnabled()) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
 
     var inConvo = Boolean(
       doc.querySelector('[data-agent-composer-root]') ||
       doc.querySelector('[data-testid="mobile-toggle-aux-sidebar"]') ||
       doc.querySelector('[data-testid="toggle-aux-sidebar"]')
     );
-    var existing = doc.querySelector('[' + CHIP_ATTR + '="true"]');
     if (!inConvo) {
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
       return;
@@ -237,11 +259,16 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
       obs.observe(root, { childList: true, subtree: true });
     }
   }
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('agy:swarm-chip-pref', scheduleSync);
+  }
   scheduleSync();
 
   global.__agSwarmPaneChip = {
     openSwarmPane: openSwarmPane,
-    isMounted: isMounted
+    isMounted: isMounted,
+    isEnabled: isEnabled,
+    setEnabled: setEnabled
   };
 }
 

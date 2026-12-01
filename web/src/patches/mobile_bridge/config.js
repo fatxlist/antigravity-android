@@ -16,6 +16,7 @@ var doc = global.document;
 var STORAGE_KEYS = {
   desktopMode: 'ag_desktop_mode',
   extraKeys: 'ag_extra_keys_visible',
+  enterNewlineDesktop: 'ag_enter_newline_desktop',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -33,6 +34,8 @@ var state = {
   voiceDeliveries: 0,
   imagePastes: 0,
   pasteInterceptorInstalled: false,
+  composerExpanded: false,
+  desktopErgonomicsInstalled: false,
   dictating: false,
   voiceInterim: '',
   voiceServiceActive: false,
@@ -127,6 +130,16 @@ function setExtraKeysState(visible) {
     try { console.warn('[agMobileBridge] setExtraKeysVisible failed:', e); } catch (_) {}
   }
   return false;
+}
+
+function getEnterNewlineDesktopState() {
+  return readStorage(STORAGE_KEYS.enterNewlineDesktop) === 'true';
+}
+
+function setEnterNewlineDesktopState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.enterNewlineDesktop, next ? 'true' : 'false');
+  return next;
 }
 
 function normalizeLocalPreviewUrl(raw) {

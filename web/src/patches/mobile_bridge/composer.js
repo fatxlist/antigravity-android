@@ -257,3 +257,114 @@ function insertTextIntoEditable(el, text, separatorIfNonEmpty) {
   }
   return insertIntoContentEditable(el, text, separatorIfNonEmpty);
 }
+
+function findComposerHost(el) {
+  var target = el || findComposer();
+  if (!target) return null;
+  if (target.closest) {
+    var root = target.closest('[data-agent-composer-root], [data-testid="agent-input-box"]');
+    if (root) return root;
+  }
+  return target.parentNode || target;
+}
+
+function toggleComposerExpand(forceState) {
+  var next = typeof forceState === 'boolean' ? forceState : !state.composerExpanded;
+  state.composerExpanded = next;
+  var host = findComposerHost();
+  if (host && host.classList) {
+    if (next) host.classList.add('ag-mb-composer-expanded');
+    else host.classList.remove('ag-mb-composer-expanded');
+  }
+  var btn = doc ? doc.getElementById('ag-mb-composer-expand-btn') : null;
+  if (btn) {
+    btn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    btn.textContent = next ? '\u2922' : '\u2921';
+    btn.setAttribute('aria-label', next ? 'Collapse composer' : 'Expand composer');
+  }
+  return next;
+}
+
+function ensureComposerExpandButton() {
+  if (!doc || !doc.body) return;
+  var comp = findComposer();
+  if (!comp) return;
+  var host = findComposerHost(comp);
+  if (!host || typeof host.appendChild !== 'function') return;
+  var existing = doc.getElementById('ag-mb-composer-expand-btn');
+  if (existing && existing.isConnected) return;
+  ensureBridgeStyles();
+  var btn = doc.createElement('button');
+  btn.id = 'ag-mb-composer-expand-btn';
+  btn.type = 'button';
+  btn.setAttribute('data-ag-mobile-bridge', 'true');
+  btn.setAttribute('data-ag-composer-expand', 'true');
+  btn.setAttribute('aria-pressed', state.composerExpanded ? 'true' : 'false');
+  btn.setAttribute('aria-label', state.composerExpanded ? 'Collapse composer' : 'Expand composer');
+  btn.textContent = state.composerExpanded ? '\u2922' : '\u2921';
+  btn.addEventListener('click', function (ev) {
+    if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    toggleComposerExpand();
+  });
+  host.appendChild(btn);
+}
+
+function installDesktopComposerErgonomics() {
+  if (state.desktopErgonomicsInstalled || !doc || typeof doc.addEventListener !== 'function') return;
+  state.desktopErgonomicsInstalled = true;
+  ensureComposerExpandButton();
+
+  doc.addEventListener('keydown', function (ev) {
+    if (!ev || ev.key !== 'Enter' || ev.shiftKey || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (!getDesktopModeState() || !getEnterNewlineDesktopState()) return;
+    var t = ev.target;
+    if (!t || !isEditableElement(t)) return;
+    if (String(t.tagName || '').toUpperCase() === 'INPUT') return;
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    insertTextIntoEditable(t, '\n', '');
+  }, true);
+
+  doc.addEventListener('click', function (ev) {
+    if (!getDesktopModeState() || !ev || !ev.target) return;
+    var t = ev.target;
+    if (isOwnBridgeElement(t) || isEditableElement(t)) return;
+    var inDialog = t.closest && t.closest('[role="dialog"], [role="alertdialog"], [data-testid*="permission"], [data-testid*="confirm"], [data-testid*="approval"]');
+    if (!inDialog) return;
+    if (typeof global.__agSuppressComposerFocus === 'function') {
+      global.__agSuppressComposerFocus(900);
+    }
+    setTimeout(function () {
+      try {
+        var active = doc.activeElement;
+        if (active && isEditableElement(active) && typeof active.blur === 'function') {
+          active.blur();
+        }
+      } catch (_) {}
+    }, 0);
+  }, true);
+}
+
+function handleDesktopMutationErgonomics(mutations) {
+  if (!state.desktopErgonomicsInstalled) return;
+  if (getDesktopModeState() && Array.isArray(mutations)) {
+    for (var i = 0; i < mutations.length; i++) {
+      var rem = mutations[i].removedNodes;
+      if (!rem) continue;
+      for (var j = 0; j < rem.length; j++) {
+        var n = rem[j];
+        if (n && n.nodeType === 1 && n.matches &&
+            (n.matches('[role="dialog"], [role="alertdialog"]') ||
+             (n.querySelector && n.querySelector('[role="dialog"], [role="alertdialog"]')))) {
+          if (typeof global.__agSuppressComposerFocus === 'function') {
+            global.__agSuppressComposerFocus(900);
+          }
+          break;
+        }
+      }
+    }
+  }
+}

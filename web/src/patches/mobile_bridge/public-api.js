@@ -61,6 +61,7 @@ function installMobileBridge() {
   installMicrophonePermissionShim();
   installClipboardImageInterceptor();
   installPathClickInterceptor();
+  installDesktopComposerErgonomics();
   installFocusTracking();
   mountQuickControls();
   // Drain any payload stashed by native before mobile_bridge.js executed.
@@ -112,6 +113,10 @@ global.__agMobileBridge = {
   setDesktopMode: setDesktopModeState,
   isExtraKeysVisible: getExtraKeysState,
   setExtraKeysVisible: setExtraKeysState,
+  isEnterNewlineDesktop: getEnterNewlineDesktopState,
+  setEnterNewlineDesktop: setEnterNewlineDesktopState,
+  toggleComposerExpand: toggleComposerExpand,
+  isComposerExpanded: function () { return !!state.composerExpanded; },
   openLocalPreview: triggerLocalPreview,
   openRemotePortal: triggerRemotePortal,
   startVoiceDictation: startNativeVoiceDictation,

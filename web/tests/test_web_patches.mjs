@@ -2001,6 +2001,29 @@ function createMockDom() {
   ctx.globalThis = ctx;
   vm.runInContext(extCode, ctx);
   assert.equal(typeof ctx.__agExternalModels?.Panel, 'function', 'external_models.js must export __agExternalModels.Panel');
+  assert.equal(typeof ctx.__agExternalModels?.matchModelCatalog, 'function', 'external_models.js must export matchModelCatalog');
+  const matchCatalog = ctx.__agExternalModels.matchModelCatalog;
+  const claude = matchCatalog('claude-sonnet-4-5');
+  assert.equal(claude?.protocol, 'anthropic');
+  assert.equal(claude?.supportsImages, true);
+  assert.equal(claude?.promptCaching, true);
+  const dsChat = matchCatalog('deepseek-chat');
+  assert.equal(dsChat?.protocol, 'openai');
+  assert.equal(dsChat?.thinking, false);
+  assert.equal(dsChat?.supportsImages, false);
+  assert.equal(matchCatalog('deepseek-reasoner')?.thinking, true);
+  const gpt4o = matchCatalog('gpt-4o');
+  assert.equal(gpt4o?.protocol, 'openai');
+  assert.equal(gpt4o?.supportsImages, true);
+  assert.equal(gpt4o?.thinking, false);
+  assert.equal(matchCatalog('qwen-max')?.supportsImages, false);
+  assert.equal(matchCatalog('qwen-vl-max')?.supportsImages, true);
+  assert.equal(matchCatalog('kimi-k2')?.supportsImages, false);
+  assert.equal(matchCatalog('glm-4.6')?.supportsImages, false);
+  const orClaude = matchCatalog('anthropic/claude-3.7-sonnet');
+  assert.equal(orClaude?.protocol, 'openai');
+  assert.equal(orClaude?.baseUrl, 'https://openrouter.ai/api/v1');
+  assert.equal(orClaude?.supportsImages, true);
 
   // Graceful drift test: patch_main.py must succeed even when Model Quota anchor is absent
   const tmpDrift = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drift-'));
@@ -2117,4 +2140,156 @@ function createMockDom() {
     fs.rmSync(tmpSynth, { recursive: true, force: true });
   }
   console.log('test Stage 1 & 2 main.js patches: OK');
+}
+
+// ---------------------------------------------------------------------------
+// Stage 4: Desktop Ergonomics, Chat Ergonomics, Generative UI, i18n, QoL
+// ---------------------------------------------------------------------------
+{
+  // 4.1 Desktop Mode Enter = Newline (IME-safe) + expand + focus suppression
+  const { windowObj, document, body, MockEvent } = createMockDom();
+  const store = new Map();
+  windowObj.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+  };
+  windowObj.HTMLElement = windowObj.HTMLInputElement || function () {};
+  windowObj.Android = { isDesktopMode: () => true, isExtraKeysVisible: () => false };
+  const webOptCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  vm.runInNewContext(webOptCode, windowObj);
+  assert.equal(typeof windowObj.__agSuppressComposerFocus, 'function', '__agSuppressComposerFocus must be exported');
+
+  const compHost = document.createElement('div');
+  compHost.setAttribute('data-agent-composer-root', '');
+  const ta = document.createElement('textarea');
+  ta.value = 'hello';
+  ta.selectionStart = 5;
+  ta.selectionEnd = 5;
+  compHost.appendChild(ta);
+  body.appendChild(compHost);
+
+  const mbCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'mobile_bridge.js'), 'utf8');
+  vm.runInNewContext(mbCode, windowObj);
+  windowObj.__agMobileBridge.setEnterNewlineDesktop(true);
+  assert.equal(windowObj.__agMobileBridge.isEnterNewlineDesktop(), true);
+
+  let prevented = false;
+  document.dispatchEvent(Object.assign(new MockEvent('keydown', { cancelable: true }), {
+    key: 'Enter', target: ta, isComposing: true, keyCode: 13,
+    preventDefault() { prevented = true; }
+  }));
+  assert.equal(prevented, false, 'IME isComposing Enter must not be intercepted');
+
+  document.dispatchEvent(Object.assign(new MockEvent('keydown', { cancelable: true }), {
+    key: 'Enter', target: ta, isComposing: false, keyCode: 229,
+    preventDefault() { prevented = true; }
+  }));
+  assert.equal(prevented, false, 'IME keyCode 229 Enter must not be intercepted');
+
+  document.dispatchEvent(Object.assign(new MockEvent('keydown', { cancelable: true }), {
+    key: 'Enter', target: ta, ctrlKey: true, isComposing: false, keyCode: 13,
+    preventDefault() { prevented = true; }
+  }));
+  assert.equal(prevented, false, 'Ctrl+Enter must not be intercepted');
+
+  document.dispatchEvent(Object.assign(new MockEvent('keydown', { cancelable: true }), {
+    key: 'Enter', target: ta, isComposing: false, keyCode: 13,
+    preventDefault() { prevented = true; }
+  }));
+  assert.equal(prevented, true, 'Desktop Mode plain Enter must preventDefault and insert newline');
+  assert.equal(ta.value, 'hello\n');
+
+  assert.equal(windowObj.__agMobileBridge.toggleComposerExpand(), true);
+  assert.equal(windowObj.__agMobileBridge.isComposerExpanded(), true);
+
+  // 4.2 Generative UI main.js unlock + swarm_pane_chip toggle + chat_ergonomics
+  const mainJsPath = path.join(GEN_DIR, 'main.js');
+  if (fs.existsSync(mainJsPath)) {
+    const patchedMain = fs.readFileSync(mainJsPath, 'utf8');
+    assert.ok(patchedMain.includes('generativeUi:{feature:{enabled:!0}'), 'main.js must unlock generativeUi');
+  }
+
+  const swarmCtx = createMockDom();
+  const sStore = new Map();
+  swarmCtx.windowObj.localStorage = {
+    getItem: (k) => (sStore.has(k) ? sStore.get(k) : null),
+    setItem: (k, v) => sStore.set(k, String(v)),
+  };
+  const sideToggle = swarmCtx.document.createElement('button');
+  sideToggle.setAttribute('data-testid', 'mobile-toggle-aux-sidebar');
+  sideToggle.isConnected = true;
+  sideToggle.getBoundingClientRect = () => ({ width: 24, height: 24 });
+  swarmCtx.body.insertBefore = (el) => swarmCtx.body.appendChild(el);
+  swarmCtx.body.appendChild(sideToggle);
+  sideToggle.parentElement = swarmCtx.body;
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'swarm_pane_chip.js'), 'utf8'), swarmCtx.windowObj);
+  assert.equal(swarmCtx.windowObj.__agSwarmPaneChip.isEnabled(), true);
+  assert.equal(swarmCtx.windowObj.__agSwarmPaneChip.setEnabled(false), false);
+  assert.equal(swarmCtx.windowObj.__agSwarmPaneChip.isMounted(), false);
+  assert.equal(swarmCtx.windowObj.__agSwarmPaneChip.setEnabled(true), true);
+  assert.equal(swarmCtx.windowObj.__agSwarmPaneChip.isMounted(), true);
+
+  const ergoCtx = createMockDom();
+  const errTurn = ergoCtx.document.createElement('div');
+  errTurn.setAttribute('role', 'article');
+  errTurn.setAttribute('aria-label', 'Agent response');
+  errTurn.textContent = 'Upstream unreachable: quota exceeded';
+  ergoCtx.body.appendChild(errTurn);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'chat_ergonomics.js'), 'utf8'), ergoCtx.windowObj);
+  ergoCtx.windowObj.__agChatErgonomics.scanNow();
+  assert.ok(errTurn.querySelector('[data-testid="agy-ergo-copy"]'), 'Errored turn must get Copy button');
+  assert.ok(errTurn.querySelector('[data-testid="agy-ergo-edit-retry"]'), 'Errored turn must get Edit & Retry button');
+  assert.ok(errTurn.querySelector('[data-testid="agy-ergo-new-branch"]'), 'Agent turn must get New Branch button');
+  const branchPrompt = ergoCtx.windowObj.__agChatErgonomics.buildBranchPrompt([
+    { role: 'user', text: 'First question' },
+    { role: 'assistant', text: 'First answer' }
+  ], 500);
+  assert.ok(branchPrompt.includes('[User]\nFirst question') && branchPrompt.includes('[Assistant]\nFirst answer'));
+
+  // 4.3 i18n EN / RU / ZH without touching chat content or code
+  const i18nCtx = createMockDom();
+  const iStore = new Map();
+  i18nCtx.windowObj.localStorage = {
+    getItem: (k) => (iStore.has(k) ? iStore.get(k) : null),
+    setItem: (k, v) => iStore.set(k, String(v)),
+  };
+  const chromeBtn = i18nCtx.document.createElement('button');
+  chromeBtn.textContent = 'Settings';
+  const codeNode = i18nCtx.document.createElement('code');
+  codeNode.textContent = 'Settings';
+  const msgNode = i18nCtx.document.createElement('div');
+  msgNode.setAttribute('data-turn-content', '');
+  msgNode.textContent = 'Settings';
+  i18nCtx.body.appendChild(chromeBtn);
+  i18nCtx.body.appendChild(codeNode);
+  i18nCtx.body.appendChild(msgNode);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'i18n.js'), 'utf8'), i18nCtx.windowObj);
+  i18nCtx.windowObj.__agI18n.setLocale('ru');
+  assert.equal(chromeBtn.textContent, 'Настройки');
+  assert.equal(codeNode.textContent, 'Settings', 'i18n must never translate <code>');
+  assert.equal(msgNode.textContent, 'Settings', 'i18n must never translate chat content');
+  i18nCtx.windowObj.__agI18n.setLocale('zh');
+  assert.equal(chromeBtn.textContent, '设置');
+  i18nCtx.windowObj.__agI18n.setLocale('en');
+  assert.equal(chromeBtn.textContent, 'Settings');
+
+  // 4.4 paths.js skips source files & viewport.js adds foldable CSS
+  const pathCtx = createMockDom();
+  pathCtx.windowObj.Android = {
+    isDesktopMode: () => false,
+    isExtraKeysVisible: () => false,
+    getMicrophonePermissionState: () => 'granted',
+  };
+  const srcLink = pathCtx.document.createElement('a');
+  srcLink.setAttribute('href', 'file:///storage/emulated/0/proj/Main.java#L12');
+  srcLink.textContent = 'Main.java';
+  pathCtx.body.appendChild(srcLink);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'mobile_bridge.js'), 'utf8'), pathCtx.windowObj);
+  pathCtx.document.dispatchEvent(Object.assign(new pathCtx.MockEvent('click', { cancelable: true }), { target: srcLink }));
+  assert.equal(pathCtx.document.getElementById('ag-mb-path-card'), null, 'Source file link must defer to native viewer');
+
+  const foldCss = document.getElementById('agy-foldable-css');
+  assert.ok(foldCss && foldCss.textContent.includes('max-width: 420px') && foldCss.textContent.includes('max-width: 360px'));
+
+  console.log('test Stage 4 patches: OK');
 }

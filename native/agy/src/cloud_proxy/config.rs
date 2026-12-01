@@ -9,6 +9,31 @@ pub const DEFAULT_CONTEXT_TOKENS: u64 = 128_000;
 pub const MIN_CONTEXT_TOKENS: u64 = 8_000;
 pub const MAX_CONTEXT_TOKENS: u64 = 10_000_000;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 8_192;
+pub const DEFAULT_COMPACT_THRESHOLD_TOKENS: u64 = 0;
+pub const MIN_COMPACT_THRESHOLD_TOKENS: u64 = 4_000;
+pub const DEFAULT_KEEP_RECENT_MESSAGES: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    OpenAi,
+    Anthropic,
+}
+
+impl Protocol {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("anthropic") => Protocol::Anthropic,
+            _ => Protocol::OpenAi,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Protocol::OpenAi => "openai",
+            Protocol::Anthropic => "anthropic",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ExternalModelsConfig {
@@ -30,6 +55,11 @@ pub struct ConnectionConfig {
     pub max_output_tokens: u64,
     pub roles: Vec<String>,
     pub thinking: bool,
+    pub protocol: Protocol,
+    pub supports_images: bool,
+    pub prompt_caching: bool,
+    pub compact_threshold_tokens: u64,
+    pub keep_recent_messages: usize,
 }
 
 impl ConnectionConfig {
@@ -42,7 +72,7 @@ impl ConnectionConfig {
             && !self.id.trim().is_empty()
             && !self.model.trim().is_empty()
             && !self.api_key.trim().is_empty()
-            && normalize_base_url(&self.base_url).is_ok()
+            && normalize_endpoint_url(&self.base_url, self.protocol).is_ok()
     }
 
     pub fn allows_role(&self, role: &str) -> bool {
@@ -100,8 +130,8 @@ pub fn is_private_host(host: &str) -> bool {
     !bare.contains('.') || bare.ends_with(".local") || bare.ends_with(".internal") || bare.ends_with(".home.arpa")
 }
 
-/// Validates baseUrl and returns `(chat_completions_url, host_display)`.
-pub fn normalize_base_url(raw: &str) -> Result<(String, String), String> {
+/// Validates baseUrl and returns `(endpoint_url, host_display)`.
+pub fn normalize_endpoint_url(raw: &str, protocol: Protocol) -> Result<(String, String), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("baseUrl is required".to_string());
@@ -137,14 +167,33 @@ pub fn normalize_base_url(raw: &str) -> Result<(String, String), String> {
     }
 
     let clean_path = path.trim_end_matches('/');
-    let endpoint = if clean_path.ends_with("/chat/completions") {
-        format!("{scheme}://{authority}{clean_path}")
-    } else if clean_path.is_empty() {
-        format!("{scheme}://{authority}/v1/chat/completions")
-    } else {
-        format!("{scheme}://{authority}{clean_path}/chat/completions")
+    let endpoint = match protocol {
+        Protocol::OpenAi => {
+            if clean_path.ends_with("/chat/completions") {
+                format!("{scheme}://{authority}{clean_path}")
+            } else if clean_path.is_empty() {
+                format!("{scheme}://{authority}/v1/chat/completions")
+            } else {
+                format!("{scheme}://{authority}{clean_path}/chat/completions")
+            }
+        }
+        Protocol::Anthropic => {
+            if clean_path.ends_with("/messages") {
+                format!("{scheme}://{authority}{clean_path}")
+            } else if clean_path.is_empty() {
+                format!("{scheme}://{authority}/v1/messages")
+            } else if clean_path.ends_with("/v1") {
+                format!("{scheme}://{authority}{clean_path}/messages")
+            } else {
+                format!("{scheme}://{authority}{clean_path}/v1/messages")
+            }
+        }
     };
     Ok((endpoint, host_only.to_string()))
+}
+
+pub fn normalize_base_url(raw: &str) -> Result<(String, String), String> {
+    normalize_endpoint_url(raw, Protocol::OpenAi)
 }
 
 pub fn parse_config_str(raw: &str) -> Result<ExternalModelsConfig, String> {
@@ -173,6 +222,24 @@ pub fn parse_config_str(raw: &str) -> Result<ExternalModelsConfig, String> {
                 .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
                 .clamp(256, ctx / 2);
             let thinking = item.get("thinking").and_then(Value::as_bool).unwrap_or(false);
+            let protocol = Protocol::parse(item.get("protocol").and_then(Value::as_str));
+            let supports_images = item.get("supportsImages").and_then(Value::as_bool).unwrap_or(false);
+            let prompt_caching = item.get("promptCaching").and_then(Value::as_bool).unwrap_or(false);
+            let compact_threshold_tokens = item
+                .get("compactThresholdTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_COMPACT_THRESHOLD_TOKENS);
+            let compact_threshold_tokens = if compact_threshold_tokens > 0 {
+                compact_threshold_tokens.clamp(MIN_COMPACT_THRESHOLD_TOKENS, MAX_CONTEXT_TOKENS)
+            } else {
+                0
+            };
+            let keep_recent_messages = item
+                .get("keepRecentMessages")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(DEFAULT_KEEP_RECENT_MESSAGES)
+                .clamp(2, 64);
             let roles = match item.get("roles").and_then(Value::as_array) {
                 Some(r) => r.iter().filter_map(Value::as_str).map(ToString::to_string).collect(),
                 None => vec!["executor".to_string(), "orchestrator".to_string()],
@@ -189,6 +256,11 @@ pub fn parse_config_str(raw: &str) -> Result<ExternalModelsConfig, String> {
                 max_output_tokens: max_out,
                 roles,
                 thinking,
+                protocol,
+                supports_images,
+                prompt_caching,
+                compact_threshold_tokens,
+                keep_recent_messages,
             });
         }
     }
