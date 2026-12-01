@@ -71,7 +71,12 @@ if [ "$HOST_TRIPLE" = "$TARGET" ]; then
 else
     NDK_CLANG="$(find_ndk_clang || true)"
     [ -n "$NDK_CLANG" ] || fail_or_warn "Android NDK linker aarch64-linux-android24-clang not found"
+    NDK_BIN_DIR="$(dirname "$NDK_CLANG")"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_CLANG"
+    export CC_aarch64_linux_android="$NDK_CLANG"
+    [ -x "$NDK_BIN_DIR/llvm-ar" ] && export AR_aarch64_linux_android="$NDK_BIN_DIR/llvm-ar"
+    [ -x "$NDK_BIN_DIR/llvm-ranlib" ] && export RANLIB_aarch64_linux_android="$NDK_BIN_DIR/llvm-ranlib"
+    export CFLAGS_aarch64_linux_android="${CFLAGS_aarch64_linux_android:--march=armv8-a}"
     echo "[*] Cross-compiling native agy ($HOST_TRIPLE -> $TARGET, linker=$NDK_CLANG)..."
 fi
 
