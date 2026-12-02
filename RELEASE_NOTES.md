@@ -1,4 +1,4 @@
-# Antigravity for Android v2.10.0
+# Antigravity for Android v2.10.1
 
 ## Пакеты релиза
 
@@ -9,10 +9,10 @@
 
 ---
 
-## Что нового (v2.10.0)
+## Что нового (v2.10.1)
 
-* **Ядро v2.37.0 и окружение:** обновление ядра и веба до `v2.37.0`, поддержка разделённого Termux-пакета `npm`, dockerless GitHub MCP (`agy-mcp-github`) с автомиграцией и диагностика PTY/Node для Android 17 в `DoctorHandler`.
-* **Авто-фэйловер аккаунтов:** автоматическое переключение на запасной аккаунт при HTTP 429 / исчерпании квоты с cooldown и защитой от циклов.
-* **Нативный Rust-мультиколл (`agy`):** перенос `agy-plugin-env`, `agy-git-credential`, `runtime/bin`-мостов (относительные симлинки, `BRIDGE_FORMAT = 9`), stdio MCP-серверов (`android`, `browser`, `github` с Keep-Alive `GatewayClient`), `agy-daemon` (`inotify` + `poll`), `pkg-core` (интеграция в `pkg` с fallback при `AGY_DISABLE_NATIVE=1`) и параллельный `fix-paths --normalize-crlf`.
-* **CloudCode Proxy:** фиксация upstream `CLOUDCODE_DAILY`, 2x транспортных ретрая и отключение протухающего upstream-пула соединений; быстрый байпас `memchr::memmem`, пул из 16 воркеров, входящий HTTP/1.1 Keep-Alive и `opt-level = "s"`.
-* **Производительность WebView и Java-хоста:** единый `window.__AG_DOM_HUB__` (`MutationObserver` + rAF) для 7 патчей, ленивые словари RU/ZH и инкрементальный обход `i18n`; потоковая распаковка bootstrap с `DigestInputStream`, расширенный кэш `LocalAssetServer` (256 KiB / 4 MiB), Keep-Alive в `SystemGatewayServer`, zero-alloc `CoreEventWatcher` и 256 KiB `IoUtil.pipe`.
+* **Стабильность Android-хоста и Doze:** бесшовный WakeLock bridge при пробуждении из Doze до захвата lease сервисом, ограниченный `ThreadPoolExecutor` и лимит keep-alive в `SystemGatewayServer`, исправление deadlock в `ProcessUtils.drainAndWait`, лимиты таймаутов в `PowerHandler` и `ExecHandler`, ограниченный `wifiLock` в `VoiceForegroundService`, LRU-кеш портов/cookies в `LoopbackSidecarProxy`, безопасное чтение хвоста логов (`RandomAccessFile`), атомарная запись с `0600` до записи байтов в `AtomicFileWriter` и сохранение рабочего DNS при сетевых переходах.
+* **Надежность WebView и стриминга:** корректный порядок загрузки `bridge.core.js` до патчей, сохранение патча `EventTarget.prototype.addEventListener`, устранение цикла переподключений при синтетическом `online`, очистка `AbortSignal`-подписчиков, детектирование `grpc-status: 8` в gRPC-Web trailers, защита от ложного сброса кеша авторизации при сетевых сбоях и фильтрация шума `ResizeObserver loop`.
+* **CloudCode Proxy и ARMv8.0-A LSE:** таймауты чтения/записи и лимиты SSE-строк/фреймов, защита от переполнения при chunked-декодировании и лимит блоков Anthropic, возврат пула idle-соединений (`16`/`8`) с мгновенным повтором на протухшем сокете, склейка SSE-событий в один `write_all`, профиль релиза `opt-level = 3`; исправления эмуляции 128-bit LL/SC, декодирования `LDAPR`/`FCMLA`, thread-safe `sigaction` и запрет outline-atomics в `liblse_compat`.
+* **Ускорение старта, MCP, I/O-шины и Swarm UI:** кеширование порта в `RuntimeConfig`, pinned TLS и устранение busy-spin в `CoreReadyProbe`, маркеры версии в `OnboardingSeeder` и `CoreInstaller`, распаковка runtime по `manifest.json`, POSIX-совместимый `05-plugin-env.sh`, in-process резолвер токенов с mtime-кешем в `agy-mcp-github`, персистентный `O_RDWR` FIFO и параллельная отправка в `EventBroker`, защита от deadlock при запуске FIFO в `start_core.sh`, остановка фонового поллинга в скрытом Swarm Board.
+* **Сборка и размер APK:** флаг `--release` для D8, дедупликация 2+ МБ дубликата `bin/agy` в `assets/env` с синхронизацией в `EnvInstaller`, очистка `README.md`/`__pycache__`/`*.pyc` из ассетов, хранение `.mp3`/`.deb`/`.webp`/`.woff2` без повторного сжатия и многопоточный deflate в `align.py`.
