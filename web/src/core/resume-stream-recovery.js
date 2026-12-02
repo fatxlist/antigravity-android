@@ -13,6 +13,7 @@ var reconnectAttempt = 0;
 var MAX_RECONNECT_ATTEMPTS = 12;
 var INITIAL_RECONNECT_MS = 1500;
 var MAX_RECONNECT_MS = 12000;
+var dispatchingSyntheticOnline = false;
 
 var origSetTimeout = typeof global.setTimeout === 'function' ? global.setTimeout.bind(global) : setTimeout;
 var origClearTimeout = typeof global.clearTimeout === 'function' ? global.clearTimeout.bind(global) : clearTimeout;
@@ -72,6 +73,8 @@ function scheduleReconnectAttempt() {
     triggerStreamRecovery('net-reconnect', true);
     if (reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
       scheduleReconnectAttempt();
+    } else {
+      updateNetBanner('warn', 'Connection offline — waiting for network\u2026');
     }
   }, delay);
 }
@@ -127,7 +130,13 @@ function triggerStreamRecovery(reason, force) {
         }
       });
     }
-    try { if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('online')); } catch (e) {}
+    dispatchingSyntheticOnline = true;
+    try {
+      if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('online'));
+    } catch (e) {
+    } finally {
+      dispatchingSyntheticOnline = false;
+    }
     try { if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('focus')); } catch (e) {}
   } catch (e) { warn('triggerStreamRecovery', e); }
 }
@@ -146,7 +155,10 @@ try {
       triggerStreamRecovery('agy:host-resume', true);
     });
     bindTarget('offline', notifyNetworkFailure);
-    bindTarget('online', notifyNetworkSuccess);
+    bindTarget('online', function () {
+      if (dispatchingSyntheticOnline) return;
+      notifyNetworkSuccess();
+    });
   }
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener('visibilitychange', function () {
@@ -249,7 +261,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
         b3 = head[3];
         b4 = head[4];
       }
-      if ((b0 & ~0x03) !== 0) {
+      if ((b0 & ~0x83) !== 0) {
         disableSniffing();
         return;
       }
@@ -263,7 +275,15 @@ function wrapStreamingFetch(origFetch, url, opts) {
       if (!buf) return;
       if ((b0 & 0x01) === 0 && len > 2) {
         var slice = buf.subarray(5, 5 + len);
-        if (slice[0] === 123) {
+        if ((b0 & 0x80) !== 0) {
+          var trailerText = textDecoder.decode(slice);
+          if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText) && typeof global.__agQuotaDetected === 'function') {
+            var gm = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
+            var qmsg = gm ? gm[1].trim() : 'Quota exceeded';
+            try { qmsg = decodeURIComponent(qmsg); } catch (_) {}
+            global.__agQuotaDetected({ code: 'resource_exhausted', message: qmsg || 'Quota exceeded' });
+          }
+        } else if (slice[0] === 123) {
           var jsonStr = textDecoder.decode(slice);
           dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
         }
@@ -352,6 +372,26 @@ function wrapStreamingFetch(origFetch, url, opts) {
     } catch (_) {}
   }
 
+  var cleanedUp = false;
+  function cleanupStream(flushSniff) {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (flushSniff && !sniffDisabled && pendingSniffQueue.length > 0) {
+      flushSniffQueue();
+    }
+    activeStreamClosers.delete(entry);
+    if (callerSignal && typeof callerSignal.removeEventListener === 'function') {
+      try { callerSignal.removeEventListener('abort', onCallerAbort); } catch (_) {}
+    }
+    if (sniffTimer) {
+      try { origClearTimeout(sniffTimer); } catch (_) {}
+      sniffTimer = 0;
+    }
+    pendingSniffQueue.length = 0;
+    sniffChunks = [];
+    sniffLen = 0;
+  }
+
   function resolveResumeOnce() {
     if (resolveResume) {
       var r = resolveResume;
@@ -361,7 +401,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
   }
 
   function onCallerAbort() {
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     if (streamCtrl) {
       try { streamCtrl.abort(callerSignal && callerSignal.reason); } catch (e) {}
     }
@@ -370,7 +410,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   function closeOnResume() {
     closedByResume = true;
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     resolveResumeOnce();
     if (realReader) {
       try { realReader.cancel('agy:host-resume'); } catch (e) {}
@@ -402,6 +442,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   return origFetch(url, fetchOpts).then(function (response) {
     if (!response || !response.body || typeof response.body.getReader !== 'function' || typeof ReadableStream === 'undefined') {
+      cleanupStream(false);
       return response;
     }
     var realBody = response.body;
@@ -411,19 +452,20 @@ function wrapStreamingFetch(origFetch, url, opts) {
       },
       pull: function (controller) {
         if (closedByResume) {
+          cleanupStream(false);
           controller.close();
           return Promise.resolve();
         }
         return Promise.race([realReader.read(), resumeInterrupter]).then(function (res) {
           if (!res || res.done || closedByResume) {
-            activeStreamClosers.delete(entry);
+            cleanupStream(!closedByResume);
             controller.close();
           } else {
             controller.enqueue(res.value);
             enqueueSniffChunk(res.value);
           }
         }).catch(function (err) {
-          activeStreamClosers.delete(entry);
+          cleanupStream(false);
           if (closedByResume) {
             controller.close();
           } else {
@@ -432,7 +474,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
         });
       },
       cancel: function (reason) {
-        activeStreamClosers.delete(entry);
+        cleanupStream(false);
         if (realReader) {
           try { return realReader.cancel(reason); } catch (e) {}
         }
@@ -455,7 +497,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
       return response;
     }
   }).catch(function (err) {
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     throw err;
   });
 }

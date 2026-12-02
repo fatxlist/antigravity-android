@@ -49,7 +49,9 @@ public final class RishExecutor {
         Thread drainThread = null;
         try {
             process = pb.start();
+            try { process.getOutputStream().close(); } catch (Exception ignored) {}
             final InputStream in = process.getInputStream();
+            final Object bufLock = new Object();
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final boolean[] truncated = new boolean[]{false};
             drainThread = new Thread(new Runnable() {
@@ -59,15 +61,17 @@ public final class RishExecutor {
                     try {
                         int n;
                         while ((n = in.read(buf)) != -1) {
-                            int remaining = MAX_OUTPUT_BYTES - out.size();
-                            if (remaining > 0) {
-                                int toWrite = Math.min(n, remaining);
-                                out.write(buf, 0, toWrite);
-                                if (toWrite < n) {
+                            synchronized (bufLock) {
+                                int remaining = MAX_OUTPUT_BYTES - out.size();
+                                if (remaining > 0) {
+                                    int toWrite = Math.min(n, remaining);
+                                    out.write(buf, 0, toWrite);
+                                    if (toWrite < n) {
+                                        truncated[0] = true;
+                                    }
+                                } else {
                                     truncated[0] = true;
                                 }
-                            } else {
-                                truncated[0] = true;
                             }
                         }
                     } catch (Exception ignored) {
@@ -86,8 +90,13 @@ public final class RishExecutor {
             }
             drainThread.join(2000);
             int code = process.exitValue();
-            String text = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
-            if (truncated[0]) {
+            String text;
+            boolean wasTruncated;
+            synchronized (bufLock) {
+                text = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+                wasTruncated = truncated[0];
+            }
+            if (wasTruncated) {
                 text = text.isEmpty() ? "[output truncated]" : (text + "\n[output truncated]");
             }
             if (code != 0 && text.isEmpty()) {
@@ -101,6 +110,9 @@ public final class RishExecutor {
                 drainThread.interrupt();
             }
             if (process != null) {
+                try { process.getInputStream().close(); } catch (Exception ignored) {}
+                try { process.getErrorStream().close(); } catch (Exception ignored) {}
+                try { process.getOutputStream().close(); } catch (Exception ignored) {}
                 process.destroyForcibly();
             }
         }

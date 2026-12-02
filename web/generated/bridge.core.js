@@ -181,6 +181,10 @@ try {
       if (type === 'offline') {
         return;
       }
+      var protoAdd = global.EventTarget && global.EventTarget.prototype && global.EventTarget.prototype.addEventListener;
+      if (typeof protoAdd === 'function' && protoAdd !== global.addEventListener) {
+        return protoAdd.call(this, type, listener, options);
+      }
       return origAddEventListener(type, listener, options);
     };
   }
@@ -468,6 +472,7 @@ var reconnectAttempt = 0;
 var MAX_RECONNECT_ATTEMPTS = 12;
 var INITIAL_RECONNECT_MS = 1500;
 var MAX_RECONNECT_MS = 12000;
+var dispatchingSyntheticOnline = false;
 
 var origSetTimeout = typeof global.setTimeout === 'function' ? global.setTimeout.bind(global) : setTimeout;
 var origClearTimeout = typeof global.clearTimeout === 'function' ? global.clearTimeout.bind(global) : clearTimeout;
@@ -527,6 +532,8 @@ function scheduleReconnectAttempt() {
     triggerStreamRecovery('net-reconnect', true);
     if (reconnectAttempt < MAX_RECONNECT_ATTEMPTS) {
       scheduleReconnectAttempt();
+    } else {
+      updateNetBanner('warn', 'Connection offline — waiting for network\u2026');
     }
   }, delay);
 }
@@ -582,7 +589,13 @@ function triggerStreamRecovery(reason, force) {
         }
       });
     }
-    try { if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('online')); } catch (e) {}
+    dispatchingSyntheticOnline = true;
+    try {
+      if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('online'));
+    } catch (e) {
+    } finally {
+      dispatchingSyntheticOnline = false;
+    }
     try { if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') global.dispatchEvent(new global.Event('focus')); } catch (e) {}
   } catch (e) { warn('triggerStreamRecovery', e); }
 }
@@ -601,7 +614,10 @@ try {
       triggerStreamRecovery('agy:host-resume', true);
     });
     bindTarget('offline', notifyNetworkFailure);
-    bindTarget('online', notifyNetworkSuccess);
+    bindTarget('online', function () {
+      if (dispatchingSyntheticOnline) return;
+      notifyNetworkSuccess();
+    });
   }
   if (global.document && global.document.addEventListener) {
     global.document.addEventListener('visibilitychange', function () {
@@ -704,7 +720,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
         b3 = head[3];
         b4 = head[4];
       }
-      if ((b0 & ~0x03) !== 0) {
+      if ((b0 & ~0x83) !== 0) {
         disableSniffing();
         return;
       }
@@ -718,7 +734,15 @@ function wrapStreamingFetch(origFetch, url, opts) {
       if (!buf) return;
       if ((b0 & 0x01) === 0 && len > 2) {
         var slice = buf.subarray(5, 5 + len);
-        if (slice[0] === 123) {
+        if ((b0 & 0x80) !== 0) {
+          var trailerText = textDecoder.decode(slice);
+          if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText) && typeof global.__agQuotaDetected === 'function') {
+            var gm = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
+            var qmsg = gm ? gm[1].trim() : 'Quota exceeded';
+            try { qmsg = decodeURIComponent(qmsg); } catch (_) {}
+            global.__agQuotaDetected({ code: 'resource_exhausted', message: qmsg || 'Quota exceeded' });
+          }
+        } else if (slice[0] === 123) {
           var jsonStr = textDecoder.decode(slice);
           dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
         }
@@ -807,6 +831,26 @@ function wrapStreamingFetch(origFetch, url, opts) {
     } catch (_) {}
   }
 
+  var cleanedUp = false;
+  function cleanupStream(flushSniff) {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (flushSniff && !sniffDisabled && pendingSniffQueue.length > 0) {
+      flushSniffQueue();
+    }
+    activeStreamClosers.delete(entry);
+    if (callerSignal && typeof callerSignal.removeEventListener === 'function') {
+      try { callerSignal.removeEventListener('abort', onCallerAbort); } catch (_) {}
+    }
+    if (sniffTimer) {
+      try { origClearTimeout(sniffTimer); } catch (_) {}
+      sniffTimer = 0;
+    }
+    pendingSniffQueue.length = 0;
+    sniffChunks = [];
+    sniffLen = 0;
+  }
+
   function resolveResumeOnce() {
     if (resolveResume) {
       var r = resolveResume;
@@ -816,7 +860,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
   }
 
   function onCallerAbort() {
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     if (streamCtrl) {
       try { streamCtrl.abort(callerSignal && callerSignal.reason); } catch (e) {}
     }
@@ -825,7 +869,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   function closeOnResume() {
     closedByResume = true;
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     resolveResumeOnce();
     if (realReader) {
       try { realReader.cancel('agy:host-resume'); } catch (e) {}
@@ -857,6 +901,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   return origFetch(url, fetchOpts).then(function (response) {
     if (!response || !response.body || typeof response.body.getReader !== 'function' || typeof ReadableStream === 'undefined') {
+      cleanupStream(false);
       return response;
     }
     var realBody = response.body;
@@ -866,19 +911,20 @@ function wrapStreamingFetch(origFetch, url, opts) {
       },
       pull: function (controller) {
         if (closedByResume) {
+          cleanupStream(false);
           controller.close();
           return Promise.resolve();
         }
         return Promise.race([realReader.read(), resumeInterrupter]).then(function (res) {
           if (!res || res.done || closedByResume) {
-            activeStreamClosers.delete(entry);
+            cleanupStream(!closedByResume);
             controller.close();
           } else {
             controller.enqueue(res.value);
             enqueueSniffChunk(res.value);
           }
         }).catch(function (err) {
-          activeStreamClosers.delete(entry);
+          cleanupStream(false);
           if (closedByResume) {
             controller.close();
           } else {
@@ -887,7 +933,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
         });
       },
       cancel: function (reason) {
-        activeStreamClosers.delete(entry);
+        cleanupStream(false);
         if (realReader) {
           try { return realReader.cancel(reason); } catch (e) {}
         }
@@ -910,7 +956,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
       return response;
     }
   }).catch(function (err) {
-    activeStreamClosers.delete(entry);
+    cleanupStream(false);
     throw err;
   });
 }
@@ -931,6 +977,8 @@ var BOOT_MENDEL_LEGACY_KEY = 'agy_boot_mendel_v1';
 var BOOT_USERINFO_KEY = 'agy_boot_userinfo_v1';
 var BOOT_SERVERCFG_KEY = 'agy_boot_servercfg_v1';
 var BOOT_AUTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+var BOOT_AUTH_RELOAD_KEY = 'agy_boot_auth_reload_ts';
+var BOOT_AUTH_RELOAD_COOLDOWN_MS = 30 * 1000;
 
 var sessionHasToken = false;
 var servedMap = {
@@ -1202,6 +1250,19 @@ function storeBootCacheEntry(spec, bytes, parsed, contentType) {
   }
 }
 
+function isTransientAuthFailure(json) {
+  var ar = json && json.authResult;
+  if (!ar || typeof ar !== 'object') return false;
+  var fields = [ar.error, ar.errorMessage, ar.message, ar.reason, ar.status, ar.errorCode];
+  for (var i = 0; i < fields.length; i++) {
+    if (typeof fields[i] === 'string'
+        && /network|timeout|deadline|unavailable|dns|lookup|dial|eof|reset|refused|offline|unreachable|502|503|504/i.test(fields[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function handleBootAuthInvalidated() {
   clearBootAuthCache();
   try {
@@ -1210,6 +1271,18 @@ function handleBootAuthInvalidated() {
       return;
     }
     if (global.location && typeof global.location.reload === 'function') {
+      var now = Date.now();
+      try {
+        if (global.sessionStorage && typeof global.sessionStorage.getItem === 'function') {
+          var prev = Number(global.sessionStorage.getItem(BOOT_AUTH_RELOAD_KEY) || '0');
+          if (prev > 0 && (now - prev) < BOOT_AUTH_RELOAD_COOLDOWN_MS) {
+            return;
+          }
+          if (typeof global.sessionStorage.setItem === 'function') {
+            global.sessionStorage.setItem(BOOT_AUTH_RELOAD_KEY, String(now));
+          }
+        }
+      } catch (_) {}
       global.location.reload();
     }
   } catch (_) {}
@@ -1280,10 +1353,10 @@ var BOOT_CACHE_SPECS = [
       return !!(json && json.authResult && json.authResult.hasValidAuth === true);
     },
     isExplicitlyInvalid: function (json) {
-      return !!(json && json.authResult && json.authResult.hasValidAuth === false);
+      return !!(json && json.authResult && json.authResult.hasValidAuth === false && !isTransientAuthFailure(json));
     },
     onBackgroundInvalid: function (json) {
-      if (json && json.authResult && json.authResult.hasValidAuth === false) {
+      if (json && json.authResult && json.authResult.hasValidAuth === false && !isTransientAuthFailure(json)) {
         handleBootAuthInvalidated();
       }
     }
@@ -1441,6 +1514,34 @@ function installFetchRewrite() {
   var origFetch = global.fetch.bind(global);
   var schedule = typeof origSetTimeout === 'function' ? origSetTimeout : setTimeout;
 
+  function parseGrpcWebQuotaTrailer(bytes) {
+    try {
+      if (!bytes || bytes.length < 5) return null;
+      var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
+      if (!TD) return null;
+      var td = new TD('utf-8');
+      var pos = 0;
+      while (pos + 5 <= bytes.length) {
+        var flags = bytes[pos];
+        if ((flags & 1) !== 0) return null;
+        var len = ((bytes[pos + 1] << 24) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 8) | bytes[pos + 4]) >>> 0;
+        pos += 5;
+        if (pos + len > bytes.length) return null;
+        if ((flags & 0x80) !== 0) {
+          var trailerText = td.decode(bytes.subarray(pos, pos + len));
+          if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText)) {
+            var m = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
+            var msg = m ? m[1].trim() : 'Quota exceeded';
+            try { msg = decodeURIComponent(msg); } catch (_) {}
+            return { code: 'resource_exhausted', message: msg };
+          }
+        }
+        pos += len;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function maybeInspectQuotaResponse(urlOrReq, resp) {
     try {
       if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
@@ -1459,7 +1560,18 @@ function installFetchRewrite() {
         return;
       }
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
-      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      var ctLower = ct.toLowerCase();
+      if (ct && ctLower.indexOf('json') === -1) return;
+      if (ctLower.indexOf('grpc-web') !== -1 && typeof readResponseBytes === 'function' && typeof parseRpcPayload === 'function') {
+        readResponseBytes(resp).then(function (bytes) {
+          if (!bytes) return;
+          var parsed = parseRpcPayload(bytes, ct);
+          if (parsed && parsed.json && typeof global.__agReportModelQuota === 'function') {
+            global.__agReportModelQuota(parsed.json);
+          }
+        }).catch(function () {});
+        return;
+      }
       resp.clone().json().then(function (data) {
         if (data && typeof global.__agReportModelQuota === 'function') {
           global.__agReportModelQuota(data);
@@ -1473,7 +1585,37 @@ function installFetchRewrite() {
       if (!resp || typeof resp.clone !== 'function' || typeof global.__agQuotaDetected !== 'function') return;
       if (resp.status === 429) return;
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
-      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      var ctLower = ct.toLowerCase();
+      if (ct && ctLower.indexOf('json') === -1 && ctLower.indexOf('grpc-web') === -1) return;
+      if (ctLower.indexOf('grpc-web') !== -1 && typeof readResponseBytes === 'function') {
+        readResponseBytes(resp).then(function (bytes) {
+          if (!bytes || typeof global.__agQuotaDetected !== 'function') return;
+          var trailerQuota = parseGrpcWebQuotaTrailer(bytes);
+          if (trailerQuota) {
+            global.__agQuotaDetected({
+              code: trailerQuota.code,
+              message: trailerQuota.message,
+              retryAfterMs: parseRetryAfterMs(resp)
+            });
+            return;
+          }
+          if (typeof parseRpcPayload === 'function') {
+            var parsed = parseRpcPayload(bytes, ct);
+            var data = parsed && parsed.json;
+            if (data && typeof data === 'object') {
+              var code = String(data.code || data.error || data.status || '').toLowerCase();
+              if (code === 'resource_exhausted' || code === 'quota_exceeded' || code === 'rate_limit_exceeded') {
+                global.__agQuotaDetected({
+                  code: code,
+                  message: String(data.message || 'Quota exceeded'),
+                  retryAfterMs: parseRetryAfterMs(resp)
+                });
+              }
+            }
+          }
+        }).catch(function () {});
+        return;
+      }
       resp.clone().json().then(function (data) {
         if (data && typeof data === 'object') {
           var code = String(data.code || data.error || data.status || '').toLowerCase();

@@ -8,6 +8,7 @@ import android.util.Log;
 import com.agy.BuildConfig;
 import com.agy.gateway.SystemGatewayServer;
 import com.agy.runtime.RuntimeManager;
+import com.agy.util.AtomicFileWriter;
 import com.agy.util.CoreUrl;
 import com.agy.util.ErrorText;
 import com.agy.util.IoUtil;
@@ -18,10 +19,14 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Supervises the core for its whole life. One pass = install, launch, wait for
@@ -300,34 +305,15 @@ public final class CoreProcessSupervisor {
             return;
         }
 
-        File tmp = new File(dir, target.getName() + ".tmp");
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            try {
-                Os.chmod(tmp.getAbsolutePath(), 0600);
-            } catch (Throwable ignored) {
-            }
-            tmp.setReadable(false, false);
-            tmp.setReadable(true, true);
-            tmp.setWritable(false, false);
-            tmp.setWritable(true, true);
-            out.write((state.toString(2) + "\n").getBytes(StandardCharsets.UTF_8));
-            out.flush();
-            out.getFD().sync();
+        String jsonText;
+        try {
+            jsonText = state.toString(2) + "\n";
         } catch (Exception e) {
-            Log.w(TAG, "failed writing core.state.json tmp: " + e.getMessage());
-            IoUtil.deleteQuietly(tmp);
+            Log.w(TAG, "failed serializing core.state.json: " + e.getMessage());
             return;
         }
-        if (!tmp.renameTo(target)) {
-            if (!(target.delete() && tmp.renameTo(target))) {
-                Log.w(TAG, "failed renaming core.state.json tmp into place");
-                IoUtil.deleteQuietly(tmp);
-                return;
-            }
-        }
-        try {
-            Os.chmod(target.getAbsolutePath(), 0600);
-        } catch (Throwable ignored) {
+        if (!AtomicFileWriter.writePrivateText(target, jsonText)) {
+            Log.w(TAG, "failed writing core.state.json");
         }
     }
 
@@ -375,34 +361,106 @@ public final class CoreProcessSupervisor {
 
     private static void destroy(Process proc) {
         if (proc != null) {
+            long corePid = extractPid(proc);
+            terminateDirectChildren(corePid, false);
             try {
                 proc.destroy();
             } catch (Exception ignored) {
             }
+            boolean exited = false;
             try {
-                proc.destroyForcibly();
+                exited = proc.waitFor(500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
             } catch (Exception ignored) {
+            }
+            if (!exited) {
+                terminateDirectChildren(corePid, true);
+                try {
+                    proc.destroyForcibly();
+                } catch (Exception ignored) {
+                }
             }
         }
         CoreLauncher.killOrphanCoreProcesses();
     }
 
-    private static String getLastLinesFromLog(java.io.File filesDir, int maxLines) {
-        java.io.File logFile = new java.io.File(filesDir, "logs/core.log");
-        if (!logFile.isFile()) {
+    private static void terminateDirectChildren(long parentPid, boolean force) {
+        if (parentPid <= 1L || parentPid == android.os.Process.myPid()) {
+            return;
+        }
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) {
+            return;
+        }
+        int sig = force ? 9 : 15;
+        byte[] buf = new byte[256];
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (!name.matches("\\d+")) {
+                continue;
+            }
+            try (FileInputStream in = new FileInputStream(new File(entry, "stat"))) {
+                int n = in.read(buf);
+                if (n <= 0) continue;
+                String stat = new String(buf, 0, n, StandardCharsets.US_ASCII);
+                int rparen = stat.lastIndexOf(')');
+                if (rparen <= 0 || rparen + 2 >= stat.length()) continue;
+                String[] rest = stat.substring(rparen + 2).trim().split("\\s+");
+                if (rest.length >= 2 && Long.parseLong(rest[1]) == parentPid) {
+                    int childPid = Integer.parseInt(name);
+                    if (childPid > 1 && childPid != android.os.Process.myPid()) {
+                        Os.kill(childPid, sig);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String getLastLinesFromLog(File filesDir, int maxLines) {
+        return readTailLines(new File(filesDir, "logs/core.log"), maxLines, 64 * 1024);
+    }
+
+    /** Reads at most {@code maxTailBytes} from the end of {@code logFile} and redacts the last {@code maxLines}. */
+    public static String readTailLines(File logFile, int maxLines, int maxTailBytes) {
+        if (logFile == null || !logFile.isFile() || maxLines <= 0 || maxTailBytes <= 0) {
             return "";
         }
-        java.util.List<String> lines = new java.util.ArrayList<>();
-        try (BufferedReader br = new BufferedReader(new java.io.FileReader(logFile))) {
-            String l;
-            while ((l = br.readLine()) != null) {
-                lines.add(SensitiveDataRedactor.redactLine(l));
-                if (lines.size() > maxLines) {
-                    lines.remove(0);
-                }
+        try (RandomAccessFile raf = new RandomAccessFile(logFile, "r")) {
+            long len = raf.length();
+            if (len <= 0L) {
+                return "";
             }
+            long start = Math.max(0L, len - maxTailBytes);
+            int toRead = (int) (len - start);
+            byte[] buf = new byte[toRead];
+            raf.seek(start);
+            raf.readFully(buf);
+            String chunk = new String(buf, StandardCharsets.UTF_8);
+            if (start > 0L) {
+                int firstNl = chunk.indexOf('\n');
+                if (firstNl < 0) {
+                    return "";
+                }
+                chunk = chunk.substring(firstNl + 1);
+            }
+            String[] rawLines = chunk.split("\n", -1);
+            int end = rawLines.length;
+            if (end > 0 && rawLines[end - 1].isEmpty()) {
+                end--;
+            }
+            int from = Math.max(0, end - maxLines);
+            StringBuilder joined = new StringBuilder();
+            for (int i = from; i < end; i++) {
+                if (joined.length() > 0) {
+                    joined.append('\n');
+                }
+                joined.append(SensitiveDataRedactor.redactLine(rawLines[i]));
+            }
+            return joined.toString();
         } catch (Exception ignored) {
+            return "";
         }
-        return TextUtils.join("\n", lines);
     }
 }

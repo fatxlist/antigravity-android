@@ -96,6 +96,50 @@ class McpGithubTests(unittest.TestCase):
                 self.assertNotIn("ghp_secret_tok_999", text)
                 self.assertIn("[REDACTED]", text)
 
+    def test_inprocess_token_resolution_and_cache_invalidation(self):
+        import shutil
+        import tempfile
+
+        tmpdir = tempfile.mkdtemp(prefix="agy_mcp_gh_tok_")
+        try:
+            secrets_path = os.path.join(tmpdir, "plugin-secrets.json")
+            scope_path = os.path.join(tmpdir, "credential-user-scope")
+            plugins_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "plugins"))
+            with open(scope_path, "w", encoding="utf-8") as f:
+                f.write("user-abc\n")
+            base = "user-abc/apikey:579d39f8525a22cf"
+            with open(secrets_path, "w", encoding="utf-8") as f:
+                json.dump({
+                    f"{base}_ACCOUNTS": ["1", "2"],
+                    f"{base}_DEFAULT": "1",
+                    f"{base}@1": "ghp_default_1",
+                    f"{base}@2": "ghp_work_2",
+                    f"{base}@2_LABEL": "work",
+                }, f)
+            env_patch = {
+                "GH_TOKEN": "",
+                "GITHUB_TOKEN": "",
+                "AGY_ACCOUNT": "",
+                "AGY_PLUGIN_SECRETS_FILE": secrets_path,
+                "AGY_CREDENTIAL_USER_SCOPE_FILE": scope_path,
+                "AGY_PLUGINS_DIR": plugins_dir,
+            }
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                mcp._TOKEN_CACHE.clear()
+                self.assertEqual(mcp._resolve_github_token(), "ghp_default_1")
+                self.assertEqual(mcp._resolve_github_token(account="work"), "ghp_work_2")
+                with open(secrets_path, "w", encoding="utf-8") as f:
+                    json.dump({
+                        f"{base}_ACCOUNTS": ["1", "2"],
+                        f"{base}_DEFAULT": "1",
+                        f"{base}@1": "ghp_default_updated_3",
+                        f"{base}@2": "ghp_work_2",
+                        f"{base}@2_LABEL": "work",
+                    }, f)
+                self.assertEqual(mcp._resolve_github_token(), "ghp_default_updated_3")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -227,6 +227,55 @@ class TestBuilder(unittest.TestCase):
         self.assertFalse(mod.can_reuse_staged_env(env_src, env_dst))
         self.assertFalse(mod.can_reuse_staged_runtime(os.path.join(self.tmp_dir, "missing_runtime"), os.path.dirname(os.path.dirname(BUILDER_DIR))))
 
+    def test_phase4_stored_suffixes_parallel_deflate_and_staging_filters(self):
+        import importlib.util
+        base_apk = os.path.join(self.tmp_dir, "base_p4.apk")
+        with zipfile.ZipFile(base_apk, "w") as z:
+            z.writestr("AndroidManifest.xml", b"MANIFEST", compress_type=zipfile.ZIP_STORED)
+
+        dex_path = os.path.join(self.tmp_dir, "classes.dex")
+        with open(dex_path, "wb") as f:
+            f.write(b"dex\n035\x00" + b"D" * 512)
+
+        assets_dir = os.path.join(self.tmp_dir, "staging_p4", "assets")
+        os.makedirs(os.path.join(assets_dir, "web", "voices"), exist_ok=True)
+        os.makedirs(os.path.join(assets_dir, "env"), exist_ok=True)
+        with open(os.path.join(assets_dir, "web", "voices", "arlo_1.mp3"), "wb") as f:
+            f.write(b"ID3" + b"\x11" * 1024)
+        with open(os.path.join(assets_dir, "env", "pkg.deb"), "wb") as f:
+            f.write(b"!<arch>\n" + b"\x22" * 512)
+        large_payload = b"ABCD1234" * 160000  # > 1 MiB to exercise disk-spool path
+        with open(os.path.join(assets_dir, "web", "large.js"), "wb") as f:
+            f.write(large_payload)
+        with open(os.path.join(assets_dir, "web", "small.txt"), "wb") as f:
+            f.write(b"hello phase 4" * 20)
+
+        out_apk = os.path.join(self.tmp_dir, "out_p4.apk")
+        self.assertTrue(align.package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fast_store=False))
+        chk_ok, errs = align.check_alignment(out_apk, alignment=4)
+        self.assertTrue(chk_ok, f"alignment errors: {errs}")
+
+        with zipfile.ZipFile(out_apk, "r") as zout:
+            self.assertIsNone(zout.testzip())
+            self.assertEqual(zout.getinfo("assets/web/voices/arlo_1.mp3").compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(zout.getinfo("assets/env/pkg.deb").compress_type, zipfile.ZIP_STORED)
+            self.assertEqual(zout.getinfo("assets/web/large.js").compress_type, zipfile.ZIP_DEFLATED)
+            self.assertEqual(zout.read("assets/web/large.js"), large_payload)
+            self.assertEqual(zout.read("assets/web/small.txt"), b"hello phase 4" * 20)
+
+        spec = importlib.util.spec_from_file_location("stage_assets_p4", os.path.join(BUILDER_DIR, "05_stage_assets.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        web_root = os.path.join(self.tmp_dir, "web_src")
+        ignored_root = mod._web_ignore_names(
+            web_root, ["index.html", "README.md", "__pycache__", "build.sh", "foo.pyc"], web_root
+        )
+        self.assertEqual(ignored_root, {"README.md", "__pycache__", "build.sh", "foo.pyc"})
+        ignored_sub = mod._web_ignore_names(
+            os.path.join(web_root, "generated", "main"), ["main-00.js", "README.md", "x.pyo"], web_root
+        )
+        self.assertEqual(ignored_sub, {"README.md", "x.pyo"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,10 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 
 pub const MAX_META_BODY: usize = 4 * 1024 * 1024;
 pub const MAX_GEN_BODY: usize = 32 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 8192;
 
 pub struct HttpRequest {
     pub method: String,
@@ -101,12 +102,24 @@ pub fn read_http_request_from_reader<R: BufRead>(reader: &mut R) -> Result<HttpR
     Ok(HttpRequest { method, path, headers, body })
 }
 
+fn read_bounded_line<R: BufRead>(reader: &mut R, line: &mut String, max_bytes: usize, label: &str) -> Result<usize, (u16, String)> {
+    line.clear();
+    let n = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_line(line)
+        .map_err(|e| (400, format!("{label}: {e}")))?;
+    if n > max_bytes {
+        return Err((400, format!("{label} exceeded {max_bytes} bytes")));
+    }
+    Ok(n)
+}
+
 fn read_chunked_body<R: BufRead>(reader: &mut R, max_body: usize) -> Result<Vec<u8>, (u16, String)> {
     let mut out = Vec::new();
     let mut line = String::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| (400, format!("chunk header read: {e}")))?;
+        let n = read_bounded_line(reader, &mut line, MAX_CHUNK_LINE_BYTES, "chunk header read")?;
         if n == 0 {
             return Err((400, "unexpected EOF in chunked body".to_string()));
         }
@@ -115,24 +128,26 @@ fn read_chunked_body<R: BufRead>(reader: &mut R, max_body: usize) -> Result<Vec<
             .map_err(|_| (400, format!("invalid chunk size: {size_hex}")))?;
         if size == 0 {
             loop {
-                line.clear();
-                let tn = reader.read_line(&mut line).map_err(|_| (400, "chunk trailer read".to_string()))?;
+                let tn = read_bounded_line(reader, &mut line, MAX_CHUNK_LINE_BYTES, "chunk trailer read")?;
                 if tn == 0 || line == "\r\n" || line == "\n" {
                     break;
                 }
             }
             break;
         }
-        if out.len() + size > max_body {
+        if size > max_body.saturating_sub(out.len()) {
             return Err((413, "chunked request body too large".to_string()));
         }
-        let mut chunk = vec![0u8; size];
-        reader
-            .read_exact(&mut chunk)
+        let start_len = out.len();
+        let n_read = reader
+            .by_ref()
+            .take(size as u64)
+            .read_to_end(&mut out)
             .map_err(|e| (400, format!("chunk data read: {e}")))?;
-        out.extend_from_slice(&chunk);
-        line.clear();
-        let _ = reader.read_line(&mut line);
+        if n_read < size || out.len() - start_len < size {
+            return Err((400, "incomplete chunk data".to_string()));
+        }
+        let _ = read_bounded_line(reader, &mut line, MAX_CHUNK_LINE_BYTES, "chunk crlf read")?;
     }
     Ok(out)
 }
@@ -173,9 +188,60 @@ pub fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
     stream.flush()
 }
 
+fn write_sse_event_to<W: std::io::Write>(w: &mut W, json_payload: &str) -> std::io::Result<()> {
+    let mut buf = Vec::with_capacity(json_payload.len() + 10);
+    buf.extend_from_slice(b"data: ");
+    buf.extend_from_slice(json_payload.as_bytes());
+    buf.extend_from_slice(b"\r\n\r\n");
+    w.write_all(&buf)?;
+    w.flush()
+}
+
 pub fn write_sse_event(stream: &mut TcpStream, json_payload: &str) -> std::io::Result<()> {
-    stream.write_all(b"data: ")?;
-    stream.write_all(json_payload.as_bytes())?;
-    stream.write_all(b"\r\n\r\n")?;
-    stream.flush()
+    write_sse_event_to(stream, json_payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Write};
+
+    struct WriteSpy {
+        buf: Vec<u8>,
+        writes: usize,
+    }
+
+    impl Write for WriteSpy {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_sse_event_coalesces_into_single_write() {
+        let mut spy = WriteSpy {
+            buf: Vec::new(),
+            writes: 0,
+        };
+        write_sse_event_to(&mut spy, r#"{"ok":true}"#).unwrap();
+        assert_eq!(spy.writes, 1);
+        assert_eq!(spy.buf, b"data: {\"ok\":true}\r\n\r\n");
+    }
+
+    #[test]
+    fn chunked_body_rejects_usize_max_overflow_and_truncation() {
+        let mut cur = Cursor::new(b"ffffffffffffffff\r\nabcd\r\n0\r\n\r\n".to_vec());
+        let err = read_chunked_body(&mut cur, MAX_GEN_BODY).err().unwrap();
+        assert_eq!(err.0, 413);
+
+        let mut trunc = Cursor::new(b"5\r\nab\r\n0\r\n\r\n".to_vec());
+        let err2 = read_chunked_body(&mut trunc, MAX_GEN_BODY).err().unwrap();
+        assert_eq!(err2.0, 400);
+    }
 }

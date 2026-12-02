@@ -5,6 +5,8 @@ event_broker.py - Central event broker that accepts events and dispatches them t
 import os
 import sys
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
 from typing import Dict, Any, List
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +29,58 @@ class EventBroker:
             self.in_memory_handlers[pattern] = []
         self.in_memory_handlers[pattern].append(handler_callable)
 
+    def _dispatch_script(self, script_path: str, dest_script_name: str, raw_json: str, effective_timeout: float) -> bool:
+        proc = None
+        try:
+            # Dispatch script: on Android /storage/emulated/0 is mounted noexec,
+            # so shell scripts must be explicitly invoked via /system/bin/sh or bash.
+            if script_path.endswith(".sh"):
+                sh_bin = "/system/bin/sh" if os.path.isfile("/system/bin/sh") else "bash"
+                cmd = [sh_bin, script_path]
+            else:
+                cmd = [sys.executable, script_path]
+
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            proc.communicate(input=raw_json + "\n", timeout=effective_timeout)
+            return True
+        except subprocess.TimeoutExpired as e:
+            print(f"[EventBroker] Timeout dispatching to {dest_script_name}: {e}", file=sys.stderr)
+            if proc is not None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait()
+                except OSError:
+                    pass
+                if proc.stdin and not proc.stdin.closed:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+                if proc.stderr and not proc.stderr.closed:
+                    try:
+                        proc.stderr.close()
+                    except OSError:
+                        pass
+            return False
+        except Exception as e:
+            print(f"[EventBroker] Error dispatching to {dest_script_name}: {e}", file=sys.stderr)
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait()
+                except OSError:
+                    pass
+            return False
+
     def publish(self, event_dict: Dict[str, Any], timeout: float = None) -> List[str]:
         envelope.validate_event(event_dict)
         event_name = event_dict["event"]
@@ -35,7 +89,6 @@ class EventBroker:
 
         # 1. In-memory handlers
         for pattern, handlers in self.in_memory_handlers.items():
-            from fnmatch import fnmatch
             if fnmatch(event_name, pattern):
                 for h in handlers:
                     try:
@@ -46,60 +99,29 @@ class EventBroker:
 
         # 2. Output scripts
         destinations = self.router.get_destinations(event_name)
-        raw_json = envelope.serialize_event(event_dict)
-
+        valid_dests = []
         for dest_script_name in destinations:
             script_path = os.path.join(self.outputs_dir, dest_script_name)
-            if not os.path.isfile(script_path):
-                continue
-            
-            proc = None
-            try:
-                # Dispatch script: on Android /storage/emulated/0 is mounted noexec,
-                # so shell scripts must be explicitly invoked via /system/bin/sh or bash.
-                if script_path.endswith(".sh"):
-                    sh_bin = "/system/bin/sh" if os.path.isfile("/system/bin/sh") else "bash"
-                    cmd = [sh_bin, script_path]
-                else:
-                    cmd = [sys.executable, script_path]
+            if os.path.isfile(script_path):
+                valid_dests.append((dest_script_name, script_path))
 
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True
-                )
-                proc.communicate(input=raw_json + "\n", timeout=effective_timeout)
-                dispatched_to.append(dest_script_name)
-            except subprocess.TimeoutExpired as e:
-                print(f"[EventBroker] Timeout dispatching to {dest_script_name}: {e}", file=sys.stderr)
-                if proc is not None:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                    try:
-                        proc.wait()
-                    except OSError:
-                        pass
-                    if proc.stdin and not proc.stdin.closed:
-                        try:
-                            proc.stdin.close()
-                        except OSError:
-                            pass
-                    if proc.stderr and not proc.stderr.closed:
-                        try:
-                            proc.stderr.close()
-                        except OSError:
-                            pass
-            except Exception as e:
-                print(f"[EventBroker] Error dispatching to {dest_script_name}: {e}", file=sys.stderr)
-                if proc is not None and proc.poll() is None:
-                    try:
-                        proc.kill()
-                        proc.wait()
-                    except OSError:
-                        pass
+        if not valid_dests:
+            return dispatched_to
+
+        raw_json = envelope.serialize_event(event_dict)
+        if len(valid_dests) == 1:
+            name, path = valid_dests[0]
+            if self._dispatch_script(path, name, raw_json, effective_timeout):
+                dispatched_to.append(name)
+            return dispatched_to
+
+        with ThreadPoolExecutor(max_workers=min(4, len(valid_dests))) as pool:
+            futures = [
+                (name, pool.submit(self._dispatch_script, path, name, raw_json, effective_timeout))
+                for name, path in valid_dests
+            ]
+            for name, fut in futures:
+                if fut.result():
+                    dispatched_to.append(name)
 
         return dispatched_to

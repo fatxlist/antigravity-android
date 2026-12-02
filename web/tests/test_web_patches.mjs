@@ -2443,3 +2443,173 @@ function createMockDom() {
 
   console.log('test auto-failover & lazy i18n: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 15. Phase 1: synthetic online loop guard, AbortSignal cleanup, gRPC-Web 0x80
+// ---------------------------------------------------------------------------
+{
+  const { windowObj, document } = createMockDom();
+  const listeners = new Map();
+  let timerId = 0;
+  const scheduled = new Map();
+  windowObj.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/' };
+  windowObj.Event = class Event { constructor(t) { this.type = t; } };
+  windowObj.addEventListener = (t, fn) => {
+    if (!listeners.has(t)) listeners.set(t, []);
+    listeners.get(t).push(fn);
+  };
+  windowObj.dispatchEvent = (ev) => {
+    for (const fn of (listeners.get(ev.type) || []).slice()) fn(ev);
+    return true;
+  };
+  windowObj.setTimeout = (fn) => {
+    const id = ++timerId;
+    scheduled.set(id, fn);
+    return id;
+  };
+  windowObj.clearTimeout = (id) => { scheduled.delete(id); };
+  windowObj.fetch = async () => ({ ok: true, status: 200 });
+
+  const code = fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8');
+  vm.runInNewContext(code, windowObj);
+
+  windowObj.__agBridgeCore.notifyNetworkFailure();
+  for (let i = 0; i < 12; i++) {
+    const first = scheduled.entries().next().value;
+    assert.ok(first, `Expected reconnect timer at step ${i + 1}`);
+    scheduled.delete(first[0]);
+    first[1]();
+  }
+  assert.equal(scheduled.size, 0, 'Reconnect loop must stop after MAX_RECONNECT_ATTEMPTS');
+  assert.ok(document.getElementById('ag-net-banner').textContent.includes('offline'));
+
+  // AbortSignal listener removal + gRPC-Web 0x80 trailer detection in stream & unary
+  const streamQuota = [];
+  const { windowObj: sw } = createMockDom();
+  sw.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/' };
+  sw.TextDecoder = globalThis.TextDecoder;
+  sw.TextEncoder = globalThis.TextEncoder;
+  sw.ReadableStream = globalThis.ReadableStream;
+  sw.Response = globalThis.Response;
+  sw.Headers = globalThis.Headers;
+  sw.__agQuotaDetected = (q) => streamQuota.push(q);
+  const trailerBytes = new TextEncoder().encode('grpc-status: 8\r\ngrpc-message: Stream%20Quota\r\n');
+  const frame = new Uint8Array(5 + trailerBytes.length);
+  frame[0] = 0x80;
+  frame[3] = (trailerBytes.length >> 8) & 0xff;
+  frame[4] = trailerBytes.length & 0xff;
+  frame.set(trailerBytes, 5);
+  let removeCalled = false;
+  const sig = {
+    aborted: false,
+    addEventListener() {},
+    removeEventListener(t) { if (t === 'abort') removeCalled = true; }
+  };
+  sw.fetch = async () => new globalThis.Response(
+    new globalThis.ReadableStream({
+      start(c) { c.enqueue(frame); c.close(); }
+    }),
+    { status: 200, headers: { 'content-type': 'application/grpc-web+json' } }
+  );
+  vm.runInNewContext(code, sw);
+  const sResp = await sw.fetch('https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates', { signal: sig });
+  const rdr = sResp.body.getReader();
+  while (!(await rdr.read()).done) {}
+  assert.equal(removeCalled, true, 'AbortSignal listener must be removed on stream completion');
+  assert.equal(streamQuota.length, 1);
+  assert.equal(streamQuota[0].message, 'Stream Quota');
+
+  const unaryQuota = [];
+  const { windowObj: uw } = createMockDom();
+  uw.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/' };
+  uw.TextDecoder = globalThis.TextDecoder;
+  uw.TextEncoder = globalThis.TextEncoder;
+  uw.Headers = globalThis.Headers;
+  uw.__agQuotaDetected = (q) => unaryQuota.push(q);
+  uw.fetch = async () => ({
+    status: 200,
+    ok: true,
+    headers: new globalThis.Headers({ 'content-type': 'application/grpc-web+json' }),
+    clone() { return this; },
+    async arrayBuffer() { return frame.buffer; }
+  });
+  vm.runInNewContext(code, uw);
+  await uw.fetch('https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage', { method: 'POST' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(unaryQuota.length, 1);
+  assert.equal(unaryQuota[0].code, 'resource_exhausted');
+
+  console.log('test phase 1 streaming & gRPC-Web quota: OK');
+}
+
+// ---------------------------------------------------------------------------
+// 16. Phase 2: transient auth failure guard, reload cooldown & ResizeObserver filter
+// ---------------------------------------------------------------------------
+{
+  const { windowObj } = createMockDom();
+  const ssMap = new Map();
+  let reloads = 0;
+  windowObj.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/', reload() { reloads++; } };
+  windowObj.sessionStorage = {
+    getItem(k) { return ssMap.has(k) ? ssMap.get(k) : null; },
+    setItem(k, v) { ssMap.set(k, String(v)); }
+  };
+  windowObj.Headers = globalThis.Headers;
+  windowObj.Response = globalThis.Response;
+  windowObj.TextEncoder = globalThis.TextEncoder;
+  windowObj.TextDecoder = globalThis.TextDecoder;
+  windowObj.setTimeout = (fn) => { fn(); return 1; };
+
+  const HAS_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/HasAuthToken';
+  const AUTH_URL = 'https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetAuthStatus';
+  const seeded = JSON.stringify({
+    ts: Date.now(),
+    contentType: 'application/json',
+    encoding: 'utf8',
+    body: JSON.stringify({ authResult: { hasValidAuth: true, projectId: 'p-keep' } })
+  });
+  windowObj.localStorage.setItem('agy_boot_auth_status_v1', seeded);
+  windowObj.fetch = async (url) => {
+    if (String(url) === HAS_URL) {
+      return new globalThis.Response(JSON.stringify({ hasToken: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url) === AUTH_URL) {
+      return new globalThis.Response(JSON.stringify({ authResult: { hasValidAuth: false, errorMessage: 'network timeout' } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new globalThis.Response('{}', { status: 200 });
+  };
+  const bridgeCode = fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8');
+  vm.runInNewContext(bridgeCode, windowObj);
+  await windowObj.fetch(HAS_URL, { method: 'POST', body: '{}' });
+  await windowObj.fetch(AUTH_URL, { method: 'POST', body: '{}' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(windowObj.localStorage.getItem('agy_boot_auth_status_v1'), 'Transient auth failure must keep boot auth cache');
+  assert.equal(reloads, 0, 'Transient auth failure must not reload');
+
+  // Verify ResizeObserver loop is ignored and startupErrors is capped at 50
+  const uiErrors = [];
+  const { windowObj: ew } = createMockDom();
+  const evListeners = new Map();
+  ew.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok';
+  ew.Android = { onUiError(_t, msg) { uiErrors.push(msg); }, onUiReady() {} };
+  ew.addEventListener = (t, fn) => {
+    if (!evListeners.has(t)) evListeners.set(t, []);
+    evListeners.get(t).push(fn);
+  };
+  ew.setTimeout = () => 1;
+  ew.setInterval = () => 1;
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'startup_ready.js'), 'utf8'), ew);
+  for (const fn of (evListeners.get('error') || [])) {
+    fn({ message: 'ResizeObserver loop completed with undelivered notifications.' });
+  }
+  assert.equal(uiErrors.length, 0, 'Benign ResizeObserver error must not call Android.onUiError');
+  for (let i = 0; i < 60; i++) {
+    for (const fn of (evListeners.get('error') || [])) {
+      fn({ message: 'real err ' + i });
+    }
+  }
+  assert.equal(uiErrors.length, 60);
+  assert.equal(ew.__agStartupReady.errorCount(), 50, 'startupErrors must be capped at 50');
+
+  console.log('test phase 2 auth guard & error capture: OK');
+}

@@ -91,5 +91,25 @@ class TestFifoIO(unittest.TestCase):
         self.assertEqual(received[0]["event"], "test.nonblocking")
         self.assertEqual(received[0]["data"]["msg"], "ok")
 
+    def test_05_sequential_nonblocking_writes_no_drop(self):
+        broker = EventBroker()
+        received = []
+        broker.register_handler("test.*", lambda ev: received.append(ev))
+
+        listener_thread = threading.Thread(
+            target=fifo_input.run_fifo_listener,
+            args=(self.fifo_path, broker, 3),
+            daemon=True,
+        )
+        listener_thread.start()
+        time.sleep(0.1)
+
+        for i in range(3):
+            ev = envelope.create_event("test.seq", "test_source", {"seq": i})
+            self.assertTrue(fifo_input.write_fifo_nonblocking(self.fifo_path, envelope.serialize_event(ev)))
+
+        listener_thread.join(timeout=2.0)
+        self.assertEqual([e["data"]["seq"] for e in received], [0, 1, 2])
+
 if __name__ == "__main__":
     unittest.main()

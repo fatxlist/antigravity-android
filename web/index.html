@@ -73,9 +73,9 @@
 
     <!--
       Locked AGY UI load order (do not reorder):
-      web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> account_switcher.js -> mobile_bridge.js -> bridge.core.js
-      -> prism_bundle.js -> main/main-00..11.js
+      bridge.core.js -> web_optimizations.js -> touch_model_menu.js -> theme_sync.js
+      -> account_switcher.js -> mobile_bridge.js -> prism_bundle.js
+      -> main/main-00..11.js
 
       Chunk count (12) must match MAIN_CHUNKS in web/build.sh.
       All scripts use defer so HTML parsing is non-blocking while execution
@@ -84,6 +84,7 @@
       startup_ready.js is injected natively by the Java agent; it is served from
       ./generated/patches/startup_ready.js and intentionally absent here.
     -->
+    <script defer src="./generated/bridge.core.js"></script>
     <script defer src="./generated/patches/web_optimizations.js"></script>
     <script defer src="./generated/patches/touch_model_menu.js"></script>
     <script defer src="./generated/patches/theme_sync.js"></script>
@@ -96,7 +97,6 @@
     <script defer src="./generated/patches/chat_ergonomics.js"></script>
     <script defer src="./generated/patches/i18n.js"></script>
     <script defer src="./generated/patches/mobile_bridge.js"></script>
-    <script defer src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main/main-00.js"></script>
     <script defer src="./generated/main/main-01.js"></script>

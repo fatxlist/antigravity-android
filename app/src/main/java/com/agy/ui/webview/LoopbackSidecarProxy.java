@@ -17,10 +17,10 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Loopback-only HTTP proxy for embedded plugin sidecars (e.g. Swarm UI on
@@ -41,14 +41,27 @@ public final class LoopbackSidecarProxy {
     private static final int MAX_TRACKED_PORTS = 64;
     private static final int MAX_COOKIES_PER_PORT = 32;
 
-    private final ConcurrentHashMap<Integer, ConcurrentHashMap<String, String>> cookiesByPort =
-            new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Integer, String> portTokens =
-            new ConcurrentHashMap<>();
+    private final Object storeLock = new Object();
+    private final LinkedHashMap<Integer, LinkedHashMap<String, String>> cookiesByPort =
+            new LinkedHashMap<Integer, LinkedHashMap<String, String>>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Integer, LinkedHashMap<String, String>> eldest) {
+                    return size() > MAX_TRACKED_PORTS;
+                }
+            };
+    private final LinkedHashMap<Integer, String> portTokens =
+            new LinkedHashMap<Integer, String>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Integer, String> eldest) {
+                    return size() > MAX_TRACKED_PORTS;
+                }
+            };
 
     public void reset() {
-        cookiesByPort.clear();
-        portTokens.clear();
+        synchronized (storeLock) {
+            cookiesByPort.clear();
+            portTokens.clear();
+        }
     }
 
     public WebResourceResponse intercept(WebResourceRequest request, int coreEnginePort) {
@@ -247,10 +260,9 @@ public final class LoopbackSidecarProxy {
     private void captureQueryToken(URI uri, int port) {
         String token = extractSidecarTokenFromQuery(uri != null ? uri.getRawQuery() : null);
         if (token != null && !token.isEmpty()) {
-            if (portTokens.size() >= MAX_TRACKED_PORTS && !portTokens.containsKey(port)) {
-                portTokens.clear();
+            synchronized (storeLock) {
+                portTokens.put(port, token);
             }
-            portTokens.put(port, token);
         }
     }
 
@@ -289,14 +301,25 @@ public final class LoopbackSidecarProxy {
                 }
             }
         }
-        String token = portTokens.get(port);
+        String token;
+        synchronized (storeLock) {
+            token = portTokens.get(port);
+        }
         if (token != null && !token.isEmpty()) {
             conn.setRequestProperty("X-Sidecar-Token", token);
         }
     }
 
     String getCachedTokenForPort(int port) {
-        return portTokens.get(port);
+        synchronized (storeLock) {
+            return portTokens.get(port);
+        }
+    }
+
+    public int getTrackedPortCount() {
+        synchronized (storeLock) {
+            return portTokens.size();
+        }
     }
 
     private static void copyRequestHeaders(HttpURLConnection conn, Map<String, String> headers,
@@ -335,9 +358,11 @@ public final class LoopbackSidecarProxy {
                 }
             }
         }
-        ConcurrentHashMap<String, String> stored = cookiesByPort.get(port);
-        if (stored != null && !stored.isEmpty()) {
-            merged.putAll(stored);
+        synchronized (storeLock) {
+            LinkedHashMap<String, String> stored = cookiesByPort.get(port);
+            if (stored != null && !stored.isEmpty()) {
+                merged.putAll(stored);
+            }
         }
         if (merged.isEmpty()) {
             return;
@@ -400,27 +425,27 @@ public final class LoopbackSidecarProxy {
             }
         }
 
-        ConcurrentHashMap<String, String> jar = cookiesByPort.get(port);
-        if (jar == null) {
+        synchronized (storeLock) {
+            LinkedHashMap<String, String> jar = cookiesByPort.get(port);
+            if (jar == null) {
+                if (expired) {
+                    return;
+                }
+                jar = new LinkedHashMap<String, String>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                        return size() > MAX_COOKIES_PER_PORT;
+                    }
+                };
+                cookiesByPort.put(port, jar);
+            }
+
             if (expired) {
+                jar.remove(name);
                 return;
             }
-            if (cookiesByPort.size() >= MAX_TRACKED_PORTS) {
-                cookiesByPort.clear();
-            }
-            ConcurrentHashMap<String, String> fresh = new ConcurrentHashMap<>();
-            ConcurrentHashMap<String, String> existing = cookiesByPort.putIfAbsent(port, fresh);
-            jar = existing != null ? existing : fresh;
+            jar.put(name, value);
         }
-
-        if (expired) {
-            jar.remove(name);
-            return;
-        }
-        if (jar.size() >= MAX_COOKIES_PER_PORT && !jar.containsKey(name)) {
-            jar.clear();
-        }
-        jar.put(name, value);
     }
 
     private static void parseCookieHeaderInto(String rawCookieHeader, Map<String, String> target) {

@@ -6,6 +6,7 @@ import com.agy.core.ConnectFrameReader;
 import com.agy.core.CoreEnvironment;
 import com.agy.core.CoreEventWatcher;
 import com.agy.core.CoreLogWriter;
+import com.agy.core.CoreProcessSupervisor;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServerService;
 import com.agy.core.OpenUrlWatcher;
@@ -13,6 +14,8 @@ import com.agy.core.VoiceForegroundService;
 import com.agy.core.WakeLockHolder;
 import com.agy.gateway.SystemGatewayServer;
 import com.agy.gateway.handlers.DoctorHandler;
+import com.agy.gateway.handlers.ExecHandler;
+import com.agy.gateway.handlers.PowerHandler;
 import com.agy.log.CommandHistory;
 import com.agy.log.CommandRecord;
 import com.agy.log.CrashRecorder;
@@ -41,9 +44,11 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import com.agy.install.BootstrapExtractor;
 import com.agy.util.AppFileProvider;
+import com.agy.util.AtomicFileWriter;
 import com.agy.util.BackupRestoreHelper;
 import com.agy.util.DocumentsContractHelper;
 import com.agy.util.HostActivityResolver;
+import com.agy.util.ProcessUtils;
 import com.agy.util.SafPathResolver;
 import com.agy.util.SensitiveDataRedactor;
 
@@ -1070,6 +1075,10 @@ public final class UnitTests {
         testWakeLockHolderLeases();
         testCoreEnvironmentSigillFallback();
         testLocalAssetServerCache();
+        testPhase1ProcessDrainAndPowerTimeout();
+        testPhase2RuntimeHardening();
+        testPhase3StartupAndUnpackOptimizations();
+        testPhase4EnvAgySync();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -1635,6 +1644,170 @@ public final class UnitTests {
                     .getJSONObject("mcpServers").getJSONObject("github");
             checkEquals("custom github command preserved", "/opt/custom/github-mcp", customAfter.optString("command"));
             checkEquals("custom github args preserved", "--stdio", customAfter.getJSONArray("args").optString(0));
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    private static void testPhase1ProcessDrainAndPowerTimeout() throws Exception {
+        long t0 = System.nanoTime();
+        Process proc = new ProcessBuilder("/system/bin/sh", "-c", "sleep 5").start();
+        boolean finished = ProcessUtils.drainAndWait(proc, 150, java.util.concurrent.TimeUnit.MILLISECONDS);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        check("drainAndWait must time out on silent process", !finished);
+        check("drainAndWait timeout must return promptly", elapsedMs < 1500L);
+
+        check("PowerHandler <=0 clamps to DEFAULT_TIMEOUT_MS",
+                PowerHandler.normalizeTimeoutMs(0L) == PowerHandler.DEFAULT_TIMEOUT_MS);
+        check("PowerHandler negative clamps to DEFAULT_TIMEOUT_MS",
+                PowerHandler.normalizeTimeoutMs(-5L) == PowerHandler.DEFAULT_TIMEOUT_MS);
+        check("PowerHandler >MAX clamps to MAX_TIMEOUT_MS",
+                PowerHandler.normalizeTimeoutMs(PowerHandler.MAX_TIMEOUT_MS * 2L) == PowerHandler.MAX_TIMEOUT_MS);
+        check("PowerHandler valid timeout preserved",
+                PowerHandler.normalizeTimeoutMs(30_000L) == 30_000L);
+    }
+
+    private static void testPhase2RuntimeHardening() throws Exception {
+        File tmp = createTempTestDir("agy_phase2_");
+        try {
+            File txt = new File(tmp, "sample.txt");
+            check("AtomicFileWriter.writeText returns true", AtomicFileWriter.writeText(txt, "hello\n"));
+            checkEquals("AtomicFileWriter.writeText content", "hello\n",
+                    new String(Files.readAllBytes(txt.toPath()), StandardCharsets.UTF_8));
+            File priv = new File(tmp, "secret.token");
+            check("AtomicFileWriter.writePrivateText returns true",
+                    AtomicFileWriter.writePrivateText(priv, "tok123\n"));
+            check("AtomicFileWriter.writeBytes returns true",
+                    AtomicFileWriter.writeBytes(txt, "bytes-ok".getBytes(StandardCharsets.UTF_8)));
+            checkEquals("AtomicFileWriter.writeBytes content", "bytes-ok",
+                    new String(Files.readAllBytes(txt.toPath()), StandardCharsets.UTF_8));
+
+            check("ExecHandler <=0 clamps to default",
+                    ExecHandler.clampTimeoutMs(0L) == ExecHandler.DEFAULT_TIMEOUT_MS);
+            check("ExecHandler <MIN clamps to MIN",
+                    ExecHandler.clampTimeoutMs(10L) == ExecHandler.MIN_TIMEOUT_MS);
+            check("ExecHandler >MAX clamps to MAX",
+                    ExecHandler.clampTimeoutMs(ExecHandler.MAX_TIMEOUT_MS * 2L) == ExecHandler.MAX_TIMEOUT_MS);
+
+            String prev = "options timeout:2 attempts:3\nnameserver 9.9.9.9\n";
+            checkEquals("NetworkConfigWriter preserves previous valid DNS on empty list", prev,
+                    NetworkConfigWriter.resolveResolvContent(Collections.<String>emptyList(), prev));
+            String fb = NetworkConfigWriter.resolveResolvContent(Collections.<String>emptyList(), null);
+            check("NetworkConfigWriter falls back to 1.1.1.1 when no previous valid DNS",
+                    fb.contains("nameserver 1.1.1.1\n"));
+
+            File bigLog = new File(tmp, "core.log");
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 2000; i++) {
+                sb.append("line-").append(i).append("-padding-0123456789abcdef0123456789abcdef0123456789abcdef\n");
+            }
+            sb.append("tail-token-secret Bearer abcdef1234567890abcdef\n");
+            sb.append("tail-last-line\n");
+            Files.write(bigLog.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            String tail = CoreProcessSupervisor.readTailLines(bigLog, 2, 4096);
+            check("readTailLines skips head lines", !tail.contains("line-0-"));
+            check("readTailLines redacts tail secrets", !tail.contains("abcdef1234567890abcdef"));
+            check("readTailLines keeps final line", tail.contains("tail-last-line"));
+
+            LoopbackSidecarProxy lruProxy = new LoopbackSidecarProxy();
+            for (int p = 10001; p <= 10065; p++) {
+                lruProxy.fetchUpstream("http://127.0.0.1:" + p + "/?token=t" + p, "GET", null, 45157);
+            }
+            check("LoopbackSidecarProxy LRU caps tracked ports at 64",
+                    lruProxy.getTrackedPortCount() == 64);
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    private static void testPhase3StartupAndUnpackOptimizations() throws Exception {
+        check("RuntimeConfig.httpsPort(null) returns DEFAULT_HTTPS_PORT",
+                com.agy.runtime.RuntimeConfig.httpsPort(null) == com.agy.runtime.RuntimeConfig.DEFAULT_HTTPS_PORT);
+
+        check("isSafeRelativeAssetPath accepts bin/agy",
+                com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("bin/agy"));
+        check("isSafeRelativeAssetPath accepts nested skill path",
+                com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("seed/skills/android-device/SKILL.md"));
+        check("isSafeRelativeAssetPath rejects empty",
+                !com.agy.util.AssetUnpacker.isSafeRelativeAssetPath(""));
+        check("isSafeRelativeAssetPath rejects leading slash",
+                !com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("/etc/passwd"));
+        check("isSafeRelativeAssetPath rejects parent traversal",
+                !com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("../escape"));
+        check("isSafeRelativeAssetPath rejects embedded traversal",
+                !com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("a/../b"));
+        check("isSafeRelativeAssetPath rejects backslash",
+                !com.agy.util.AssetUnpacker.isSafeRelativeAssetPath("a\\b"));
+
+        File tmp = createTempTestDir("agy_phase3_");
+        try {
+            File appData = new File(tmp, "appData");
+            File configDir = new File(tmp, "config");
+            File projects = new File(configDir, "projects");
+            appData.mkdirs();
+            projects.mkdirs();
+            new File(configDir, "skills").mkdirs();
+            new File(configDir, "plugins/github").mkdirs();
+
+            String ver0 = "100:2.11.0:env0";
+            check("isSeedUpToDate false when marker missing",
+                    !com.agy.runtime.OnboardingSeeder.isSeedUpToDate(appData, configDir, projects, ver0));
+
+            AtomicFileWriter.writeText(new File(appData, ".agy-seed-ver"), ver0 + "\n");
+            AtomicFileWriter.writeText(new File(appData, "jetski_state.pbtxt"), "x");
+            AtomicFileWriter.writeText(new File(appData, "antigravity_state.pbtxt"), "x");
+            AtomicFileWriter.writeText(new File(appData, "mcp_config.json"), "{}");
+            AtomicFileWriter.writeText(new File(configDir, "AGENTS.md"), "#");
+            AtomicFileWriter.writeText(new File(configDir, "mcp_config.json"), "{}");
+            check("isSeedUpToDate false when outside-of-project.json missing",
+                    !com.agy.runtime.OnboardingSeeder.isSeedUpToDate(appData, configDir, projects, ver0));
+
+            AtomicFileWriter.writeText(new File(projects, "outside-of-project.json"), "{}\n");
+            check("isSeedUpToDate true when all files and marker match",
+                    com.agy.runtime.OnboardingSeeder.isSeedUpToDate(appData, configDir, projects, ver0));
+            check("isSeedUpToDate false when env version changes",
+                    !com.agy.runtime.OnboardingSeeder.isSeedUpToDate(appData, configDir, projects, "100:2.11.0:env1"));
+
+            File swarmDir = new File(tmp, "swarm");
+            File appJs = new File(swarmDir, "sidecars/swarm_board/app.js");
+            appJs.getParentFile().mkdirs();
+            AtomicFileWriter.writeText(appJs, "// js\n");
+            check("isOverlayUpToDate false when marker missing",
+                    !com.agy.runtime.CoreInstaller.isOverlayUpToDate(swarmDir, "100:2.11.0"));
+
+            File overlayMarker = new File(swarmDir, ".agy-overlay-ver");
+            AtomicFileWriter.writeText(overlayMarker, "100:2.11.0\n");
+            check("isOverlayUpToDate true when marker and sentinel match",
+                    com.agy.runtime.CoreInstaller.isOverlayUpToDate(swarmDir, "100:2.11.0"));
+            check("isOverlayUpToDate false on version mismatch",
+                    !com.agy.runtime.CoreInstaller.isOverlayUpToDate(swarmDir, "101:2.11.0"));
+
+            appJs.setLastModified(overlayMarker.lastModified() + 5000L);
+            check("isOverlayUpToDate false when app.js is newer than marker",
+                    !com.agy.runtime.CoreInstaller.isOverlayUpToDate(swarmDir, "100:2.11.0"));
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
+    private static void testPhase4EnvAgySync() throws Exception {
+        File tmp = createTempTestDir("agy_phase4_");
+        try {
+            File src = new File(tmp, "runtime/bin/agy");
+            File dst = new File(tmp, "usr/bin/agy");
+            src.getParentFile().mkdirs();
+            Files.write(src.toPath(), "elf-v1".getBytes(StandardCharsets.UTF_8));
+            check("syncBinaryFile copies missing dst and returns true",
+                    com.agy.install.EnvInstaller.syncBinaryFile(src, dst));
+            checkEquals("syncBinaryFile dst content v1", "elf-v1",
+                    new String(Files.readAllBytes(dst.toPath()), StandardCharsets.UTF_8));
+            check("syncBinaryFile skips identical dst and returns false",
+                    !com.agy.install.EnvInstaller.syncBinaryFile(src, dst));
+            Files.write(src.toPath(), "elf-v2-longer".getBytes(StandardCharsets.UTF_8));
+            check("syncBinaryFile updates changed src and returns true",
+                    com.agy.install.EnvInstaller.syncBinaryFile(src, dst));
+            checkEquals("syncBinaryFile dst content v2", "elf-v2-longer",
+                    new String(Files.readAllBytes(dst.toPath()), StandardCharsets.UTF_8));
         } finally {
             deleteRecursively(tmp);
         }

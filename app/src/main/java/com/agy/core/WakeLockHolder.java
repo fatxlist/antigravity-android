@@ -52,6 +52,9 @@ public final class WakeLockHolder {
         }
     };
 
+    private static final Object WAKEUP_BRIDGE_LOCK = new Object();
+    private static PowerManager.WakeLock wakeupBridgeLock;
+
     private static volatile WakeLockHolder shared;
 
     private final Clock clock;
@@ -414,6 +417,43 @@ public final class WakeLockHolder {
             }
         } catch (Throwable ignored) {
             // Nothing to cancel.
+        }
+    }
+
+    public static void acquireWakeupBridge(Context context, long timeoutMs) {
+        if (context == null) {
+            return;
+        }
+        long bounded = Math.max(MIN_LEASE_MS, Math.min(timeoutMs, 60_000L));
+        synchronized (WAKEUP_BRIDGE_LOCK) {
+            try {
+                if (wakeupBridgeLock == null) {
+                    PowerManager pm = (PowerManager) context.getApplicationContext()
+                            .getSystemService(Context.POWER_SERVICE);
+                    if (pm == null) {
+                        return;
+                    }
+                    wakeupBridgeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agy:daemon_wakeup");
+                    wakeupBridgeLock.setReferenceCounted(false);
+                }
+                wakeupBridgeLock.acquire(bounded);
+            } catch (Throwable t) {
+                Log.w(TAG, "acquireWakeupBridge skipped: " + t.getMessage());
+            }
+        }
+    }
+
+    public static void releaseWakeupBridge() {
+        synchronized (WAKEUP_BRIDGE_LOCK) {
+            if (wakeupBridgeLock != null) {
+                try {
+                    if (wakeupBridgeLock.isHeld()) {
+                        wakeupBridgeLock.release();
+                    }
+                } catch (Throwable ignored) {
+                }
+                wakeupBridgeLock = null;
+            }
         }
     }
 

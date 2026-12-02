@@ -7,14 +7,17 @@ if [ -n "${PREFIX:-}" ]; then
     _agy_secrets="${AGY_PLUGIN_SECRETS_FILE:-${XDG_CONFIG_HOME:-$_agy_home/.config}/antigravity/plugin-secrets.json}"
     _agy_plugin_env_sh() {
         if [ "${AGY_DISABLE_NATIVE:-0}" != "1" ]; then
-            local _agy_bin="${AGY_NATIVE_BIN:-}"
-            if [ -z "$_agy_bin" ] && [ "${HOSTTYPE:-}" = "aarch64" ] && [ "${OSTYPE:-}" = "linux-android" ] && [ -x "$PREFIX/bin/agy" ]; then
+            _agy_bin="${AGY_NATIVE_BIN:-}"
+            if [ -z "$_agy_bin" ] && [ -x "$PREFIX/bin/agy" ]; then
                 _agy_bin="$PREFIX/bin/agy"
             fi
             if [ -n "$_agy_bin" ] && [ -x "$_agy_bin" ]; then
-                "$_agy_bin" plugin-env sh 2>/dev/null
-                return $?
+                if "$_agy_bin" plugin-env sh 2>/dev/null; then
+                    unset _agy_bin
+                    return 0
+                fi
             fi
+            unset _agy_bin
         fi
         if [ -x "$PREFIX/bin/python3" ] && [ -f "$PREFIX/bin/agy-plugin-env" ]; then
             "$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null

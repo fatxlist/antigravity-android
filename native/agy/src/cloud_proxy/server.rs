@@ -17,7 +17,7 @@ use std::time::Duration;
 pub const CLOUDCODE_DAILY: &str = "https://daily-cloudcode-pa.googleapis.com";
 const MAX_ACTIVE_CONNS: usize = 64;
 const CONNECT_RETRIES: usize = 3;
-const CLOUDCODE_TRANSPORT_RETRIES: usize = 2;
+const CLOUDCODE_TRANSPORT_RETRIES: usize = 3;
 
 pub fn resolve_cloudcode_upstream(override_url: Option<&str>) -> &str {
     override_url.unwrap_or(CLOUDCODE_DAILY)
@@ -102,12 +102,13 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", args.port))
         .map_err(|e| format!("bind 127.0.0.1:{} failed: {e}", args.port))?;
 
-    // Disable idle pooling: ureq does not retry POST-with-body on closed/stale pooled sockets.
+    // Pool idle connections per host; stale sockets are retried immediately on Transport Io errors.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(180))
         .timeout_write(Duration::from_secs(30))
-        .max_idle_connections(0)
-        .max_idle_connections_per_host(0)
+        .max_idle_connections(16)
+        .max_idle_connections_per_host(8)
         .redirects(0)
         .build();
 
@@ -142,6 +143,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
                 guard.pop_front().unwrap()
             };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
             let _ = stream.set_nodelay(true);
             handle_connection(&st, &mut stream);
             st.active_conns.fetch_sub(1, Ordering::Relaxed);
@@ -358,8 +360,10 @@ fn handle_external_generate(
             Err(ureq::Error::Transport(t)) => {
                 last_err = t.to_string();
                 if attempt + 1 < CONNECT_RETRIES {
-                    let delay = retry_delay_ms(attempt, None);
-                    std::thread::sleep(Duration::from_millis(delay));
+                    if !(attempt == 0 && t.kind() == ureq::ErrorKind::Io) {
+                        let delay = retry_delay_ms(attempt, None);
+                        std::thread::sleep(Duration::from_millis(delay));
+                    }
                 }
             }
         }
@@ -417,21 +421,50 @@ fn handle_external_generate(
     if write_sse_headers(stream).is_err() {
         return;
     }
+    const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_SSE_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+    enum ActiveTranslator {
+        OpenAi(StreamTranslator),
+        Anthropic(AnthropicStreamTranslator),
+    }
+
+    impl ActiveTranslator {
+        fn feed(&mut self, ev_type: &str, data_str: &str) -> Vec<Value> {
+            match self {
+                Self::OpenAi(tr) => tr.feed_data(data_str),
+                Self::Anthropic(tr) => {
+                    tr.feed_event(if ev_type.is_empty() { "message" } else { ev_type }, data_str)
+                }
+            }
+        }
+
+        fn finish(&mut self) -> Vec<Value> {
+            match self {
+                Self::OpenAi(tr) => tr.finish(),
+                Self::Anthropic(tr) => tr.finish(),
+            }
+        }
+    }
+
+    let mut translator = match conn.protocol {
+        Protocol::OpenAi => ActiveTranslator::OpenAi(StreamTranslator::with_schemas(tool_schemas)),
+        Protocol::Anthropic => {
+            ActiveTranslator::Anthropic(AnthropicStreamTranslator::with_schemas(tool_schemas))
+        }
+    };
+
     let mut reader = BufReader::new(resp.into_reader());
-    let mut line = String::new();
+    let mut byte_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut data_buf = String::new();
     let mut event_type_buf = String::new();
 
     let flush_frame = |data_str: &str,
                        ev_type: &str,
-                       oai_tr: &mut StreamTranslator,
-                       ant_tr: &mut AnthropicStreamTranslator,
+                       tr: &mut ActiveTranslator,
                        out_stream: &mut TcpStream|
      -> bool {
-        let evs = match conn.protocol {
-            Protocol::OpenAi => oai_tr.feed_data(data_str),
-            Protocol::Anthropic => ant_tr.feed_event(if ev_type.is_empty() { "message" } else { ev_type }, data_str),
-        };
+        let evs = tr.feed(ev_type, data_str);
         for ev in evs {
             if let Ok(s) = serde_json::to_string(&ev) {
                 if write_sse_event(out_stream, &s).is_err() {
@@ -442,12 +475,13 @@ fn handle_external_generate(
         true
     };
 
-    let mut oai_tr = StreamTranslator::with_schemas(tool_schemas.clone());
-    let mut ant_tr = AnthropicStreamTranslator::with_schemas(tool_schemas);
-
     loop {
-        line.clear();
-        let n = match reader.read_line(&mut line) {
+        byte_buf.clear();
+        let n = match reader
+            .by_ref()
+            .take((MAX_SSE_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut byte_buf)
+        {
             Ok(n) => n,
             Err(e) => {
                 let ev = json!({
@@ -463,15 +497,24 @@ fn handle_external_generate(
                 break;
             }
         };
+        if byte_buf.len() > MAX_SSE_LINE_BYTES {
+            let ev = json!({
+                "error": {
+                    "code": 502,
+                    "message": "Upstream SSE line exceeded 2 MiB limit",
+                    "status": "RESOURCE_EXHAUSTED"
+                }
+            });
+            if let Ok(s) = serde_json::to_string(&ev) {
+                let _ = write_sse_event(stream, &s);
+            }
+            break;
+        }
         if n == 0 {
             if !data_buf.is_empty() {
-                let _ = flush_frame(&data_buf, &event_type_buf, &mut oai_tr, &mut ant_tr, stream);
+                let _ = flush_frame(&data_buf, &event_type_buf, &mut translator, stream);
             }
-            let evs = match conn.protocol {
-                Protocol::OpenAi => oai_tr.finish(),
-                Protocol::Anthropic => ant_tr.finish(),
-            };
-            for ev in evs {
+            for ev in translator.finish() {
                 if let Ok(s) = serde_json::to_string(&ev) {
                     let _ = write_sse_event(stream, &s);
                 }
@@ -479,10 +522,11 @@ fn handle_external_generate(
             break;
         }
 
+        let line = String::from_utf8_lossy(&byte_buf);
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             if !data_buf.is_empty() {
-                if !flush_frame(&data_buf, &event_type_buf, &mut oai_tr, &mut ant_tr, stream) {
+                if !flush_frame(&data_buf, &event_type_buf, &mut translator, stream) {
                     return;
                 }
                 data_buf.clear();
@@ -492,6 +536,19 @@ fn handle_external_generate(
             event_type_buf = rest.strip_prefix(' ').unwrap_or(rest).trim().to_string();
         } else if let Some(rest) = trimmed.strip_prefix("data:") {
             let payload_part = rest.strip_prefix(' ').unwrap_or(rest);
+            if data_buf.len().saturating_add(payload_part.len()).saturating_add(1) > MAX_SSE_FRAME_BYTES {
+                let ev = json!({
+                    "error": {
+                        "code": 502,
+                        "message": "Upstream SSE frame exceeded 4 MiB limit",
+                        "status": "RESOURCE_EXHAUSTED"
+                    }
+                });
+                if let Ok(s) = serde_json::to_string(&ev) {
+                    let _ = write_sse_event(stream, &s);
+                }
+                break;
+            }
             if !data_buf.is_empty() {
                 data_buf.push('\n');
             }
@@ -535,7 +592,9 @@ fn forward_to_cloudcode(
             Err(ureq::Error::Transport(t)) => {
                 last_err = t.to_string();
                 if attempt + 1 < CLOUDCODE_TRANSPORT_RETRIES {
-                    std::thread::sleep(Duration::from_millis(250));
+                    if !(attempt == 0 && t.kind() == ureq::ErrorKind::Io) {
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
                 }
             }
         }

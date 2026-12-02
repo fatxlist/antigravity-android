@@ -509,10 +509,11 @@ pub fn build_anthropic_request(
     Ok(Value::Object(payload))
 }
 
+const MAX_CONTENT_BLOCKS: usize = 1024;
+
 #[derive(Default)]
 struct PendingAnthropicBlock {
     block_type: String,
-    text: String,
     tool_id: String,
     tool_name: String,
     tool_json: String,
@@ -597,6 +598,9 @@ impl AnthropicStreamTranslator {
                     .and_then(Value::as_u64)
                     .map(|n| n as usize)
                     .unwrap_or(self.blocks.len());
+                if idx >= MAX_CONTENT_BLOCKS {
+                    return Vec::new();
+                }
                 let cb = ev.get("content_block").cloned().unwrap_or(Value::Null);
                 let btype = cb.get("type").and_then(Value::as_str).unwrap_or("text").to_string();
                 let mut entry = PendingAnthropicBlock {
@@ -607,14 +611,12 @@ impl AnthropicStreamTranslator {
                 if btype == "text" {
                     if let Some(t) = cb.get("text").and_then(Value::as_str) {
                         if !t.is_empty() {
-                            entry.text = t.to_string();
                             parts.push(json!({ "text": t }));
                         }
                     }
                 } else if btype == "thinking" {
                     if let Some(t) = cb.get("thinking").and_then(Value::as_str) {
                         if !t.is_empty() {
-                            entry.text = t.to_string();
                             parts.push(json!({ "text": t, "thought": true }));
                         }
                     }
@@ -657,7 +659,6 @@ impl AnthropicStreamTranslator {
                     match dtype {
                         "text_delta" => {
                             if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                                entry.text.push_str(t);
                                 if !t.is_empty() {
                                     parts.push(json!({ "text": t }));
                                 }
@@ -665,7 +666,6 @@ impl AnthropicStreamTranslator {
                         }
                         "thinking_delta" => {
                             if let Some(t) = delta.get("thinking").and_then(Value::as_str) {
-                                entry.text.push_str(t);
                                 if !t.is_empty() {
                                     parts.push(json!({ "text": t, "thought": true }));
                                 }
@@ -933,4 +933,20 @@ pub fn translate_unary(resp: &Value, schemas: &ToolSchemas) -> Value {
             "usageMetadata": tr.usage_metadata()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_block_index_is_ignored_without_oom() {
+        let mut tr = AnthropicStreamTranslator::new();
+        let evs = tr.feed_event(
+            "content_block_start",
+            r#"{"index":999999999,"content_block":{"type":"text","text":"hi"}}"#,
+        );
+        assert!(evs.is_empty());
+        assert!(tr.blocks.is_empty());
+    }
 }

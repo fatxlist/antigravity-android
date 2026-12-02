@@ -57,17 +57,20 @@ public final class CoreReadyProbe {
     }
 
     public static boolean probeOnce(Context context, int port) {
+        if (context == null) {
+            return false;
+        }
+        if (!isLoopbackPortOpen(port, 50)) {
+            ProcessUtils.sleep(RETRY_SLEEP_MS);
+            return false;
+        }
         HttpsURLConnection connection = null;
+        boolean ready = false;
+        int responseCode = -1;
         try {
-            if (context == null) {
-                return false;
-            }
-            if (!isLoopbackPortOpen(port, 50)) {
-                ProcessUtils.sleep(RETRY_SLEEP_MS);
-                return false;
-            }
             URL url = new URL(CoreUrl.startUrl(port));
             connection = (HttpsURLConnection) url.openConnection();
+            configurePinnedLoopbackTls(context, connection);
             connection.setConnectTimeout(800);
             connection.setReadTimeout(800);
             connection.setUseCaches(false);
@@ -75,25 +78,35 @@ public final class CoreReadyProbe {
             connection.setRequestMethod("GET");
             connection.connect();
 
-            int responseCode = connection.getResponseCode();
-            if (responseCode < 100 || responseCode > 599) {
-                return false;
+            responseCode = connection.getResponseCode();
+            if (responseCode >= 100 && responseCode <= 599) {
+                Certificate[] chain = connection.getServerCertificates();
+                if (chain.length > 0 && chain[0] instanceof X509Certificate) {
+                    byte[] expected = expectedCertDigest(context);
+                    byte[] actual = sha256(chain[0].getEncoded());
+                    ready = expected != null && MessageDigest.isEqual(expected, actual);
+                }
             }
-            Certificate[] chain = connection.getServerCertificates();
-            if (chain.length == 0 || !(chain[0] instanceof X509Certificate)) {
-                return false;
-            }
-            byte[] expected = expectedCertDigest(context);
-            byte[] actual = sha256(chain[0].getEncoded());
-            return expected != null && MessageDigest.isEqual(expected, actual);
-        } catch (Exception notReadyOrUntrusted) {
-            ProcessUtils.sleep(RETRY_SLEEP_MS);
-            return false;
+        } catch (Exception ignored) {
+            ready = false;
         } finally {
             if (connection != null) {
+                try {
+                    InputStream s = responseCode >= 400
+                            ? connection.getErrorStream()
+                            : (responseCode > 0 ? connection.getInputStream() : null);
+                    if (s != null) {
+                        s.close();
+                    }
+                } catch (Throwable ignored) {
+                }
                 connection.disconnect();
             }
         }
+        if (!ready) {
+            ProcessUtils.sleep(RETRY_SLEEP_MS);
+        }
+        return ready;
     }
 
     /**

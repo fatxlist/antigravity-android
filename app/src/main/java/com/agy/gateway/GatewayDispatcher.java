@@ -183,6 +183,7 @@ public final class GatewayDispatcher {
     }
 
     public void releaseResources() {
+        execHandler.shutdown();
         webBrowserAutomationHandler.close();
         powerHandler.releaseAll();
         if (VoiceForegroundService.isActive()) {

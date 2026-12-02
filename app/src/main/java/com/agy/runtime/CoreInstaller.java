@@ -18,6 +18,7 @@ import java.io.InputStream;
 public final class CoreInstaller {
 
     private static final String TAG = "CoreInstaller";
+    private static final String OVERLAY_VERSION_MARKER = ".agy-overlay-ver";
     private static final Object INSTALL_LOCK = new Object();
 
     private CoreInstaller() {
@@ -56,7 +57,10 @@ public final class CoreInstaller {
             Log.i(TAG, "extracting assets/runtime (first launch or runtime update)");
             try {
                 wipe(rm, runtimeDir);
-                AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, runtimeDir);
+                if (!AssetUnpacker.unpackByManifest(
+                        ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, RuntimePaths.MANIFEST_ASSET, runtimeDir)) {
+                    AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, runtimeDir);
+                }
             } catch (IOException e) {
                 joinWebUnpackQuietly(webUnpackThread);
                 throw new IllegalStateException(
@@ -183,6 +187,25 @@ public final class CoreInstaller {
         }
     }
 
+    public static boolean isOverlayUpToDate(File targetDir, String expectedVersion) {
+        if (targetDir == null || expectedVersion == null || expectedVersion.isEmpty()) {
+            return false;
+        }
+        File marker = new File(targetDir, OVERLAY_VERSION_MARKER);
+        if (!marker.isFile()) {
+            return false;
+        }
+        try (InputStream in = new FileInputStream(marker)) {
+            if (!expectedVersion.equals(com.agy.util.IoUtil.readAll(in, "UTF-8").trim())) {
+                return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        File sentinel = new File(targetDir, "sidecars/swarm_board/app.js");
+        return sentinel.isFile() && sentinel.lastModified() <= marker.lastModified() + 2000L;
+    }
+
     /**
      * Non-destructively overlays bundled mobile UI patches onto already-extracted
      * builtin plugins (for example {@code builtin/plugins/swarm}), preserving other
@@ -196,12 +219,17 @@ public final class CoreInstaller {
         if (!swarmTarget.isDirectory()) {
             return;
         }
+        String expectedVersion = RuntimeConfig.APP_VERSION_CODE + ":" + RuntimeConfig.CORE_VERSION;
+        if (isOverlayUpToDate(swarmTarget, expectedVersion)) {
+            return;
+        }
         try {
             AssetManager am = context.getAssets();
             if (am == null) {
                 return;
             }
             overlayAssetTree(am, RuntimePaths.PLUGINS_ASSET + "/swarm", swarmTarget);
+            writeMarker(swarmTarget, OVERLAY_VERSION_MARKER, expectedVersion);
         } catch (IOException e) {
             Log.w(TAG, "syncBuiltinPluginOverlays skipped for swarm: " + e.getMessage());
         }

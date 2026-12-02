@@ -7,10 +7,10 @@ requiring Docker on Android.
 """
 
 import base64
+import importlib.machinery
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -74,6 +74,28 @@ def _validate_repo_path(raw_path):
     return "/".join(urllib.parse.quote(seg, safe="") for seg in parts)
 
 
+_PLUGIN_ENV_CACHE = {"path": None, "mod": None}
+_TOKEN_CACHE = {}
+
+
+def _file_stat_key(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _load_plugin_env_module(plugin_env_path):
+    if _PLUGIN_ENV_CACHE["path"] == plugin_env_path and _PLUGIN_ENV_CACHE["mod"] is not None:
+        return _PLUGIN_ENV_CACHE["mod"]
+    loader = importlib.machinery.SourceFileLoader("agy_plugin_env_inproc", plugin_env_path)
+    mod = loader.load_module()
+    _PLUGIN_ENV_CACHE["path"] = plugin_env_path
+    _PLUGIN_ENV_CACHE["mod"] = mod
+    return mod
+
+
 def _resolve_github_token(account=None):
     env_tok = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
     if env_tok and not account:
@@ -88,24 +110,41 @@ def _resolve_github_token(account=None):
                 plugin_env = cand
 
     if os.path.isfile(plugin_env):
-        env = os.environ.copy()
-        env.pop("GH_TOKEN", None)
-        env.pop("GITHUB_TOKEN", None)
-        if account:
-            env["AGY_ACCOUNT"] = str(account).strip()
         try:
-            proc = subprocess.run(
-                [sys.executable, plugin_env, "exec", "--", sys.executable, "-c",
-                 "import os; print(os.environ.get('GH_TOKEN',''))"],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=8,
+            mod = _load_plugin_env_module(plugin_env)
+            requested = str(account).strip() if account else os.environ.get("AGY_ACCOUNT", "").strip()
+            secrets_path = mod._secrets_path()
+            scope_path = mod._user_scope_path()
+            auth_path = os.path.join(mod._plugins_dir(), "github", "auth.json")
+            cache_key = (
+                plugin_env,
+                requested,
+                secrets_path,
+                _file_stat_key(secrets_path),
+                scope_path,
+                _file_stat_key(scope_path),
+                auth_path,
+                _file_stat_key(auth_path),
             )
-            if proc.returncode == 0:
-                tok = proc.stdout.strip()
-                if tok:
-                    return tok
+            if cache_key in _TOKEN_CACHE:
+                cached = _TOKEN_CACHE[cache_key]
+                return cached or env_tok
+
+            tok = ""
+            cred_hash, _, _ = mod._load_github_provider_spec()
+            secrets = mod._load_secrets()
+            if secrets:
+                base = mod._find_base_key(secrets, cred_hash)
+                if base:
+                    accounts, default_id = mod._extract_accounts(secrets, base)
+                    acc = mod._select_account(accounts, default_id, requested)
+                    if acc and acc.get("token"):
+                        tok = acc["token"]
+            if len(_TOKEN_CACHE) >= 32:
+                _TOKEN_CACHE.clear()
+            _TOKEN_CACHE[cache_key] = tok
+            if tok:
+                return tok
         except Exception:
             pass
 

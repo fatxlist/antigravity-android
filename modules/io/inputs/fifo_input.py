@@ -85,21 +85,25 @@ def run_fifo_listener(fifo_path: str, broker: EventBroker, max_events: int = 0):
 
     events_read = 0
     try:
-        while True:
-            # Opening FIFO for reading blocks until a writer connects
-            with open(safe_path, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        data = envelope.deserialize_event(line)
-                        broker.publish(data)
-                        events_read += 1
-                        if 0 < max_events <= events_read:
-                            return events_read
-                    except Exception as e:
-                        print(f"[FifoInput] Bad event skipped: {e}", file=sys.stderr)
+        fd = os.open(safe_path, os.O_RDWR)
+        try:
+            f = os.fdopen(fd, "r", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = envelope.deserialize_event(line)
+                    broker.publish(data)
+                    events_read += 1
+                    if 0 < max_events <= events_read:
+                        return events_read
+                except Exception as e:
+                    print(f"[FifoInput] Bad event skipped: {e}", file=sys.stderr)
     except KeyboardInterrupt:
         pass
     return events_read

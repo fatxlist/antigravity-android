@@ -88,6 +88,20 @@ public final class VoiceForegroundService extends Service {
     private boolean hasAudioFocus = false;
     private volatile boolean bluetoothRouted = false;
     private boolean sessionStarted = false;
+    private final Runnable wifiLockTimeoutTask = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (wifiLock != null && wifiLock.isHeld()) {
+                    wifiLock.release();
+                    Log.i(TAG, "voice wifilock released after bounded timeout");
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "voice wifilock timeout release failed: " + t.getMessage());
+            }
+            wifiLock = null;
+        }
+    };
 
     /**
      * Passive focus listener: never calls setMode/setMicrophoneMute/stopSelf on
@@ -496,6 +510,8 @@ public final class VoiceForegroundService extends Service {
                     wifiLock = wm.createWifiLock(mode, "agy::voice_wifi");
                     wifiLock.setReferenceCounted(false);
                     wifiLock.acquire();
+                    getMainHandler().removeCallbacks(wifiLockTimeoutTask);
+                    getMainHandler().postDelayed(wifiLockTimeoutTask, WAKE_LOCK_TIMEOUT_MS);
                 }
             }
         } catch (Throwable t) {
@@ -504,6 +520,7 @@ public final class VoiceForegroundService extends Service {
     }
 
     private void releaseWakeLock() {
+        getMainHandler().removeCallbacks(wifiLockTimeoutTask);
         try {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();

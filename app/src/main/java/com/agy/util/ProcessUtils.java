@@ -34,16 +34,39 @@ public final class ProcessUtils {
         }
     }
 
-    /** Drains stdout then waits up to {@code timeout}; true when it exited in time. */
-    public static boolean drainAndWait(Process p, long timeout, TimeUnit unit) {
-        try (InputStream in = p.getInputStream()) {
-            StreamDrain.drain(in);
-        } catch (Exception ignored) {
-        }
+    /** Drains stdout in a background thread while waiting up to {@code timeout}; true when it exited in time. */
+    public static boolean drainAndWait(final Process p, long timeout, TimeUnit unit) {
+        Thread drainThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try (InputStream in = p.getInputStream()) {
+                    StreamDrain.drain(in);
+                } catch (Exception ignored) {
+                }
+            }
+        }, "ProcessDrain");
+        drainThread.setDaemon(true);
+        drainThread.start();
         try {
-            return p.waitFor(timeout, unit);
+            boolean finished = p.waitFor(timeout, unit);
+            if (!finished) {
+                p.destroyForcibly();
+                try { p.getInputStream().close(); } catch (Exception ignored) {}
+                drainThread.interrupt();
+                try { drainThread.join(250); } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                return false;
+            }
+            try { drainThread.join(500); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            p.destroyForcibly();
+            try { p.getInputStream().close(); } catch (Exception ignored) {}
+            drainThread.interrupt();
             return false;
         }
     }

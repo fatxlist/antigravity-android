@@ -63,6 +63,34 @@ function installFetchRewrite() {
   var origFetch = global.fetch.bind(global);
   var schedule = typeof origSetTimeout === 'function' ? origSetTimeout : setTimeout;
 
+  function parseGrpcWebQuotaTrailer(bytes) {
+    try {
+      if (!bytes || bytes.length < 5) return null;
+      var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
+      if (!TD) return null;
+      var td = new TD('utf-8');
+      var pos = 0;
+      while (pos + 5 <= bytes.length) {
+        var flags = bytes[pos];
+        if ((flags & 1) !== 0) return null;
+        var len = ((bytes[pos + 1] << 24) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 8) | bytes[pos + 4]) >>> 0;
+        pos += 5;
+        if (pos + len > bytes.length) return null;
+        if ((flags & 0x80) !== 0) {
+          var trailerText = td.decode(bytes.subarray(pos, pos + len));
+          if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText)) {
+            var m = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
+            var msg = m ? m[1].trim() : 'Quota exceeded';
+            try { msg = decodeURIComponent(msg); } catch (_) {}
+            return { code: 'resource_exhausted', message: msg };
+          }
+        }
+        pos += len;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function maybeInspectQuotaResponse(urlOrReq, resp) {
     try {
       if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
@@ -81,7 +109,18 @@ function installFetchRewrite() {
         return;
       }
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
-      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      var ctLower = ct.toLowerCase();
+      if (ct && ctLower.indexOf('json') === -1) return;
+      if (ctLower.indexOf('grpc-web') !== -1 && typeof readResponseBytes === 'function' && typeof parseRpcPayload === 'function') {
+        readResponseBytes(resp).then(function (bytes) {
+          if (!bytes) return;
+          var parsed = parseRpcPayload(bytes, ct);
+          if (parsed && parsed.json && typeof global.__agReportModelQuota === 'function') {
+            global.__agReportModelQuota(parsed.json);
+          }
+        }).catch(function () {});
+        return;
+      }
       resp.clone().json().then(function (data) {
         if (data && typeof global.__agReportModelQuota === 'function') {
           global.__agReportModelQuota(data);
@@ -95,7 +134,37 @@ function installFetchRewrite() {
       if (!resp || typeof resp.clone !== 'function' || typeof global.__agQuotaDetected !== 'function') return;
       if (resp.status === 429) return;
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
-      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      var ctLower = ct.toLowerCase();
+      if (ct && ctLower.indexOf('json') === -1 && ctLower.indexOf('grpc-web') === -1) return;
+      if (ctLower.indexOf('grpc-web') !== -1 && typeof readResponseBytes === 'function') {
+        readResponseBytes(resp).then(function (bytes) {
+          if (!bytes || typeof global.__agQuotaDetected !== 'function') return;
+          var trailerQuota = parseGrpcWebQuotaTrailer(bytes);
+          if (trailerQuota) {
+            global.__agQuotaDetected({
+              code: trailerQuota.code,
+              message: trailerQuota.message,
+              retryAfterMs: parseRetryAfterMs(resp)
+            });
+            return;
+          }
+          if (typeof parseRpcPayload === 'function') {
+            var parsed = parseRpcPayload(bytes, ct);
+            var data = parsed && parsed.json;
+            if (data && typeof data === 'object') {
+              var code = String(data.code || data.error || data.status || '').toLowerCase();
+              if (code === 'resource_exhausted' || code === 'quota_exceeded' || code === 'rate_limit_exceeded') {
+                global.__agQuotaDetected({
+                  code: code,
+                  message: String(data.message || 'Quota exceeded'),
+                  retryAfterMs: parseRetryAfterMs(resp)
+                });
+              }
+            }
+          }
+        }).catch(function () {});
+        return;
+      }
       resp.clone().json().then(function (data) {
         if (data && typeof data === 'object') {
           var code = String(data.code || data.error || data.status || '').toLowerCase();

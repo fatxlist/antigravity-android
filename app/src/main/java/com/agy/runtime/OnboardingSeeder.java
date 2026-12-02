@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
 public final class OnboardingSeeder {
 
     private static final String TAG = "OnboardingSeeder";
+    private static final String SEED_VERSION_MARKER = ".agy-seed-ver";
     private static final String ANDROID_MCP_SERVER_KEY = "android-device";
     private static final String CHROME_DEVTOOLS_MCP_SERVER_KEY = "chrome_devtools";
     private static final String GITHUB_MCP_SERVER_KEY = "github";
@@ -40,12 +41,58 @@ public final class OnboardingSeeder {
     private OnboardingSeeder() {
     }
 
+    public static boolean isSeedUpToDate(File appData, File configDir, File projects, String expectedVersion) {
+        if (appData == null || expectedVersion == null || expectedVersion.isEmpty()) {
+            return false;
+        }
+        File marker = new File(appData, SEED_VERSION_MARKER);
+        if (!marker.isFile()) {
+            return false;
+        }
+        try (InputStream in = new FileInputStream(marker)) {
+            if (!expectedVersion.equals(IoUtil.readAll(in, "UTF-8").trim())) {
+                return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        if (!isNonEmptyFile(new File(appData, "jetski_state.pbtxt"))
+                || !isNonEmptyFile(new File(appData, "antigravity_state.pbtxt"))
+                || !isNonEmptyFile(new File(appData, "mcp_config.json"))) {
+            return false;
+        }
+        if (configDir != null) {
+            if (!isNonEmptyFile(new File(configDir, "AGENTS.md"))
+                    || !isNonEmptyFile(new File(configDir, "mcp_config.json"))
+                    || !new File(configDir, "skills").isDirectory()
+                    || !new File(configDir, "plugins/github").isDirectory()) {
+                return false;
+            }
+        }
+        if (projects != null && !isNonEmptyFile(new File(projects, "outside-of-project.json"))) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isNonEmptyFile(File f) {
+        return f != null && f.isFile() && f.length() > 0L;
+    }
+
     public static void seed(Context appContext, File appData, File projects) {
         try {
             if (!appData.exists() && !appData.mkdirs()) {
                 Log.w(TAG, "cannot create " + appData);
                 return;
             }
+            File configDir = projects != null ? projects.getParentFile() : null;
+            String seedVersion = RuntimeConfig.APP_VERSION_CODE + ":" + RuntimeConfig.CORE_VERSION + ":"
+                    + (com.agy.install.EnvInstaller.isInstalled(appContext) ? "env1" : "env0");
+            if (isSeedUpToDate(appData, configDir, projects, seedVersion)) {
+                Log.d(TAG, "onboarding seed up to date (" + seedVersion + ")");
+                return;
+            }
+
             File jetskiState = new File(appData, "jetski_state.pbtxt");
             File antigravityState = new File(appData, "antigravity_state.pbtxt");
             String installUuid = resolveInstallationUuid(jetskiState, antigravityState);
@@ -53,7 +100,6 @@ public final class OnboardingSeeder {
             seedStateFile(appContext, "antigravity_state.pbtxt", antigravityState, installUuid);
 
             // Seed or refresh bundled AGENTS.md into ~/.gemini/config/AGENTS.md (only if unmodified by user)
-            File configDir = projects != null ? projects.getParentFile() : null;
             if (configDir != null && (configDir.isDirectory() || configDir.mkdirs())) {
                 seedOrRefreshManagedDoc(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"));
             }
@@ -79,6 +125,7 @@ public final class OnboardingSeeder {
                     AtomicFileWriter.writeText(outside, "{}\n");
                 }
             }
+            AtomicFileWriter.writeText(new File(appData, SEED_VERSION_MARKER), seedVersion + "\n");
         } catch (Exception e) {
             Log.w(TAG, "onboarding seed failed (continuing): " + e.getMessage());
         }
@@ -428,11 +475,15 @@ public final class OnboardingSeeder {
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             return false;
         }
-        File tmp = new File(parent, target.getName() + ".tmp");
+        File tmp;
+        try {
+            tmp = File.createTempFile(target.getName() + ".", ".tmp", parent);
+        } catch (Exception e) {
+            return false;
+        }
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
             out.write(bytes);
             out.flush();
-            out.getFD().sync();
         } catch (Exception e) {
             IoUtil.deleteQuietly(tmp);
             return false;

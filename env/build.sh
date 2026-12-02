@@ -36,6 +36,7 @@ pack_assets() {
     rm -rf "$ASSETS"; mkdir -p "$ASSETS/env/bootstrap"
     cp -a "$ENV_DIR/pkg"     "$ASSETS/env/pkg"
     cp -a "$ENV_DIR/overlay" "$ASSETS/env/overlay"
+    rm -f "$ASSETS/env/overlay/bin/agy"
     cp -f "$ENV_DIR/bootstrap/bootstrap.tar.gz" "$ASSETS/env/bootstrap/"
     [ -f "$ENV_DIR/seed-packages.txt" ] && cp -f "$ENV_DIR/seed-packages.txt" "$ASSETS/env/seed-packages.txt" || true
     # Strip any __pycache__/*.pyc and normalize CRLF -> LF on staged text/scripts

@@ -20,19 +20,41 @@ import manifest_verifier  # noqa: E402
 from runner import prepare_runtime  # noqa: E402
 
 
-def _latest_mtime(path):
+_PLUGINS_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "README.md", ".DS_Store")
+
+
+def _web_ignore_names(directory, files, web_src):
+    ignored = set()
+    for name in files:
+        if name in ("__pycache__", ".DS_Store", "README.md") or name.endswith((".pyc", ".pyo")):
+            ignored.add(name)
+    rel_dir = os.path.relpath(directory, web_src)
+    if rel_dir == ".":
+        for name in ("main.js", "src", "tests", "tools", "build.sh", "patch_main.py", "src.manifest"):
+            if name in files:
+                ignored.add(name)
+    elif rel_dir == "generated":
+        if "main.js" in files:
+            ignored.add("main.js")
+    return ignored
+
+
+def _latest_mtime(path, skip_files=(), skip_paths=()):
     if not os.path.exists(path):
         return 0.0
     if os.path.isfile(path):
+        if os.path.abspath(path) in skip_paths or os.path.basename(path) in skip_files:
+            return 0.0
         return os.path.getmtime(path)
     latest = os.path.getmtime(path)
-    for root, _, files in os.walk(path):
-        if "__pycache__" in root:
-            continue
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
         for fname in files:
-            if fname.endswith((".pyc", ".pyo")):
+            if fname.endswith((".pyc", ".pyo")) or fname in skip_files:
                 continue
             full = os.path.join(root, fname)
+            if os.path.abspath(full) in skip_paths:
+                continue
             try:
                 mt = os.path.getmtime(full)
                 if mt > latest:
@@ -72,8 +94,9 @@ def env_assets_need_rebuild(project_root=PROJECT_ROOT):
     if not os.path.isfile(manifest_file):
         return True
     manifest_mtime = os.path.getmtime(manifest_file)
+    skip_paths = {os.path.abspath(os.path.join(env_root, "overlay", "bin", "agy"))}
     for rel in ("pkg", "overlay", os.path.join("bootstrap", "bootstrap-aarch64.zip"), "seed-packages.txt", "packages"):
-        if _latest_mtime(os.path.join(env_root, rel)) > manifest_mtime:
+        if _latest_mtime(os.path.join(env_root, rel), skip_files=("README.md",), skip_paths=skip_paths) > manifest_mtime:
             return True
     res = subprocess.run(
         [sys.executable, "-B", os.path.join(env_root, "scripts", "make_manifest.py"), "--check", env_dist],
@@ -146,19 +169,7 @@ def stage_assets(staging_dir, fast_build=False):
         if os.path.exists(web_dst):
             shutil.rmtree(web_dst)
 
-        def web_ignore(directory, files):
-            ignored = set()
-            rel_dir = os.path.relpath(directory, web_src)
-            if rel_dir == ".":
-                for name in ("main.js", "src", "tests", "tools", "build.sh", "patch_main.py", "src.manifest"):
-                    if name in files:
-                        ignored.add(name)
-            elif rel_dir == "generated":
-                if "main.js" in files:
-                    ignored.add("main.js")
-            return ignored
-
-        shutil.copytree(web_src, web_dst, ignore=web_ignore)
+        shutil.copytree(web_src, web_dst, ignore=lambda d, f: _web_ignore_names(d, f, web_src))
         print(f"[OK] Staged web assets.")
 
     env_src = os.path.join(PROJECT_ROOT, "env", "dist", "env")
@@ -181,7 +192,7 @@ def stage_assets(staging_dir, fast_build=False):
         shutil.rmtree(plugins_dst)
     if os.path.isdir(plugins_src):
         print(f"[*] Staging plugins from {plugins_src} -> {plugins_dst}...")
-        shutil.copytree(plugins_src, plugins_dst)
+        shutil.copytree(plugins_src, plugins_dst, ignore=_PLUGINS_IGNORE)
         print(f"[OK] Staged plugins assets.")
 
     print(f"[OK] Staged all assets into {assets_dir}")

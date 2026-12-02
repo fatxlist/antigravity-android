@@ -549,6 +549,9 @@ public class MainActivity extends Activity
                     return;
                 }
                 Log.w(TAG, "Recreating WebView after renderer termination (didCrash=" + didCrash + ")");
+                if (VoiceForegroundService.isActive()) {
+                    VoiceForegroundService.stop(MainActivity.this);
+                }
                 handler.removeCallbacks(splashWatchdog);
                 handler.removeCallbacks(splashDeadlineTask);
                 if (webViewHost != null) {
@@ -1001,6 +1004,9 @@ public class MainActivity extends Activity
             VoiceForegroundService.setStateListener(null);
             activeActivity = null;
             com.agy.ui.download.FileDownloader.clearPendingTask();
+        }
+        if (isFinishing() && VoiceForegroundService.isActive()) {
+            VoiceForegroundService.stop(this);
         }
         voiceServiceStateListener = null;
         PredictiveBackHelper.unregister(this, backInvokedHandle);

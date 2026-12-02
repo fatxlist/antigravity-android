@@ -15,7 +15,6 @@ import com.agy.util.AtomicFileWriter;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -24,6 +23,7 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -31,8 +31,13 @@ import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Lightweight embedded HTTP Server listening strictly on 127.0.0.1 (default 45160, build-configurable).
@@ -48,13 +53,15 @@ public final class SystemGatewayServer {
     public static final String TOKEN_HEADER = "x-agy-gateway-token";
     public static final String AUTH_HEADER = "authorization";
     private static final int CLIENT_SOCKET_TIMEOUT_MS = 30_000;
+    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 5_000;
+    private static final int MAX_KEEPALIVE_REQS = 32;
     private static volatile int activePort = DEFAULT_PORT;
 
     private final Context context;
     private volatile int port;
     private final GatewayDispatcher dispatcher;
     private final LogRingBuffer logBuffer;
-    private final ExecutorService executor = Executors.newFixedThreadPool(8);
+    private final ExecutorService executor = createGatewayExecutor();
     private final String gatewayToken;
 
     private volatile boolean running = false;
@@ -119,8 +126,7 @@ public final class SystemGatewayServer {
         }
         String token = sb.toString();
         try {
-            AtomicFileWriter.writeText(tokenFile, token + "\n");
-            enforcePrivatePermissions(tokenFile);
+            AtomicFileWriter.writePrivateText(tokenFile, token + "\n");
         } catch (Exception e) {
             Log.w(TAG, "Failed to persist gateway token: " + e.getMessage());
         }
@@ -166,7 +172,11 @@ public final class SystemGatewayServer {
                     try {
                         Socket client = serverSocket.accept();
                         client.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS);
-                        executor.submit(() -> handleClient(client));
+                        try {
+                            executor.submit(() -> handleClient(client));
+                        } catch (RejectedExecutionException rej) {
+                            closeQuietly(client);
+                        }
                     } catch (Exception e) {
                         if (!running) break;
                     }
@@ -194,8 +204,38 @@ public final class SystemGatewayServer {
         Log.i(TAG, "System Gateway stopped.");
     }
 
+    private static ExecutorService createGatewayExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                4,
+                24,
+                30L,
+                TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(32),
+                new ThreadFactory() {
+                    private final AtomicInteger seq = new AtomicInteger(1);
+
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "AgyGatewayWorker-" + seq.getAndIncrement());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private static void closeQuietly(Socket socket) {
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private void handleClient(Socket client) {
-        final int MAX_KEEPALIVE_REQS = 128;
+        byte[] lineBuf = new byte[MAX_HEADER_LINE_BYTES];
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
              OutputStream out = sock.getOutputStream()) {
@@ -203,7 +243,21 @@ public final class SystemGatewayServer {
             for (int reqIdx = 0; reqIdx < MAX_KEEPALIVE_REQS && running; reqIdx++) {
                 boolean gatewayRefHeld = false;
                 try {
-                    String reqLine = readHeaderLine(in);
+                    if (reqIdx > 0) {
+                        sock.setSoTimeout(KEEPALIVE_IDLE_TIMEOUT_MS);
+                    }
+                    String reqLine;
+                    try {
+                        reqLine = readHeaderLine(in, lineBuf);
+                    } catch (SocketTimeoutException timeout) {
+                        if (reqIdx > 0) {
+                            return;
+                        }
+                        throw timeout;
+                    }
+                    if (reqIdx > 0) {
+                        sock.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS);
+                    }
                     if (reqLine == null) return;
 
                     String[] parts = reqLine.split(" ");
@@ -214,7 +268,7 @@ public final class SystemGatewayServer {
                     Map<String, String> headers = new HashMap<>();
                     int contentLength = 0;
                     String line;
-                    while ((line = readHeaderLine(in)) != null && !line.isEmpty()) {
+                    while ((line = readHeaderLine(in, lineBuf)) != null && !line.isEmpty()) {
                         int colon = line.indexOf(':');
                         if (colon <= 0) continue;
                         String key = line.substring(0, colon).trim().toLowerCase(Locale.US);
@@ -435,8 +489,8 @@ public final class SystemGatewayServer {
 
     private static final int MAX_HEADER_LINE_BYTES = 8192;
 
-    private static String readHeaderLine(InputStream in) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    private static String readHeaderLine(InputStream in, byte[] lineBuf) throws IOException {
+        int pos = 0;
         int b;
         while ((b = in.read()) != -1) {
             if (b == '\r') {
@@ -445,15 +499,15 @@ public final class SystemGatewayServer {
             if (b == '\n') {
                 break;
             }
-            if (baos.size() >= MAX_HEADER_LINE_BYTES) {
-                throw new IOException("HTTP header line exceeded limit of " + MAX_HEADER_LINE_BYTES + " bytes");
+            if (pos >= lineBuf.length) {
+                throw new IOException("HTTP header line exceeded limit of " + lineBuf.length + " bytes");
             }
-            baos.write(b);
+            lineBuf[pos++] = (byte) b;
         }
-        if (b == -1 && baos.size() == 0) {
+        if (b == -1 && pos == 0) {
             return null;
         }
-        return baos.toString("UTF-8");
+        return new String(lineBuf, 0, pos, StandardCharsets.UTF_8);
     }
 
     private static String parseQueryParam(String path, String key) {

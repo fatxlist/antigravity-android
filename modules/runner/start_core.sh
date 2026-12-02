@@ -141,14 +141,17 @@ set -m
 # Setup named FIFO for clean stdout/stderr streaming without subshell PID leak
 rm -f "$FIFO_FILE"
 mkfifo "$FIFO_FILE"
+exec 3<>"$FIFO_FILE"
 
 # 1. Start stream_splitter interceptor in background reading from FIFO
-python3 -u "$MODULES_DIR/io/interceptors/stream_splitter.py" < "$FIFO_FILE" > "$LOG_FILE" 2>&1 &
+python3 -u "$MODULES_DIR/io/interceptors/stream_splitter.py" < "$FIFO_FILE" > "$LOG_FILE" 2>&1 3>&- &
 SPLITTER_PID=$!
 
 # 2. Launch the core process directly with stdout and stderr redirected to FIFO
-"${CMD[@]}" > "$FIFO_FILE" 2>&1 &
+"${CMD[@]}" > "$FIFO_FILE" 2>&1 3>&- &
 CORE_PID=$!
+
+exec 3>&-
 
 # Determine PGID of the core process
 CORE_PGID=$(awk '{print $5}' "/proc/$CORE_PID/stat" 2>/dev/null || echo "$CORE_PID")

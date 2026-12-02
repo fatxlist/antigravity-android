@@ -1,6 +1,5 @@
 package com.agy.core;
 
-import android.annotation.SuppressLint;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -8,7 +7,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.os.PowerManager;
 import android.util.Log;
 
 import com.agy.util.AtomicFileWriter;
@@ -31,39 +29,20 @@ public final class DaemonAlarmReceiver extends BroadcastReceiver {
     private static final String KEY_LAST_SCHEDULED_AT = "last_scheduled_at_ms";
 
     @Override
-    @SuppressLint("WakelockTimeout")
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null || !ACTION_DAEMON_WAKEUP.equals(intent.getAction())) {
             return;
         }
         Context appCtx = context.getApplicationContext();
-        PowerManager.WakeLock wakeLock = null;
-        try {
-            PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
-            if (pm != null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agy:daemon_wakeup");
-                wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "WakeLock acquire skipped: " + t.getMessage());
-        }
+        WakeLockHolder.acquireWakeupBridge(appCtx, WAKE_LOCK_TIMEOUT_MS);
 
         try {
             recordWakeupTrigger(appCtx.getFilesDir(), System.currentTimeMillis());
-            CoreServiceLauncher.start(appCtx);
+            CoreServiceLauncher.startWithAction(appCtx, ACTION_DAEMON_WAKEUP);
             Log.i(TAG, "Triggered Doze daemon wakeup");
         } catch (Throwable t) {
+            WakeLockHolder.releaseWakeupBridge();
             Log.w(TAG, "Failed to start CoreServerService from Doze alarm: " + t.getMessage());
-        } finally {
-            if (wakeLock != null) {
-                try {
-                    if (wakeLock.isHeld()) {
-                        wakeLock.release();
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
         }
     }
 

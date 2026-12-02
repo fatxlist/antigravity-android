@@ -19,10 +19,17 @@ find "$OBJ_DIR" -name '*.class' > "$CLASS_LIST"
 
 # D8 CLI does not accept raw directories directly (throws 'Unsupported source file type').
 # We pass classes via @argfile to eliminate ARG_MAX command line overflow.
+D8_ARGS=(
+    --output "$DEX_DIR"
+    --lib "$ANDROID_JAR"
+    --min-api "$MIN_API"
+)
+if [ "${DEV_MODE:-0}" != "1" ]; then
+    D8_ARGS+=(--release)
+fi
+
 java -cp "$R8_JAR" com.android.tools.r8.D8 \
-    --output "$DEX_DIR" \
-    --lib "$ANDROID_JAR" \
-    --min-api "$MIN_API" \
+    "${D8_ARGS[@]}" \
     "@$CLASS_LIST"
 
 [ -f "$DEX_DIR/classes.dex" ] || { echo "Error: D8 did not produce classes.dex" >&2; exit 1; }

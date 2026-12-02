@@ -91,6 +91,7 @@ public final class EnvInstaller {
             BootstrapExtractor.extract(assets, bootstrapAsset, stage,
                     manifest.bootstrapSha256, manifest.bootstrapSymlinkCount);
             OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, stage);
+            ensureNativeAgyBinary(context, assets, stage);
             PkgInstaller.install(assets, stage, targetPrefix);
             prepareTree(assets, stage, targetPrefix);
             writeMarker(stage, manifest, manifest.bootstrapSha256,
@@ -161,6 +162,7 @@ public final class EnvInstaller {
         if (overlayChanged) {
             OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix);
         }
+        ensureNativeAgyBinary(context, assets, prefix);
         if (pkgChanged) {
             PkgInstaller.install(assets, prefix, targetPrefix);
         }
@@ -207,6 +209,90 @@ public final class EnvInstaller {
         }
         BusInstaller.install(assets, root);
         TermuxHooksRemover.remove(root);
+    }
+
+    public static boolean syncBinaryFile(File src, File dst) throws IOException {
+        if (src == null || !src.isFile() || src.length() <= 0L || dst == null) {
+            return false;
+        }
+        if (dst.isFile() && dst.length() == src.length() && dst.canExecute()) {
+            try {
+                if (com.agy.util.Sha256.of(src).equalsIgnoreCase(com.agy.util.Sha256.of(dst))) {
+                    return false;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("cannot create dir: " + parent);
+        }
+        File tmp = File.createTempFile(dst.getName() + ".", ".tmp", parent);
+        try {
+            try (FileInputStream in = new FileInputStream(src);
+                 java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                com.agy.util.IoUtil.pipe(in, out);
+            }
+            if (!tmp.renameTo(dst)) {
+                if (!dst.delete() || !tmp.renameTo(dst)) {
+                    throw new IOException("cannot replace " + dst);
+                }
+            }
+            try {
+                FileModeUtil.setExec(dst);
+            } catch (Throwable ignored) {
+            }
+            dst.setExecutable(true, false);
+            return true;
+        } finally {
+            if (tmp.exists()) {
+                tmp.delete();
+            }
+        }
+    }
+
+    private static void ensureNativeAgyBinary(Context context, AssetManager assets, File root) {
+        if (context == null || root == null) {
+            return;
+        }
+        File dstAgy = new File(root, "bin/agy");
+        File runtimeAgy = new File(context.getFilesDir(), com.agy.runtime.RuntimePaths.BIN_DIR + "/agy");
+        if (runtimeAgy.isFile() && runtimeAgy.length() > 0L) {
+            try {
+                syncBinaryFile(runtimeAgy, dstAgy);
+                return;
+            } catch (IOException e) {
+                Log.w(TAG, "cannot sync runtime/bin/agy: " + e.getMessage());
+            }
+        }
+        if (assets == null) {
+            return;
+        }
+        File parent = dstAgy.getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory())) {
+            return;
+        }
+        File tmp = null;
+        try {
+            tmp = File.createTempFile("agy.", ".tmp", parent);
+            com.agy.util.AssetUnpacker.copyFile(
+                    assets, com.agy.runtime.RuntimePaths.RUNTIME_ASSET + "/bin/agy", tmp);
+            if (!tmp.renameTo(dstAgy)) {
+                if (!dstAgy.delete() || !tmp.renameTo(dstAgy)) {
+                    return;
+                }
+            }
+            try {
+                FileModeUtil.setExec(dstAgy);
+            } catch (Throwable ignored) {
+            }
+            dstAgy.setExecutable(true, false);
+        } catch (IOException ignored) {
+        } finally {
+            if (tmp != null && tmp.exists()) {
+                tmp.delete();
+            }
+        }
     }
 
     private static boolean tryNativeFixPaths(File root, String targetPrefix) {

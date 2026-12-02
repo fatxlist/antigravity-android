@@ -14,6 +14,7 @@
 (() => {
   const POLL_MS = 1500;          // live refresh while a swarm is shown
   const IDLE_POLL_MS = 3000;     // re-resolve cadence while there is no swarm
+  const IDLE_POLL_MAX_MS = 15000;
   const HIDDEN_POLL_MS = 60000;  // keep remote board watch (<3m idle) alive while hidden
   const FEED_PAGE_SIZE = 200;    // tail window of Board posts mounted at once
   const $ = (id) => document.getElementById(id);
@@ -381,6 +382,7 @@
   let wasHidden = isHidden();
   let pollTimer = 0;
   let pollInFlight = false;
+  let idlePollMs = IDLE_POLL_MS;
 
   // Forget everything about the shown swarm (the swarm or "you" changed).
   function resetSwarm(id) {
@@ -453,7 +455,6 @@
     if (pollInFlight) return;
     if (isHidden() && !state.swarm && !state.firstLoad) {
       wasHidden = true;
-      pollTimer = setTimeout(poll, IDLE_POLL_MS);
       return;
     }
     pollInFlight = true;
@@ -463,6 +464,7 @@
       const conv = currentConv();
       if (conv !== state.conv) {
         state.conv = conv;
+        idlePollMs = IDLE_POLL_MS;
         resetSwarm(null);
       }
       const q = new URLSearchParams({ etag: state.etag, omitRaw: '1' });
@@ -486,9 +488,11 @@
         if (state.swarm) resetSwarm(null);
         state.me = null;
         showEmpty(r.conversationId || conv);
-        delay = IDLE_POLL_MS;
+        delay = idlePollMs;
+        idlePollMs = Math.min(IDLE_POLL_MAX_MS, idlePollMs * 2);
         return;
       }
+      idlePollMs = IDLE_POLL_MS;
       if (isHidden()) {
         wasHidden = true;
         if (state.historyWaiters.length) settleParkedHistory(false);
@@ -525,7 +529,9 @@
       pollInFlight = false;
       if (isHidden()) {
         wasHidden = true;
-        pollTimer = setTimeout(poll, state.swarm ? HIDDEN_POLL_MS : IDLE_POLL_MS);
+        if (state.swarm) {
+          pollTimer = setTimeout(poll, HIDDEN_POLL_MS);
+        }
       } else {
         setLive(Date.now() - state.lastOk <= POLL_MS * 4);
         pollTimer = setTimeout(poll, delay);
@@ -3711,6 +3717,7 @@
       return false;
     }
     if (!wasHidden) return false;
+    idlePollMs = IDLE_POLL_MS;
     poll();
     return true;
   };

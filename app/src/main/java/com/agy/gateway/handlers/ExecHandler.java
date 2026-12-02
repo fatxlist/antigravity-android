@@ -1,6 +1,7 @@
 package com.agy.gateway.handlers;
 
 import android.content.Context;
+import android.system.Os;
 import android.util.Log;
 
 import com.agy.BuildConfig;
@@ -13,14 +14,25 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Handles command execution with optional async mode, incremental polling, and cancellation.
@@ -31,6 +43,9 @@ import java.util.concurrent.TimeUnit;
 public final class ExecHandler {
 
     private static final String TAG = "ExecHandler";
+    public static final long MIN_TIMEOUT_MS = 1_000L;
+    public static final long DEFAULT_TIMEOUT_MS = 30_000L;
+    public static final long MAX_TIMEOUT_MS = 300_000L;
     private static final int MAX_OUTPUT_CHARS = 256 * 1024; // 256 KB per stream
     private static final long TASK_RETENTION_MS = 10 * 60 * 1000L;
     private static final int MAX_RETAINED_TASKS = 128;
@@ -39,11 +54,49 @@ public final class ExecHandler {
     private final CommandHistory history;
     private final LogRingBuffer logBuffer;
     private final ConcurrentHashMap<String, ExecTask> tasks = new ConcurrentHashMap<>();
+    private final ThreadPoolExecutor taskExecutor = new ThreadPoolExecutor(
+            2, 8, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+            daemonFactory("ExecTask-"));
+    private final ThreadPoolExecutor drainExecutor = new ThreadPoolExecutor(
+            2, 16, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+            daemonFactory("ExecDrain-"));
 
     public ExecHandler(Context context, CommandHistory history, LogRingBuffer logBuffer) {
         this.context = context.getApplicationContext();
         this.history = history;
         this.logBuffer = logBuffer;
+        this.taskExecutor.allowCoreThreadTimeOut(true);
+        this.drainExecutor.allowCoreThreadTimeOut(true);
+    }
+
+    public static long clampTimeoutMs(long requestedMs) {
+        if (requestedMs <= 0L) {
+            return DEFAULT_TIMEOUT_MS;
+        }
+        return Math.max(MIN_TIMEOUT_MS, Math.min(requestedMs, MAX_TIMEOUT_MS));
+    }
+
+    private static ThreadFactory daemonFactory(final String prefix) {
+        return new ThreadFactory() {
+            private final AtomicInteger seq = new AtomicInteger(1);
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, prefix + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            }
+        };
+    }
+
+    public void shutdown() {
+        for (ExecTask t : tasks.values()) {
+            if (!t.isTerminal()) {
+                t.cancel();
+            }
+        }
+        taskExecutor.shutdownNow();
+        drainExecutor.shutdownNow();
     }
 
     /** Synchronous exec for backward compatibility; supports payload.async=true. */
@@ -70,9 +123,17 @@ public final class ExecHandler {
         if (err != null) return err;
         ExecTask task = new ExecTask(spec, history, logBuffer);
         tasks.put(task.id, task);
-        Thread t = new Thread(task::runBlocking, "ExecTask-" + task.id);
-        t.setDaemon(true);
-        t.start();
+        try {
+            taskExecutor.submit(task::runBlocking);
+        } catch (RejectedExecutionException rej) {
+            tasks.remove(task.id, task);
+            JSONObject busy = new JSONObject();
+            try {
+                busy.put("ok", false);
+                busy.put("error", "too many concurrent exec tasks");
+            } catch (Exception ignored) {}
+            return busy;
+        }
         JSONObject resp = new JSONObject();
         try {
             resp.put("ok", true);
@@ -202,7 +263,7 @@ public final class ExecHandler {
             return new ExecSpec(
                     payload.optString("cmd", "").trim(),
                     payload.optString("source", "agent"),
-                    payload.optLong("timeout_ms", 30000),
+                    clampTimeoutMs(payload.optLong("timeout_ms", DEFAULT_TIMEOUT_MS)),
                     payload.optBoolean("rish", false),
                     payload.optString("cwd", context.getFilesDir().getAbsolutePath()));
         }
@@ -252,8 +313,8 @@ public final class ExecHandler {
                 Log.d(TAG, startMsg);
                 if (taskLogBuffer != null) taskLogBuffer.append("exec", "DEBUG", startMsg);
             }
-            Thread outThread = null;
-            Thread errThread = null;
+            Future<?> outFuture = null;
+            Future<?> errFuture = null;
             try {
                 ProcessBuilder pb;
                 if (spec.useRish) {
@@ -273,27 +334,23 @@ public final class ExecHandler {
 
                 process = pb.start();
                 try { process.getOutputStream().close(); } catch (Exception ignored) {}
-                outThread = new Thread(() -> drainStream(process.getInputStream(), stdoutBuf), "StdoutDrain-" + id);
-                errThread = new Thread(() -> drainStream(process.getErrorStream(), stderrBuf), "StderrDrain-" + id);
-                outThread.setDaemon(true);
-                errThread.setDaemon(true);
-                outThread.start();
-                errThread.start();
+                outFuture = submitDrain(() -> drainStream(process.getInputStream(), stdoutBuf), "StdoutDrain-" + id);
+                errFuture = submitDrain(() -> drainStream(process.getErrorStream(), stderrBuf), "StderrDrain-" + id);
 
                 boolean finished = process.waitFor(spec.timeoutMs, TimeUnit.MILLISECONDS);
                 if (cancelled) {
-                    finish("CANCELLED", -1, outThread, errThread);
+                    finish("CANCELLED", -1, outFuture, errFuture);
                 } else if (finished) {
                     exitCode = process.exitValue();
-                    joinQuietly(outThread, 800);
-                    joinQuietly(errThread, 800);
+                    awaitQuietly(outFuture, 800);
+                    awaitQuietly(errFuture, 800);
                     status = (exitCode == 0) ? "SUCCESS" : "FAILED";
                 } else {
                     terminateProcess(process);
-                    interruptQuietly(outThread);
-                    interruptQuietly(errThread);
-                    joinQuietly(outThread, 300);
-                    joinQuietly(errThread, 300);
+                    cancelFuture(outFuture);
+                    cancelFuture(errFuture);
+                    awaitQuietly(outFuture, 300);
+                    awaitQuietly(errFuture, 300);
                     appendCapped(stderrBuf, "\n[Process timed out after " + spec.timeoutMs + "ms]");
                     status = "TIMEOUT";
                 }
@@ -305,20 +362,32 @@ public final class ExecHandler {
                     appendCapped(stderrBuf, "\nExecution exception: " + e.getMessage());
                     Log.w(TAG, "exec error: " + e.getMessage());
                 }
-                interruptQuietly(outThread);
-                interruptQuietly(errThread);
+                cancelFuture(outFuture);
+                cancelFuture(errFuture);
             } finally {
                 finishedAt = System.currentTimeMillis();
                 recordResult();
             }
         }
 
-        private void finish(String st, int code, Thread outThread, Thread errThread) {
+        private Future<?> submitDrain(Runnable r, String name) {
+            try {
+                return drainExecutor.submit(r);
+            } catch (RejectedExecutionException rej) {
+                java.util.concurrent.FutureTask<Void> ft = new java.util.concurrent.FutureTask<>(r, null);
+                Thread t = new Thread(ft, name);
+                t.setDaemon(true);
+                t.start();
+                return ft;
+            }
+        }
+
+        private void finish(String st, int code, Future<?> outFuture, Future<?> errFuture) {
             terminateProcess(process);
-            interruptQuietly(outThread);
-            interruptQuietly(errThread);
-            joinQuietly(outThread, 300);
-            joinQuietly(errThread, 300);
+            cancelFuture(outFuture);
+            cancelFuture(errFuture);
+            awaitQuietly(outFuture, 300);
+            awaitQuietly(errFuture, 300);
             status = st;
             exitCode = code;
         }
@@ -422,13 +491,17 @@ public final class ExecHandler {
 
     private static void terminateProcess(Process proc) {
         if (proc == null) return;
+        int pid = extractPid(proc);
+        signalDirectChildren(pid, 15);
         try { proc.destroy(); } catch (Exception ignored) {}
         try {
             if (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
+                signalDirectChildren(pid, 9);
                 proc.destroyForcibly();
                 proc.waitFor(500, TimeUnit.MILLISECONDS);
             }
         } catch (Exception ignored) {
+            signalDirectChildren(pid, 9);
             try { proc.destroyForcibly(); } catch (Exception ignored2) {}
         }
         try { if (proc.getInputStream() != null) proc.getInputStream().close(); } catch (Exception ignored) {}
@@ -436,14 +509,79 @@ public final class ExecHandler {
         try { if (proc.getOutputStream() != null) proc.getOutputStream().close(); } catch (Exception ignored) {}
     }
 
-    private static void joinQuietly(Thread t, long ms) {
-        if (t == null) return;
-        try { t.join(ms); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    private static int extractPid(Process proc) {
+        Class<?> cls = proc.getClass();
+        while (cls != null) {
+            try {
+                Field f = cls.getDeclaredField("pid");
+                f.setAccessible(true);
+                Object v = f.get(proc);
+                if (v instanceof Number) {
+                    return ((Number) v).intValue();
+                }
+            } catch (Throwable ignored) {
+            }
+            cls = cls.getSuperclass();
+        }
+        return -1;
     }
 
-    private static void interruptQuietly(Thread t) {
-        if (t == null) return;
-        try { t.interrupt(); } catch (Exception ignored) {}
+    private static void signalDirectChildren(int parentPid, int signal) {
+        if (parentPid <= 1 || parentPid == android.os.Process.myPid()) {
+            return;
+        }
+        File procDir = new File("/proc");
+        File[] entries = procDir.listFiles();
+        if (entries == null) {
+            return;
+        }
+        List<Integer> children = new ArrayList<>();
+        byte[] buf = new byte[256];
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (!name.matches("\\d+")) {
+                continue;
+            }
+            File statFile = new File(entry, "stat");
+            try (FileInputStream in = new FileInputStream(statFile)) {
+                int n = in.read(buf);
+                if (n <= 0) continue;
+                String stat = new String(buf, 0, n, StandardCharsets.US_ASCII);
+                int rparen = stat.lastIndexOf(')');
+                if (rparen <= 0 || rparen + 2 >= stat.length()) continue;
+                String[] rest = stat.substring(rparen + 2).trim().split("\\s+");
+                if (rest.length >= 2) {
+                    int ppid = Integer.parseInt(rest[1]);
+                    if (ppid == parentPid) {
+                        children.add(Integer.parseInt(name));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        for (int childPid : children) {
+            if (childPid > 1 && childPid != android.os.Process.myPid()) {
+                try {
+                    Os.kill(childPid, signal);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void awaitQuietly(Future<?> f, long ms) {
+        if (f == null) return;
+        try {
+            f.get(ms, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void cancelFuture(Future<?> f) {
+        if (f == null) return;
+        try { f.cancel(true); } catch (Exception ignored) {}
     }
 
     private String resolveRishPath() {

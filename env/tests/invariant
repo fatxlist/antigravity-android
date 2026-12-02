@@ -16,13 +16,16 @@ fail=0
 ok()  { printf 'PASS  %s\n' "$1"; }
 bad() { printf 'FAIL  %s\n' "$1"; fail=$((fail + 1)); }
 
-# 1. pkg/ and overlay/ copied byte-for-byte (ignoring stray source __pycache__/*.pyc)
+# 1. pkg/ and overlay/ copied byte-for-byte (ignoring stray source __pycache__/*.pyc, README.md, and deduplicated overlay/bin/agy)
 for src in pkg overlay; do
     n=0; bad_n=0
     while IFS= read -r -d '' f; do
         case "$f" in
-            */__pycache__/*|*.pyc|*.pyo) continue ;;
+            */__pycache__/*|*.pyc|*.pyo|*/README.md) continue ;;
         esac
+        if [ "$f" = "$ENV_DIR/overlay/bin/agy" ]; then
+            continue
+        fi
         n=$((n + 1))
         rel="${f#"$ENV_DIR/$src/"}"
         dst="$DIST/env/$src/$rel"
@@ -73,11 +76,14 @@ else
     bad "missing bootstrap.tar.gz"
 fi
 
-# 4. no build metadata, __pycache__, *.pyc, or Windows CRLF leaked into staged pkg/overlay
+# 4. no build metadata, __pycache__, *.pyc, README.md, duplicate overlay/bin/agy, or Windows CRLF leaked into staged pkg/overlay
 while IFS= read -r -d '' f; do
     case "$f" in
-        *.tmp|*.part|*.pyc|*.pyo|*/__pycache__/*) bad "stray build artifact: ${f#"$DIST/"}" ;;
+        *.tmp|*.part|*.pyc|*.pyo|*/__pycache__/*|*/README.md) bad "stray build artifact: ${f#"$DIST/"}" ;;
     esac
+    if [ "$f" = "$DIST/env/overlay/bin/agy" ]; then
+        bad "duplicate binary staged: ${f#"$DIST/"}"
+    fi
 done < <(find "$DIST/env/pkg" "$DIST/env/overlay" -type f -print0)
 
 crlf_hits="$("$PYTHON" -B -c '

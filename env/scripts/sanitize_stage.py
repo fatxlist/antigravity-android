@@ -15,6 +15,7 @@ from pathlib import Path
 
 BINARY_PROBE_BYTES = 8192
 SKIP_DIR_NAMES = frozenset(("__pycache__",))
+SKIP_FILE_NAMES = frozenset(("README.md",))
 SKIP_FILE_SUFFIXES = (".pyc", ".pyo")
 
 
@@ -47,7 +48,7 @@ def sanitize_tree(root: Path) -> tuple[int, int]:
             full = Path(dirpath) / fn
             if full.is_symlink():
                 continue
-            if fn.endswith(SKIP_FILE_SUFFIXES):
+            if fn in SKIP_FILE_NAMES or fn.endswith(SKIP_FILE_SUFFIXES):
                 try:
                     full.unlink()
                     removed += 1

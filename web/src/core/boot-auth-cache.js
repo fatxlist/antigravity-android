@@ -14,6 +14,8 @@ var BOOT_MENDEL_LEGACY_KEY = 'agy_boot_mendel_v1';
 var BOOT_USERINFO_KEY = 'agy_boot_userinfo_v1';
 var BOOT_SERVERCFG_KEY = 'agy_boot_servercfg_v1';
 var BOOT_AUTH_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+var BOOT_AUTH_RELOAD_KEY = 'agy_boot_auth_reload_ts';
+var BOOT_AUTH_RELOAD_COOLDOWN_MS = 30 * 1000;
 
 var sessionHasToken = false;
 var servedMap = {
@@ -285,6 +287,19 @@ function storeBootCacheEntry(spec, bytes, parsed, contentType) {
   }
 }
 
+function isTransientAuthFailure(json) {
+  var ar = json && json.authResult;
+  if (!ar || typeof ar !== 'object') return false;
+  var fields = [ar.error, ar.errorMessage, ar.message, ar.reason, ar.status, ar.errorCode];
+  for (var i = 0; i < fields.length; i++) {
+    if (typeof fields[i] === 'string'
+        && /network|timeout|deadline|unavailable|dns|lookup|dial|eof|reset|refused|offline|unreachable|502|503|504/i.test(fields[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function handleBootAuthInvalidated() {
   clearBootAuthCache();
   try {
@@ -293,6 +308,18 @@ function handleBootAuthInvalidated() {
       return;
     }
     if (global.location && typeof global.location.reload === 'function') {
+      var now = Date.now();
+      try {
+        if (global.sessionStorage && typeof global.sessionStorage.getItem === 'function') {
+          var prev = Number(global.sessionStorage.getItem(BOOT_AUTH_RELOAD_KEY) || '0');
+          if (prev > 0 && (now - prev) < BOOT_AUTH_RELOAD_COOLDOWN_MS) {
+            return;
+          }
+          if (typeof global.sessionStorage.setItem === 'function') {
+            global.sessionStorage.setItem(BOOT_AUTH_RELOAD_KEY, String(now));
+          }
+        }
+      } catch (_) {}
       global.location.reload();
     }
   } catch (_) {}
@@ -363,10 +390,10 @@ var BOOT_CACHE_SPECS = [
       return !!(json && json.authResult && json.authResult.hasValidAuth === true);
     },
     isExplicitlyInvalid: function (json) {
-      return !!(json && json.authResult && json.authResult.hasValidAuth === false);
+      return !!(json && json.authResult && json.authResult.hasValidAuth === false && !isTransientAuthFailure(json));
     },
     onBackgroundInvalid: function (json) {
-      if (json && json.authResult && json.authResult.hasValidAuth === false) {
+      if (json && json.authResult && json.authResult.hasValidAuth === false && !isTransientAuthFailure(json)) {
         handleBootAuthInvalidated();
       }
     }

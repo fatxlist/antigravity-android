@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
+#include <errno.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/auxv.h>
@@ -41,19 +43,53 @@ struct fpsimd_ctx_local {
 
 static struct fpsimd_ctx_local *get_fpsimd_ctx(ucontext_t *uc) {
     uint8_t *p = (uint8_t *)uc->uc_mcontext.__reserved;
-    while (p < (uint8_t *)uc->uc_mcontext.__reserved + sizeof(uc->uc_mcontext.__reserved) - sizeof(struct _aarch64_ctx_local)) {
+    uint8_t *end = p + sizeof(uc->uc_mcontext.__reserved);
+    while ((size_t)(end - p) >= sizeof(struct _aarch64_ctx_local)) {
         struct _aarch64_ctx_local *ctx = (struct _aarch64_ctx_local *)p;
+        if (ctx->magic == 0 || ctx->size == 0) {
+            break;
+        }
+        if (ctx->size < sizeof(struct _aarch64_ctx_local) || (ctx->size & 15) != 0 || ctx->size > (size_t)(end - p)) {
+            break;
+        }
         if (ctx->magic == FPSIMD_MAGIC) {
+            if (ctx->size < sizeof(struct fpsimd_ctx_local)) {
+                return NULL;
+            }
             return (struct fpsimd_ctx_local *)p;
         }
-        if (ctx->size == 0) break;
         p += ctx->size;
     }
     return NULL;
 }
 
 static struct sigaction old_sigill_act;
+static volatile int sigill_act_lock = 0;
 static bool lse_handler_installed = false;
+
+static inline void sigill_lock_acquire(sigset_t *prev_mask) {
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGILL);
+    register long x0 __asm__("x0") = SIG_BLOCK;
+    register long x1 __asm__("x1") = (long)&block;
+    register long x2 __asm__("x2") = (long)prev_mask;
+    register long x3 __asm__("x3") = 8;
+    register long x8 __asm__("x8") = 135; /* __NR_rt_sigprocmask */
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+    while (__atomic_exchange_n(&sigill_act_lock, 1, __ATOMIC_ACQUIRE) != 0) {
+    }
+}
+
+static inline void sigill_lock_release(const sigset_t *prev_mask) {
+    __atomic_store_n(&sigill_act_lock, 0, __ATOMIC_RELEASE);
+    register long x0 __asm__("x0") = SIG_SETMASK;
+    register long x1 __asm__("x1") = (long)prev_mask;
+    register long x2 __asm__("x2") = 0;
+    register long x3 __asm__("x3") = 8;
+    register long x8 __asm__("x8") = 135; /* __NR_rt_sigprocmask */
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+}
 
 static void log_raw(const char *s) {
     const char *p = s;
@@ -183,6 +219,29 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
     *(old_out) = (uint64_t)expected; \
 } while (0)
 
+static inline bool cas128_llsc(uint64_t *addr, uint64_t *exp_lo, uint64_t *exp_hi, uint64_t new_lo, uint64_t new_hi) {
+    uint64_t cur_lo, cur_hi;
+    uint32_t status;
+    uint64_t elo = *exp_lo;
+    uint64_t ehi = *exp_hi;
+    __asm__ volatile(
+        "1: ldaxp %0, %1, [%3]\n"
+        "   cmp   %0, %4\n"
+        "   ccmp  %1, %5, #0, eq\n"
+        "   b.ne  2f\n"
+        "   stlxp %w2, %6, %7, [%3]\n"
+        "   cbnz  %w2, 1b\n"
+        "   b     3f\n"
+        "2: clrex\n"
+        "3:\n"
+        : "=&r"(cur_lo), "=&r"(cur_hi), "=&r"(status)
+        : "r"(addr), "r"(elo), "r"(ehi), "r"(new_lo), "r"(new_hi)
+        : "cc", "memory");
+    *exp_lo = cur_lo;
+    *exp_hi = cur_hi;
+    return (cur_lo == elo && cur_hi == ehi);
+}
+
 static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
     unsigned sz = (insn >> 30) & 3;
 
@@ -195,10 +254,10 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
         uint64_t val = 0;
 
         switch (sz) {
-            case 0: val = *(const volatile uint8_t *)addr; break;
-            case 1: val = *(const volatile uint16_t *)addr; break;
-            case 2: val = *(const volatile uint32_t *)addr; break;
-            case 3: val = *(const volatile uint64_t *)addr; break;
+            case 0: { uint8_t v; memcpy(&v, (const void *)addr, 1); val = v; break; }
+            case 1: { uint16_t v; memcpy(&v, (const void *)addr, 2); val = v; break; }
+            case 2: { uint32_t v; memcpy(&v, (const void *)addr, 4); val = v; break; }
+            case 3: { uint64_t v; memcpy(&v, (const void *)addr, 8); val = v; break; }
         }
 
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -214,9 +273,17 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
         unsigned rs = (insn >> 16) & 0x1F;
         unsigned rn = (insn >> 5) & 0x1F;
         unsigned rt = insn & 0x1F;
-        unsigned op_bits = (insn >> 12) & 0xF;
+        unsigned o3 = (insn >> 15) & 1;
+        unsigned opc = (insn >> 12) & 7;
+        if (o3 == 1 && opc != 0) {
+            return false;
+        }
+        unsigned op_bits = o3 ? 8U : opc;
 
         uintptr_t addr = (uintptr_t)get_reg(uc, rn, true);
+        if ((addr & ((1UL << sz) - 1)) != 0) {
+            return false;
+        }
         uint64_t s_val = get_reg(uc, rs, false);
         uint64_t old_val = 0;
 
@@ -251,6 +318,9 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
         unsigned rt = insn & 0x1F;         // new value to store
 
         uintptr_t addr = (uintptr_t)get_reg(uc, rn, true);
+        if ((addr & ((1UL << sz) - 1)) != 0) {
+            return false;
+        }
         uint64_t compare_val = get_reg(uc, rs, false);
         uint64_t new_val = get_reg(uc, rt, false);
         uint64_t old_val = 0;
@@ -279,16 +349,22 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
     }
 
     // Pattern 3: Compare and Swap Pair (CASP, CASPA, CASPL, CASPAL)
-    // Bits 29..24 = 001000 (0x08), Bit 23 = 0, Bit 21 = 1, Bits 14..10 = 11111 (0x1F)
-    if (((insn >> 24) & 0x3F) == 0x08 && ((insn >> 23) & 1) == 0 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 0x1F) == 0x1F) {
-        unsigned rs = ((insn >> 16) & 0x1F) & ~1U; // even register
+    // Bit 31 = 0, Bits 29..24 = 001000 (0x08), Bit 23 = 0, Bit 21 = 1, Bits 14..10 = 11111 (0x1F)
+    if (((insn >> 31) & 1) == 0 && ((insn >> 24) & 0x3F) == 0x08 && ((insn >> 23) & 1) == 0 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 0x1F) == 0x1F) {
+        unsigned rs = (insn >> 16) & 0x1F;
         unsigned rn = (insn >> 5) & 0x1F;
-        unsigned rt = (insn & 0x1F) & ~1U;         // even register
+        unsigned rt = insn & 0x1F;
+        if ((rs & 1) != 0 || (rt & 1) != 0) {
+            return false;
+        }
 
         uintptr_t addr = (uintptr_t)get_reg(uc, rn, true);
         unsigned bit30 = (insn >> 30) & 1;
 
         if (bit30 == 0) {
+            if ((addr & 7) != 0) {
+                return false;
+            }
             uint64_t compare_val = (get_reg(uc, rs + 1, false) << 32) | (get_reg(uc, rs, false) & 0xFFFFFFFFULL);
             uint64_t new_val = (get_reg(uc, rt + 1, false) << 32) | (get_reg(uc, rt, false) & 0xFFFFFFFFULL);
             uint64_t old_val = 0;
@@ -297,12 +373,16 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             set_reg(uc, rs + 1, (old_val >> 32) & 0xFFFFFFFFULL, 2);
             return true;
         } else {
-            unsigned __int128 *p = (unsigned __int128 *)addr;
-            unsigned __int128 compare_val = (((unsigned __int128)get_reg(uc, rs + 1, false)) << 64) | get_reg(uc, rs, false);
-            unsigned __int128 new_val = (((unsigned __int128)get_reg(uc, rt + 1, false)) << 64) | get_reg(uc, rt, false);
-            __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-            set_reg(uc, rs, (uint64_t)compare_val, 3);
-            set_reg(uc, rs + 1, (uint64_t)(compare_val >> 64), 3);
+            if ((addr & 15) != 0) {
+                return false;
+            }
+            uint64_t exp_lo = get_reg(uc, rs, false);
+            uint64_t exp_hi = get_reg(uc, rs + 1, false);
+            uint64_t new_lo = get_reg(uc, rt, false);
+            uint64_t new_hi = get_reg(uc, rt + 1, false);
+            cas128_llsc((uint64_t *)addr, &exp_lo, &exp_hi, new_lo, new_hi);
+            set_reg(uc, rs, exp_lo, 3);
+            set_reg(uc, rs + 1, exp_hi, 3);
             return true;
         }
     }
@@ -324,20 +404,20 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             uint64_t s_val = get_reg(uc, rt, false);
             __atomic_thread_fence(__ATOMIC_RELEASE);
             switch (sz) {
-                case 0: *(volatile uint8_t *)addr = (uint8_t)s_val; break;
-                case 1: *(volatile uint16_t *)addr = (uint16_t)s_val; break;
-                case 2: *(volatile uint32_t *)addr = (uint32_t)s_val; break;
-                case 3: *(volatile uint64_t *)addr = (uint64_t)s_val; break;
+                case 0: { uint8_t v = (uint8_t)s_val; memcpy((void *)addr, &v, 1); break; }
+                case 1: { uint16_t v = (uint16_t)s_val; memcpy((void *)addr, &v, 2); break; }
+                case 2: { uint32_t v = (uint32_t)s_val; memcpy((void *)addr, &v, 4); break; }
+                case 3: { uint64_t v = (uint64_t)s_val; memcpy((void *)addr, &v, 8); break; }
             }
             return true;
         } else if (opc == 1) {
             // LDAPUR (Load-Acquire unsigned)
             uint64_t val = 0;
             switch (sz) {
-                case 0: val = *(const volatile uint8_t *)addr; break;
-                case 1: val = *(const volatile uint16_t *)addr; break;
-                case 2: val = *(const volatile uint32_t *)addr; break;
-                case 3: val = *(const volatile uint64_t *)addr; break;
+                case 0: { uint8_t v; memcpy(&v, (const void *)addr, 1); val = v; break; }
+                case 1: { uint16_t v; memcpy(&v, (const void *)addr, 2); val = v; break; }
+                case 2: { uint32_t v; memcpy(&v, (const void *)addr, 4); val = v; break; }
+                case 3: { uint64_t v; memcpy(&v, (const void *)addr, 8); val = v; break; }
             }
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             if (rt != 31) {
@@ -348,9 +428,9 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             // LDAPURSB / LDAPURSH / LDAPURSW (signed 64-bit into Xt)
             uint64_t val = 0;
             switch (sz) {
-                case 0: val = (uint64_t)(int64_t)(*(const volatile int8_t *)addr); break;
-                case 1: val = (uint64_t)(int64_t)(*(const volatile int16_t *)addr); break;
-                case 2: val = (uint64_t)(int64_t)(*(const volatile int32_t *)addr); break;
+                case 0: { int8_t v; memcpy(&v, (const void *)addr, 1); val = (uint64_t)(int64_t)v; break; }
+                case 1: { int16_t v; memcpy(&v, (const void *)addr, 2); val = (uint64_t)(int64_t)v; break; }
+                case 2: { int32_t v; memcpy(&v, (const void *)addr, 4); val = (uint64_t)(int64_t)v; break; }
                 default: return false;
             }
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -362,8 +442,8 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             // LDAPURSB / LDAPURSH (signed 32-bit into Wt)
             uint64_t val = 0;
             switch (sz) {
-                case 0: val = (uint64_t)(uint32_t)(int32_t)(*(const volatile int8_t *)addr); break;
-                case 1: val = (uint64_t)(uint32_t)(int32_t)(*(const volatile int16_t *)addr); break;
+                case 0: { int8_t v; memcpy(&v, (const void *)addr, 1); val = (uint64_t)(uint32_t)(int32_t)v; break; }
+                case 1: { int16_t v; memcpy(&v, (const void *)addr, 2); val = (uint64_t)(uint32_t)(int32_t)v; break; }
                 default: return false;
             }
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -681,6 +761,9 @@ static bool emulate_fcma(ucontext_t *uc, uint32_t insn) {
             }
         }
     } else { // is_fcmla_elem
+        if (sz == 3) {
+            return false;
+        }
         unsigned rot = (insn >> 13) & 3;
         int flip = rot & 1;
         int neg_imag = (rot >> 1) & 1;
@@ -732,66 +815,120 @@ static bool emulate_fcma(ucontext_t *uc, uint32_t insn) {
     return true;
 }
 
+static void raw_tgkill_sigill(void) {
+    register long x0 __asm__("x0") = 0;
+    register long x8_pid __asm__("x8") = 172; /* __NR_getpid */
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8_pid) : "memory");
+    long pid = x0;
+
+    register long t0 __asm__("x0") = 0;
+    register long x8_tid __asm__("x8") = 178; /* __NR_gettid */
+    __asm__ volatile("svc #0" : "+r"(t0) : "r"(x8_tid) : "memory");
+    long tid = t0;
+
+    register long k0 __asm__("x0") = pid;
+    register long k1 __asm__("x1") = tid;
+    register long k2 __asm__("x2") = SIGILL;
+    register long k8 __asm__("x8") = 131; /* __NR_tgkill */
+    __asm__ volatile("svc #0" : "+r"(k0) : "r"(k1), "r"(k2), "r"(k8) : "memory");
+}
+
 static void sigill_handler(int sig, siginfo_t *info, void *ucontext) {
+    int saved_errno = errno;
+    if (ucontext == NULL) {
+        errno = saved_errno;
+        return;
+    }
     ucontext_t *uc = (ucontext_t *)ucontext;
-    uintptr_t pc = uc->uc_mcontext.pc;
-    uint32_t insn = *(uint32_t *)pc;
+    uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+    bool is_sync_fault = (info == NULL || info->si_code > 0);
+    uint32_t insn = 0;
 
-    if (emulate_lse(uc, insn) || emulate_dotprod(uc, insn) || emulate_rdm(uc, insn) || emulate_fcma(uc, insn)) {
-        uc->uc_mcontext.pc += 4;
+    if (is_sync_fault && pc != 0 && (pc & 3) == 0) {
+        insn = *(uint32_t *)pc;
+        if (emulate_lse(uc, insn) || emulate_dotprod(uc, insn) || emulate_rdm(uc, insn) || emulate_fcma(uc, insn)) {
+            uc->uc_mcontext.pc += 4;
+            errno = saved_errno;
+            return;
+        }
+    }
+
+    if (getenv("AGY_LSE_DEBUG") != NULL) {
+        log_raw("[lse_compat] FATAL: unhandled SIGILL at PC=");
+        log_hex((uint64_t)pc);
+        log_raw(" INSN=");
+        log_hex((uint64_t)insn);
+        log_raw("\n");
+    }
+
+    struct sigaction prev_act;
+    sigset_t prev_mask;
+    sigill_lock_acquire(&prev_mask);
+    prev_act = old_sigill_act;
+    sigill_lock_release(&prev_mask);
+
+    if (prev_act.sa_flags & SA_SIGINFO) {
+        if (prev_act.sa_sigaction) {
+            errno = saved_errno;
+            prev_act.sa_sigaction(sig, info, ucontext);
+            return;
+        }
+    } else if (prev_act.sa_handler && prev_act.sa_handler != SIG_DFL && prev_act.sa_handler != SIG_IGN) {
+        errno = saved_errno;
+        prev_act.sa_handler(sig);
         return;
     }
 
-    log_raw("[lse_compat] FATAL: unhandled SIGILL at PC=");
-    log_hex((uint64_t)pc);
-    log_raw(" INSN=");
-    log_hex((uint64_t)insn);
-    log_raw("\n");
-
-    // Pass-through to original handler if not an LSE instruction
-    if (old_sigill_act.sa_flags & SA_SIGINFO) {
-        if (old_sigill_act.sa_sigaction) {
-            old_sigill_act.sa_sigaction(sig, info, ucontext);
-            return;
-        }
-    } else if (old_sigill_act.sa_handler) {
-        if (old_sigill_act.sa_handler == SIG_DFL || old_sigill_act.sa_handler == SIG_IGN) {
-            signal(SIGILL, old_sigill_act.sa_handler);
-            raise(SIGILL);
-            return;
-        }
-        old_sigill_act.sa_handler(sig);
+    if (prev_act.sa_handler == SIG_IGN && !is_sync_fault) {
+        errno = saved_errno;
         return;
     }
 
-    signal(SIGILL, SIG_DFL);
-    raise(SIGILL);
+    struct kernel_sigaction dfl_ksa;
+    memset(&dfl_ksa, 0, sizeof(dfl_ksa));
+    dfl_ksa.k_handler = (void (*)(int, siginfo_t *, void *))(void *)SIG_DFL;
+    raw_rt_sigaction(SIGILL, &dfl_ksa, NULL);
+    if (!is_sync_fault) {
+        raw_tgkill_sigill();
+    }
+    errno = saved_errno;
 }
 
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
     if (signum == SIGILL) {
+        sigset_t prev_mask;
+        sigill_lock_acquire(&prev_mask);
         if (oldact) {
             *oldact = old_sigill_act;
         }
         if (act) {
             old_sigill_act = *act;
         }
+        sigill_lock_release(&prev_mask);
         return 0; // Keep kernel handler point to sigill_handler
     }
 
     typedef int (*sigaction_fn)(int, const struct sigaction *, struct sigaction *);
     static sigaction_fn real_sigaction = NULL;
-    if (!real_sigaction) {
-        real_sigaction = (sigaction_fn)dlsym(RTLD_NEXT, "sigaction");
+    sigaction_fn fn = __atomic_load_n(&real_sigaction, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (sigaction_fn)dlsym(RTLD_NEXT, "sigaction");
+        if (fn) {
+            __atomic_store_n(&real_sigaction, fn, __ATOMIC_RELEASE);
+        }
     }
-    if (real_sigaction) {
-        return real_sigaction(signum, act, oldact);
+    if (fn) {
+        return fn(signum, act, oldact);
     }
-    return 0;
+    errno = ENOSYS;
+    return -1;
 }
 
 __attribute__((constructor(101))) static void init_lse_compat(void) {
-    log_raw("[lse_compat] INIT: installing kernel SIGILL handler\n");
+    bool debug = (getenv("AGY_LSE_DEBUG") != NULL);
+    if (debug) {
+        log_raw("[lse_compat] INIT: installing kernel SIGILL handler\n");
+    }
     lse_handler_installed = true;
 
     struct kernel_sigaction ksa;
@@ -810,6 +947,17 @@ __attribute__((constructor(101))) static void init_lse_compat(void) {
         log_hex((uint64_t)(int64_t)ret);
         log_raw("\n");
     } else {
-        log_raw("[lse_compat] SUCCESS: SIGILL handler active in Linux kernel\n");
+        sigset_t prev_mask;
+        sigill_lock_acquire(&prev_mask);
+        old_sigill_act.sa_flags = (int)old_ksa.sa_flags;
+        if (old_ksa.sa_flags & SA_SIGINFO) {
+            old_sigill_act.sa_sigaction = old_ksa.k_handler;
+        } else {
+            old_sigill_act.sa_handler = (void (*)(int))(void *)old_ksa.k_handler;
+        }
+        sigill_lock_release(&prev_mask);
+        if (debug) {
+            log_raw("[lse_compat] SUCCESS: SIGILL handler active in Linux kernel\n");
+        }
     }
 }

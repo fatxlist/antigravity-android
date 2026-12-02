@@ -5,17 +5,23 @@ Uses system zipalign when re-aligning existing archives if available; otherwise
 performs pure-Python alignment and direct aligned streaming from base APK + assets.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 import zlib
 
-_STORED_SUFFIXES = (".gz", ".tgz", ".zip", ".png", ".jpg")
+_STORED_SUFFIXES = (
+    ".gz", ".tgz", ".zip", ".png", ".jpg", ".jpeg", ".webp",
+    ".mp3", ".ogg", ".aac", ".mp4", ".woff2", ".deb", ".xz", ".zst",
+)
 _CHUNK_SIZE = 65536
+_SPOOL_THRESHOLD = 1024 * 1024
 
 
 def align_with_binary(in_apk, out_apk, alignment=4):
@@ -254,9 +260,117 @@ def align_with_python(in_apk, out_apk, alignment=4):
         raise
 
 
+def _compress_entry_payload(src_path, tmp_dir, spool_threshold=_SPOOL_THRESHOLD):
+    st = os.stat(src_path)
+    dt = time.localtime(st.st_mtime)[:6]
+    if dt[0] < 1980:
+        dt = (1980, 1, 1, 0, 0, 0)
+
+    crc = 0
+    usize = 0
+    csize = 0
+    compressor = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    spool = tempfile.TemporaryFile(dir=tmp_dir) if st.st_size > spool_threshold else None
+    buf = bytearray() if spool is None else None
+    try:
+        with open(src_path, "rb") as f:
+            while True:
+                chunk = f.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                usize += len(chunk)
+                crc = zlib.crc32(chunk, crc)
+                out_chunk = compressor.compress(chunk)
+                if out_chunk:
+                    if spool is not None:
+                        spool.write(out_chunk)
+                    else:
+                        buf.extend(out_chunk)
+                    csize += len(out_chunk)
+        tail = compressor.flush()
+        if tail:
+            if spool is not None:
+                spool.write(tail)
+            else:
+                buf.extend(tail)
+            csize += len(tail)
+        if spool is not None:
+            spool.seek(0)
+            return (dt, crc & 0xFFFFFFFF, usize, csize, None, spool)
+        return (dt, crc & 0xFFFFFFFF, usize, csize, bytes(buf), None)
+    except Exception:
+        if spool is not None:
+            try:
+                spool.close()
+            except Exception:
+                pass
+        raise
+
+
+def _write_precompressed_entry(arcname, dt, crc, usize, csize, data_bytes, data_file, fout, alignment):
+    try:
+        mtime, mdate = dostime(dt)
+        try:
+            filename_bytes = arcname.encode("ascii")
+            flag_bits = 0
+        except UnicodeEncodeError:
+            filename_bytes = arcname.encode("utf-8")
+            flag_bits = 0x0800
+
+        entry_align = _entry_alignment(arcname, zipfile.ZIP_DEFLATED, alignment)
+        local_header_offset = fout.tell()
+        extra = bytes(_pad_extra_for_alignment(local_header_offset, len(filename_bytes), b"", entry_align))
+
+        header = struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034b50,
+            20,
+            flag_bits,
+            zipfile.ZIP_DEFLATED,
+            mtime,
+            mdate,
+            crc,
+            csize,
+            usize,
+            len(filename_bytes),
+            len(extra),
+        )
+        fout.write(header)
+        fout.write(filename_bytes)
+        fout.write(extra)
+
+        if data_file is not None:
+            while True:
+                chunk = data_file.read(_CHUNK_SIZE)
+                if not chunk:
+                    break
+                fout.write(chunk)
+        elif data_bytes:
+            fout.write(data_bytes)
+
+        info = zipfile.ZipInfo(arcname, date_time=dt)
+        info.create_version = 20
+        info.extract_version = 20
+        info.flag_bits = flag_bits
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.CRC = crc
+        info.compress_size = csize
+        info.file_size = usize
+        info.external_attr = (0o100644 & 0xFFFF) << 16
+        return (info, filename_bytes, extra, local_header_offset)
+    finally:
+        if data_file is not None:
+            try:
+                data_file.close()
+            except Exception:
+                pass
+
+
 def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fast_store=False):
     """Stream base APK entries, classes.dex, and assets directly into a 4-byte/4KB aligned APK in one pass."""
     tmp_out = out_apk + ".pkg.tmp"
+    work_dir = os.path.dirname(os.path.abspath(tmp_out)) or "."
+    futures = {}
     try:
         with zipfile.ZipFile(base_apk, "r") as zbase, open(base_apk, "rb") as fbase, open(tmp_out, "wb") as fout:
             central_dirs = []
@@ -265,9 +379,10 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
                 seen.add(info.filename)
                 central_dirs.append(_copy_zip_entry(fbase, info, fout, alignment))
 
+            pending = []
             dex_comp = zipfile.ZIP_STORED if fast_store else zipfile.ZIP_DEFLATED
             if dex_path and os.path.isfile(dex_path) and "classes.dex" not in seen:
-                central_dirs.append(_stream_file_entry(dex_path, "classes.dex", dex_comp, fout, alignment))
+                pending.append((dex_path, "classes.dex", dex_comp, os.path.getsize(dex_path)))
                 seen.add("classes.dex")
 
             if assets_dir and os.path.isdir(assets_dir):
@@ -280,16 +395,40 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
                         if rel in seen:
                             continue
                         seen.add(rel)
-                        if fast_store or fname.endswith(_STORED_SUFFIXES):
-                            comp = zipfile.ZIP_STORED
+                        comp = zipfile.ZIP_STORED if (fast_store or fname.lower().endswith(_STORED_SUFFIXES)) else zipfile.ZIP_DEFLATED
+                        pending.append((full, rel, comp, os.path.getsize(full)))
+
+            deflated_indices = [i for i, item in enumerate(pending) if item[2] == zipfile.ZIP_DEFLATED]
+            if not fast_store and len(deflated_indices) >= 2:
+                workers = min(4, os.cpu_count() or 2, len(deflated_indices))
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for idx in sorted(deflated_indices, key=lambda i: pending[i][3], reverse=True):
+                        futures[idx] = pool.submit(_compress_entry_payload, pending[idx][0], work_dir)
+                    for idx, (full, rel, comp, _) in enumerate(pending):
+                        if idx in futures:
+                            dt, crc, usize, csize, data_bytes, data_file = futures.pop(idx).result()
+                            central_dirs.append(
+                                _write_precompressed_entry(rel, dt, crc, usize, csize, data_bytes, data_file, fout, alignment)
+                            )
                         else:
-                            comp = zipfile.ZIP_DEFLATED
-                        central_dirs.append(_stream_file_entry(full, rel, comp, fout, alignment))
+                            central_dirs.append(_stream_file_entry(full, rel, comp, fout, alignment))
+            else:
+                for full, rel, comp, _ in pending:
+                    central_dirs.append(_stream_file_entry(full, rel, comp, fout, alignment))
 
             _write_central_directory_and_eocd(fout, central_dirs)
         os.replace(tmp_out, out_apk)
         return True
     except Exception:
+        for fut in futures.values():
+            fut.cancel()
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                res = fut.result()
+                if res[5] is not None:
+                    try:
+                        res[5].close()
+                    except Exception:
+                        pass
         if os.path.exists(tmp_out):
             try:
                 os.remove(tmp_out)

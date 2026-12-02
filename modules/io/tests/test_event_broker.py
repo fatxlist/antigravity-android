@@ -72,5 +72,29 @@ class TestEventBroker(unittest.TestCase):
                 os.remove(hang_script)
             os.rmdir(tmp_dir)
 
+    def test_04_parallel_multi_script_dispatch(self):
+        import shutil
+        import tempfile
+        import time
+
+        tmp_dir = tempfile.mkdtemp()
+        try:
+            for name in ("s1.py", "s2.py"):
+                with open(os.path.join(tmp_dir, name), "w") as f:
+                    f.write("import sys, time\nsys.stdin.read()\ntime.sleep(0.25)\n")
+
+            broker = EventBroker(outputs_dir=tmp_dir, dispatch_timeout=2.0)
+            broker.router.subscribe("test.parallel", ["s1.py", "s2.py"])
+
+            ev = envelope.create_event("test.parallel", "test_source")
+            t0 = time.monotonic()
+            dispatched = broker.publish(ev)
+            elapsed = time.monotonic() - t0
+
+            self.assertEqual(dispatched, ["s1.py", "s2.py"])
+            self.assertLess(elapsed, 0.45)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()

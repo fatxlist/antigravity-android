@@ -59,6 +59,7 @@ public final class CoreServerService extends Service {
 
         wakeLock = WakeLockHolder.getShared();
         wakeLock.setServiceActive(this, true);
+        WakeLockHolder.releaseWakeupBridge();
 
         openUrlWatcher = new OpenUrlWatcher(this);
         openUrlWatcher.start();
@@ -333,6 +334,12 @@ public final class CoreServerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && DaemonAlarmReceiver.ACTION_DAEMON_WAKEUP.equals(intent.getAction())) {
+            if (wakeLock != null) {
+                wakeLock.renewLease(this, 15_000L);
+            }
+        }
+        WakeLockHolder.releaseWakeupBridge();
         return START_STICKY;
     }
 
