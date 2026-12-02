@@ -92,5 +92,16 @@ var I18N_DICT_ZH = {
   'Workflows': '工作流',
   'Terminal': '终端',
   'Files': '文件',
-  'Preview': '预览'
+  'Preview': '预览',
+  'Auto-switch on quota limit': '配额耗尽时自动切换',
+  'Automatically switch to the next healthy account on HTTP 429 or quota exhaustion.': '遇到 HTTP 429 或配额耗尽时自动切换到下一个可用账户。',
+  'Quota reached': '已达配额上限',
+  'Best available': '最佳可用',
+  'Cooldown': '冷却中',
+  'Saved Accounts': '已保存账户',
+  'Add Google account': '添加 Google 账户',
+  'Add Account': '添加账户',
+  'Switch': '切换',
+  'Switching...': '切换中...',
+  'Active': '当前使用'
 };

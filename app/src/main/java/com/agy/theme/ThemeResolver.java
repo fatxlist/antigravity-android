@@ -1,6 +1,5 @@
 package com.agy.theme;
 
-import android.app.UiModeManager;
 import android.content.Context;
 import android.content.res.Configuration;
 

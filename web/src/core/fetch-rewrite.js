@@ -90,6 +90,50 @@ function installFetchRewrite() {
     } catch (_) {}
   }
 
+  function maybeInspectQuotaErrorResponse(resp) {
+    try {
+      if (!resp || typeof resp.clone !== 'function' || typeof global.__agQuotaDetected !== 'function') return;
+      if (resp.status === 429) return;
+      var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
+      if (ct && ct.toLowerCase().indexOf('json') === -1) return;
+      resp.clone().json().then(function (data) {
+        if (data && typeof data === 'object') {
+          var code = String(data.code || data.error || data.status || '').toLowerCase();
+          if (code === 'resource_exhausted' || code === 'quota_exceeded' || code === 'rate_limit_exceeded') {
+            if (typeof global.__agQuotaDetected === 'function') {
+              global.__agQuotaDetected({
+                code: code,
+                message: String(data.message || 'Quota exceeded'),
+                retryAfterMs: parseRetryAfterMs(resp)
+              });
+            }
+          }
+        }
+      }).catch(function () {});
+    } catch (_) {}
+  }
+
+  function parseRetryAfterMs(resp) {
+    if (!resp || !resp.headers || typeof resp.headers.get !== 'function') return 0;
+    var raw = String(resp.headers.get('retry-after') || '').trim();
+    if (!raw) return 0;
+    var ms = 0;
+    if (/^\d+$/.test(raw)) {
+      ms = parseInt(raw, 10) * 1000;
+    } else {
+      var ts = Date.parse(raw);
+      if (isFinite(ts)) {
+        ms = ts - Date.now();
+      }
+    }
+    if (!(ms > 0)) return 0;
+    var minMs = 60 * 1000;
+    var maxMs = 24 * 3600 * 1000;
+    if (ms < minMs) ms = minMs;
+    if (ms > maxMs) ms = maxMs;
+    return ms;
+  }
+
   function fetchWithStartupRetry(u, opts, retries, isStream) {
     var safeCall = isRetrySafeCall(u, opts, isStream);
     // Allow a brief grace period (up to 4 network retries @ 400ms) for non-idempotent
@@ -102,9 +146,16 @@ function installFetchRewrite() {
     return doCall().then(function (resp) {
       if (typeof notifyNetworkSuccess === 'function') notifyNetworkSuccess();
       if (resp && resp.status === 429 && typeof global.__agQuotaDetected === 'function') {
-        try { global.__agQuotaDetected({ code: 'http_429', message: 'HTTP 429' }); } catch (_) {}
+        try {
+          global.__agQuotaDetected({
+            code: 'http_429',
+            message: 'HTTP 429',
+            retryAfterMs: parseRetryAfterMs(resp)
+          });
+        } catch (_) {}
       }
       maybeInspectQuotaResponse(u, resp);
+      maybeInspectQuotaErrorResponse(resp);
       return resp;
     }).catch(function (err) {
       if (isAbortedError(err, opts)) {
@@ -264,3 +315,4 @@ function installFetchRewrite() {
 }
 
 installFetchRewrite();
+

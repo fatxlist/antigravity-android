@@ -92,5 +92,16 @@ var I18N_DICT_RU = {
   'Workflows': 'Сценарии',
   'Terminal': 'Терминал',
   'Files': 'Файлы',
-  'Preview': 'Предпросмотр'
+  'Preview': 'Предпросмотр',
+  'Auto-switch on quota limit': 'Автопереключение при лимите квоты',
+  'Automatically switch to the next healthy account on HTTP 429 or quota exhaustion.': 'Автоматически переключаться на следующий доступный аккаунт при HTTP 429 или исчерпании квоты.',
+  'Quota reached': 'Квота исчерпана',
+  'Best available': 'Лучший доступный',
+  'Cooldown': 'Пауза',
+  'Saved Accounts': 'Сохранённые аккаунты',
+  'Add Google account': 'Добавить аккаунт Google',
+  'Add Account': 'Добавить аккаунт',
+  'Switch': 'Переключить',
+  'Switching...': 'Переключение...',
+  'Active': 'Активен'
 };

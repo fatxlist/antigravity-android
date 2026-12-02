@@ -1,14 +1,11 @@
 package com.agy.theme;
 
-import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
 
 import com.agy.ui.launcher.LauncherDarkActivity;
 import com.agy.ui.launcher.LauncherLightActivity;
-
-import com.agy.util.MainThreadPost;
 
 /**
  * Dynamic launcher icon switcher.

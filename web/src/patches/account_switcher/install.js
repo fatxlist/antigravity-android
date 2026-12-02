@@ -12,6 +12,95 @@ if (!global.__agAccountSwitcher) {
   var lastQuotaSignature = '';
   var lastQuotaSentAtMs = 0;
   var ACCOUNTS_EVENT = 'ag:accounts-updated';
+  var AUTO_FAILOVER_KEY = 'ag_auto_account_failover';
+  var AUTO_FAILOVER_HIST_KEY = 'ag_auto_failover_history';
+  var AUTO_FAILOVER_COOLDOWN_MS = 45 * 1000;
+  var AUTO_FAILOVER_WINDOW_MS = 5 * 60 * 1000;
+  var AUTO_FAILOVER_MAX_PER_WINDOW = 3;
+  var AUTO_FAILOVER_DEFAULT_DELAY_MS = 3500;
+  var ag_auto_account_failover = true;
+  var autoFailoverInFlight = false;
+  var autoFailoverTimer = 0;
+  var memFailoverHistory = [];
+
+  function isAutoFailoverEnabled() {
+    try {
+      if (global.localStorage) {
+        var raw = global.localStorage.getItem(AUTO_FAILOVER_KEY);
+        if (raw !== null && raw !== undefined) return raw !== 'false';
+      }
+    } catch (_) {}
+    return Boolean(ag_auto_account_failover);
+  }
+
+  function setAutoFailoverEnabled(enabled) {
+    ag_auto_account_failover = Boolean(enabled);
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(AUTO_FAILOVER_KEY, String(ag_auto_account_failover));
+      }
+    } catch (_) {}
+    emitAccountsUpdated();
+    return ag_auto_account_failover;
+  }
+
+  function readFailoverHistory(nowMs) {
+    var cutoff = nowMs - AUTO_FAILOVER_WINDOW_MS;
+    var rawList = memFailoverHistory;
+    try {
+      if (global.localStorage) {
+        var raw = global.localStorage.getItem(AUTO_FAILOVER_HIST_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) rawList = parsed;
+        }
+      }
+    } catch (_) {}
+    var pruned = [];
+    for (var i = 0; i < rawList.length; i++) {
+      var ts = Number(rawList[i]);
+      if (isFinite(ts) && ts >= cutoff && ts <= nowMs + 1000) pruned.push(ts);
+    }
+    memFailoverHistory = pruned;
+    return pruned;
+  }
+
+  function writeFailoverHistory(list) {
+    memFailoverHistory = list.slice();
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(AUTO_FAILOVER_HIST_KEY, JSON.stringify(memFailoverHistory));
+      }
+    } catch (_) {}
+  }
+
+  function canTriggerAutoFailover(nowMs) {
+    if (autoFailoverInFlight) return false;
+    var hist = readFailoverHistory(nowMs);
+    if (hist.length >= AUTO_FAILOVER_MAX_PER_WINDOW) return false;
+    if (hist.length > 0 && (nowMs - hist[hist.length - 1]) < AUTO_FAILOVER_COOLDOWN_MS) return false;
+    return true;
+  }
+
+  function recordAutoFailover(nowMs) {
+    var hist = readFailoverHistory(nowMs);
+    hist.push(nowMs);
+    writeFailoverHistory(hist);
+  }
+
+  function resetFailoverGuardForTests() {
+    if (autoFailoverTimer) {
+      try { clearTimeout(autoFailoverTimer); } catch (_) {}
+      autoFailoverTimer = 0;
+    }
+    autoFailoverInFlight = false;
+    memFailoverHistory = [];
+    try {
+      if (global.localStorage && typeof global.localStorage.removeItem === 'function') {
+        global.localStorage.removeItem(AUTO_FAILOVER_HIST_KEY);
+      }
+    } catch (_) {}
+  }
 
   function parseResetAtMs(rawReset) {
     if (!rawReset) return 0;
@@ -355,6 +444,10 @@ if (!global.__agAccountSwitcher) {
     var errMsg = _errState[0];
     var setErrMsg = _errState[1];
 
+    var _afState = useState(function () { return isAutoFailoverEnabled(); });
+    var autoFailover = _afState[0];
+    var setAutoFailover = _afState[1];
+
     useEffect(function () {
       if (deps.userStatus && deps.userStatus.email) {
         var authCtx = deps.authState && deps.authState.context ? deps.authState.context : null;
@@ -364,6 +457,7 @@ if (!global.__agAccountSwitcher) {
       }
       function onUpdated() {
         setAccounts(readSavedAccounts());
+        setAutoFailover(isAutoFailoverEnabled());
       }
       if (typeof global.addEventListener === 'function') {
         global.addEventListener(ACCOUNTS_EVENT, onUpdated);
@@ -534,6 +628,22 @@ if (!global.__agAccountSwitcher) {
       }));
     }
 
+    rows.push(React.createElement(OU, {
+      key: 'auto-failover-toggle',
+      label: 'Auto-switch on quota limit',
+      description: 'Automatically switch to the next healthy account on HTTP 429 or quota exhaustion.',
+      rightElement: React.createElement(BI, {
+        variant: autoFailover ? 'primary' : 'secondary',
+        size: 'sm',
+        disabled: isRc,
+        onClick: function () {
+          var next = !autoFailover;
+          setAutoFailoverEnabled(next);
+          setAutoFailover(next);
+        }
+      }, autoFailover ? 'On' : 'Off')
+    }));
+
     return React.createElement(PU, { title: props.sectionTitle || 'Saved Accounts' },
       React.createElement(NU, null, rows)
     );
@@ -599,20 +709,112 @@ if (!global.__agAccountSwitcher) {
     } catch (_) {}
   }
 
+  function showAutoFailoverBanner(alt, delayMs) {
+    try {
+      var doc = global.document;
+      if (!doc || !doc.body || !alt || !alt.id) return;
+      if (autoFailoverTimer) {
+        try { clearTimeout(autoFailoverTimer); } catch (_) {}
+        autoFailoverTimer = 0;
+      }
+      var existing = doc.getElementById('ag-quota-banner');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      var banner = doc.createElement('div');
+      banner.id = 'ag-quota-banner';
+      banner.setAttribute('data-auto-failover', 'true');
+      banner.style.cssText =
+        'position:fixed;top:max(14px, var(--agy-inset-top, 14px));left:50%;transform:translateX(-50%);' +
+        'z-index:2147483006;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;' +
+        'background:rgba(24,24,27,0.95);color:#f8fafc;border:1px solid rgba(251,191,36,0.45);' +
+        'box-shadow:0 8px 24px rgba(0,0,0,0.4);font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:92vw;';
+      var lbl = doc.createElement('span');
+      lbl.textContent = 'Quota reached · ' + (alt.email || alt.name || 'next account');
+      lbl.style.color = '#fbbf24';
+      var done = false;
+      function performSwitch() {
+        if (done) return;
+        done = true;
+        if (autoFailoverTimer) {
+          try { clearTimeout(autoFailoverTimer); } catch (_) {}
+          autoFailoverTimer = 0;
+        }
+        if (banner.parentNode) banner.parentNode.removeChild(banner);
+        recordAutoFailover(Date.now());
+        try {
+          var bridge = getBridge();
+          if (bridge && typeof bridge.switchSavedAccount === 'function') {
+            var res = JSON.parse(String(bridge.switchSavedAccount(getBridgeToken(), alt.id, '{}') || '{}'));
+            if (res && res.ok && typeof bridge.restartCoreForAccountSwitch === 'function') {
+              bridge.restartCoreForAccountSwitch(getBridgeToken());
+            }
+          }
+        } finally {
+          autoFailoverInFlight = false;
+        }
+      }
+      var switchBtn = doc.createElement('button');
+      switchBtn.type = 'button';
+      switchBtn.setAttribute('data-action', 'switch-now');
+      switchBtn.textContent = 'Switch now';
+      switchBtn.style.cssText =
+        'border:0;border-radius:999px;padding:4px 10px;background:#2563eb;color:#fff;font:600 11px/1.2 sans-serif;cursor:pointer;';
+      switchBtn.onclick = function () {
+        switchBtn.disabled = true;
+        switchBtn.textContent = 'Switching...';
+        performSwitch();
+      };
+      var cancelBtn = doc.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('data-action', 'cancel');
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.style.cssText = 'border:0;background:transparent;color:#94a3b8;font:600 11px/1.2 sans-serif;cursor:pointer;padding:2px 6px;';
+      cancelBtn.onclick = function () {
+        done = true;
+        if (autoFailoverTimer) {
+          try { clearTimeout(autoFailoverTimer); } catch (_) {}
+          autoFailoverTimer = 0;
+        }
+        autoFailoverInFlight = false;
+        if (banner.parentNode) banner.parentNode.removeChild(banner);
+      };
+      banner.appendChild(lbl);
+      banner.appendChild(switchBtn);
+      banner.appendChild(cancelBtn);
+      doc.body.appendChild(banner);
+      var waitMs = Math.max(0, typeof delayMs === 'number' ? delayMs : AUTO_FAILOVER_DEFAULT_DELAY_MS);
+      autoFailoverTimer = setTimeout(performSwitch, waitMs);
+    } catch (_) {
+      autoFailoverInFlight = false;
+    }
+  }
+
   global.__agQuotaDetected = function (info) {
     try {
       var bridge = getBridge();
       var tok = getBridgeToken();
       if (!bridge || !tok) return;
       var code = info && info.code ? String(info.code) : 'resource_exhausted';
+      var cooldownMs = (info && typeof info.retryAfterMs === 'number' && info.retryAfterMs > 0)
+        ? info.retryAfterMs
+        : (15 * 60 * 1000);
       if (typeof bridge.markAccountQuotaLimited === 'function') {
-        bridge.markAccountQuotaLimited(tok, '', 15 * 60 * 1000, code);
+        bridge.markAccountQuotaLimited(tok, '', cooldownMs, code);
         emitAccountsUpdated();
       }
       if (typeof bridge.getRecommendedSwitchAccount === 'function') {
         var raw = bridge.getRecommendedSwitchAccount(tok);
         var alt = JSON.parse(String(raw || '{}'));
-        if (alt && alt.id) showQuotaSwitchBanner(alt);
+        if (alt && alt.id) {
+          if (isAutoFailoverEnabled() && canTriggerAutoFailover(Date.now())) {
+            autoFailoverInFlight = true;
+            var delayMs = (info && typeof info.autoDelayMs === 'number')
+              ? info.autoDelayMs
+              : AUTO_FAILOVER_DEFAULT_DELAY_MS;
+            showAutoFailoverBanner(alt, delayMs);
+          } else {
+            showQuotaSwitchBanner(alt);
+          }
+        }
       }
     } catch (_) {}
   };
@@ -624,6 +826,9 @@ if (!global.__agAccountSwitcher) {
     renderSection: renderSection,
     renderScreen: renderScreen,
     listAccounts: readSavedAccounts,
-    extractQuotaSnapshot: extractQuotaSnapshot
+    extractQuotaSnapshot: extractQuotaSnapshot,
+    isAutoFailoverEnabled: isAutoFailoverEnabled,
+    setAutoFailoverEnabled: setAutoFailoverEnabled,
+    resetFailoverGuardForTests: resetFailoverGuardForTests
   };
 }

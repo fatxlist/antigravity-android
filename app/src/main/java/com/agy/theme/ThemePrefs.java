@@ -1,7 +1,6 @@
 package com.agy.theme;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 
 /** Persists the user's theme mode. */
 public final class ThemePrefs {

@@ -37,7 +37,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 7;
+    private static final int BRIDGE_FORMAT = 8;
 
     private ShellBridgeInstaller() {
     }
@@ -193,6 +193,7 @@ public final class ShellBridgeInstaller {
                             || "node".equals(name)
                             || "agy-mcp-android".equals(name)
                             || "agy-mcp-browser".equals(name)
+                            || "agy-mcp-github".equals(name)
                             || "python3".equals(name)
                             || "python".equals(name)
                             || isOpenUrlShim(name)) {
@@ -307,11 +308,25 @@ public final class ShellBridgeInstaller {
         sb.append("export PAGER=\"cat\"\n");
         appendStripGodebugNetdnsGo(sb, "");
         appendPluginCredentialEnv(sb, "");
-        sb.append("if [ -x \"$PREFIX/bin/").append(target).append("\" ]; then\n");
-        sb.append("  exec \"$PREFIX/bin/").append(target).append("\" \"$@\"\n");
-        sb.append("else\n");
-        sb.append("  exec /system/bin/sh \"$@\"\n");
-        sb.append("fi\n");
+        if ("bash".equals(target) || "sh".equals(target)) {
+            sb.append("if [ -x \"$PREFIX/bin/bash\" ]; then\n");
+            sb.append("  if \"$PREFIX/bin/bash\" -c 'exit 0' >/dev/null 2>&1; then\n");
+            sb.append("    exec \"$PREFIX/bin/bash\" \"$@\"\n");
+            sb.append("  fi\n");
+            sb.append("  unset LD_PRELOAD\n");
+            sb.append("  if \"$PREFIX/bin/bash\" -c 'exit 0' >/dev/null 2>&1; then\n");
+            sb.append("    exec \"$PREFIX/bin/bash\" \"$@\"\n");
+            sb.append("  fi\n");
+            sb.append("fi\n");
+            sb.append("unset LD_PRELOAD LD_LIBRARY_PATH\n");
+            sb.append("exec /system/bin/sh \"$@\"\n");
+        } else {
+            sb.append("if [ -x \"$PREFIX/bin/").append(target).append("\" ]; then\n");
+            sb.append("  exec \"$PREFIX/bin/").append(target).append("\" \"$@\"\n");
+            sb.append("else\n");
+            sb.append("  exec /system/bin/sh \"$@\"\n");
+            sb.append("fi\n");
+        }
         writeScript(bridge, sb.toString());
     }
 
@@ -430,7 +445,7 @@ public final class ShellBridgeInstaller {
         sb.append("      export LANG=\"C.UTF-8\"\n");
         appendStripGodebugNetdnsGo(sb, "      ");
         sb.append("      printf '[%s] on-demand nodejs bootstrap started\\n' \"$(date +%s 2>/dev/null || echo 0)\" >> \"$LOG_FILE\" 2>&1\n");
-        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && \"$PREFIX/bin/pkg\" install nodejs >> \"$LOG_FILE\" 2>&1\n");
+        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && (\"$PREFIX/bin/pkg\" install nodejs npm || \"$PREFIX/bin/pkg\" install nodejs) >> \"$LOG_FILE\" 2>&1\n");
         sb.append("    ) || true\n");
         sb.append("    if [ -x \"$PREFIX/bin/node\" ]; then\n");
         sb.append("      notify_status \"Swarm UI Ready\" \"Node.js runtime installed.\"\n");
@@ -465,6 +480,7 @@ public final class ShellBridgeInstaller {
     private static void writeMcpAndPythonBridges(File bin, File prefix, File filesDir, String appId) {
         writeExecBridge(new File(bin, "agy-mcp-android"), prefix, filesDir, "agy-mcp-android", null, appId);
         writeExecBridge(new File(bin, "agy-mcp-browser"), prefix, filesDir, "agy-mcp-browser", null, appId);
+        writeExecBridge(new File(bin, "agy-mcp-github"), prefix, filesDir, "agy-mcp-github", null, appId);
         writeExecBridge(new File(bin, "python3"), prefix, filesDir, "python3", null, appId);
         writeExecBridge(new File(bin, "python"), prefix, filesDir, "python", "python3", appId);
     }

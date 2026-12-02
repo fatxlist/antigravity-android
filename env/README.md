@@ -15,12 +15,10 @@
 ```
 env/
 ├── README.md               # Данная техническая документация и отчет по аудиту
-├── README                  # Базовое описание старого формата
 ├── build.sh                # Главный скрипт сборки и упаковки ассетов в dist/env
-├── bootstrap/              # Базовый архив rootfs и утилиты модификации
+├── bootstrap/              # Базовый архив rootfs
 │   ├── bootstrap-aarch64.zip # Исходный бинарный zip-архив Termux bootstrap
-│   ├── bootstrap.tar.gz      # Оптимизированный tar.gz (генерируется build.sh bootstrap)
-│   └── patch-prefix.py       # (Legacy) Скрипт бинарного патчинга ELF для dpkg
+│   └── bootstrap.tar.gz      # Оптимизированный tar.gz (генерируется build.sh bootstrap)
 ├── packages/               # Дополнительные пакеты, вшиваемые в bootstrap
 │   └── git.deb             # Предварительно подготовленный пакет Git для автономности
 ├── seed-packages.txt       # Список предзагружаемых пакетов при первом запуске (`nodejs-lts`)
@@ -228,11 +226,10 @@ env/
 - При этом `liblse_compat` собирается отдельным скриптом `env/liblse_compat/build.sh`, но не включается в процесс `env/build.sh all` и не копируется в `dist/`.
 
 ### 5. Дублирование кода нормализации путей
-Логика замены путей Termux на активный `$PREFIX` дублируется в 4 независимых местах:
+Логика замены путей Termux на активный `$PREFIX` распределена между 3 точками:
 1. `com.agy.install.TermuxPrefixRewriter` / `TermuxShebangRewriter` (Java);
 2. `env/pkg/lib/util.sh` -> функция `rewrite_prefix` (Bash/sed);
-3. `env/overlay/bin/agy-fix-paths` (Bash/sed);
-4. `env/bootstrap/patch-prefix.py` (Python).
+3. `env/overlay/bin/agy-fix-paths` (нативный Rust-бинарник `agy` + Bash fallback).
 
 ---
 
@@ -293,7 +290,7 @@ bash env/tests/e3
 - `[build.sh:pack_assets]` Stages `pkg/`, `overlay/`, `bootstrap/bootstrap.tar.gz`, and optional `seed-packages.txt` into `$ASSETS/env`, sanitizes via `scripts/sanitize_stage.py`, and generates `$ASSETS/env/manifest.json` via `scripts/make_manifest.py`.
 - `[build.sh:log]` Helper printing `build: <message>` diagnostics to stderr.
 - Child contracts:
-  - `bootstrap`: [./bootstrap/README.md](./bootstrap/README.md) — Base Termux `bootstrap-aarch64.zip` archive and optional legacy `patch-prefix.py` prefix rewriter.
+  - `bootstrap`: [./bootstrap/README.md](./bootstrap/README.md) — Base Termux `bootstrap-aarch64.zip` archive.
   - `liblse_compat`: [./liblse_compat/README.md](./liblse_compat/README.md) — Standalone AArch64 `SIGILL` trap-and-emulate shared library (`liblse_compat.so`) for ARMv8.1–8.4 instructions on ARMv8.0-A CPUs.
   - `overlay`: [./overlay/README.md](./overlay/README.md) — Files overlaid onto `$PREFIX` (`bin/` CLIs & stdio MCP servers, `etc/` profiles/TLS/skills, `lib/` `libtermux-exec.so` & daemon package).
   - `pkg`: [./pkg/README.md](./pkg/README.md) — Pure Bash/AWK package manager CLI (`pkg`) and runtime library (`lib/`).

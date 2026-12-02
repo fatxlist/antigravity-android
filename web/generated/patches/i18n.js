@@ -93,7 +93,18 @@ var I18N_DICT_RU = {
   'Workflows': 'Сценарии',
   'Terminal': 'Терминал',
   'Files': 'Файлы',
-  'Preview': 'Предпросмотр'
+  'Preview': 'Предпросмотр',
+  'Auto-switch on quota limit': 'Автопереключение при лимите квоты',
+  'Automatically switch to the next healthy account on HTTP 429 or quota exhaustion.': 'Автоматически переключаться на следующий доступный аккаунт при HTTP 429 или исчерпании квоты.',
+  'Quota reached': 'Квота исчерпана',
+  'Best available': 'Лучший доступный',
+  'Cooldown': 'Пауза',
+  'Saved Accounts': 'Сохранённые аккаунты',
+  'Add Google account': 'Добавить аккаунт Google',
+  'Add Account': 'Добавить аккаунт',
+  'Switch': 'Переключить',
+  'Switching...': 'Переключение...',
+  'Active': 'Активен'
 };
 
 var I18N_DICT_ZH = {
@@ -190,7 +201,18 @@ var I18N_DICT_ZH = {
   'Workflows': '工作流',
   'Terminal': '终端',
   'Files': '文件',
-  'Preview': '预览'
+  'Preview': '预览',
+  'Auto-switch on quota limit': '配额耗尽时自动切换',
+  'Automatically switch to the next healthy account on HTTP 429 or quota exhaustion.': '遇到 HTTP 429 或配额耗尽时自动切换到下一个可用账户。',
+  'Quota reached': '已达配额上限',
+  'Best available': '最佳可用',
+  'Cooldown': '冷却中',
+  'Saved Accounts': '已保存账户',
+  'Add Google account': '添加 Google 账户',
+  'Add Account': '添加账户',
+  'Switch': '切换',
+  'Switching...': '切换中...',
+  'Active': '当前使用'
 };
 
 var global = typeof window !== 'undefined' ? window : this;
@@ -213,6 +235,7 @@ if (!global.__AG_I18N_INSTALLED__) {
   var visitedNodes = typeof WeakSet === 'function' ? new WeakSet() : null;
   var observer = null;
   var scanTimer = 0;
+  var loadedExtended = {};
 
   function normalizeLocale(loc) {
     var s = String(loc || '').trim().toLowerCase();
@@ -233,6 +256,41 @@ if (!global.__AG_I18N_INSTALLED__) {
     if (loc === 'ru' && typeof I18N_DICT_RU !== 'undefined') return I18N_DICT_RU;
     if (loc === 'zh' && typeof I18N_DICT_ZH !== 'undefined') return I18N_DICT_ZH;
     return null;
+  }
+
+  function loadExtendedDict(loc) {
+    if ((loc !== 'ru' && loc !== 'zh') || loadedExtended[loc] || typeof global.fetch !== 'function') {
+      return Promise.resolve(false);
+    }
+    loadedExtended[loc] = true;
+    return global.fetch('./i18n/' + loc + '.json', { cache: 'force-cache' })
+      .then(function (resp) {
+        if (!resp || !resp.ok) {
+          loadedExtended[loc] = false;
+          return false;
+        }
+        return resp.json().then(function (extra) {
+          var dict = getDict(loc);
+          if (!dict || !extra || typeof extra !== 'object') return false;
+          for (var k in extra) {
+            if (!Object.prototype.hasOwnProperty.call(extra, k)) continue;
+            if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+            if (typeof extra[k] === 'string' && !Object.prototype.hasOwnProperty.call(dict, k)) {
+              dict[k] = extra[k];
+            }
+          }
+          if (currentLocale === loc) {
+            if (typeof WeakSet === 'function') visitedNodes = new WeakSet();
+            var doc = global.document;
+            if (doc && doc.body) applyTranslations(doc.body);
+          }
+          return true;
+        });
+      })
+      .catch(function () {
+        loadedExtended[loc] = false;
+        return false;
+      });
   }
 
   function translateString(str, loc) {
@@ -383,6 +441,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     if (typeof WeakSet === 'function') visitedNodes = new WeakSet();
     if (doc && doc.body) applyTranslations(doc.body);
     ensureObserver();
+    if (currentLocale !== 'en') loadExtendedDict(currentLocale);
     try {
       if (typeof global.CustomEvent === 'function' && typeof global.dispatchEvent === 'function') {
         global.dispatchEvent(new global.CustomEvent('agy:locale-changed', { detail: { locale: currentLocale } }));
@@ -396,6 +455,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     if (doc && doc.documentElement) doc.documentElement.lang = currentLocale;
     if (doc && doc.body) applyTranslations(doc.body);
     ensureObserver();
+    loadExtendedDict(currentLocale);
   }
 
   global.__agI18n = {
@@ -403,6 +463,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     setLocale: setLocale,
     translateString: translateString,
     applyTranslations: applyTranslations,
+    loadExtendedDict: loadExtendedDict,
     supportedLocales: SUPPORTED.slice()
   };
 }

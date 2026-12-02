@@ -40,7 +40,7 @@ CUSTOM_WEB_FILES = {
     "src.manifest",
     "test_harness.html",
 }
-CUSTOM_WEB_DIRS = {"src", "tests", "generated"}
+CUSTOM_WEB_DIRS = {"src", "tests", "generated", "i18n"}
 
 
 def sha256_file(path: str) -> str:

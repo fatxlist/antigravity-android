@@ -32,6 +32,7 @@ public final class OnboardingSeeder {
     private static final String TAG = "OnboardingSeeder";
     private static final String ANDROID_MCP_SERVER_KEY = "android-device";
     private static final String CHROME_DEVTOOLS_MCP_SERVER_KEY = "chrome_devtools";
+    private static final String GITHUB_MCP_SERVER_KEY = "github";
     public static final String TEMPLATE_INSTALL_UUID = "5b21c18a-32a1-46bf-95f3-19a809c25df0";
     private static final Pattern INSTALL_UUID_PATTERN =
             Pattern.compile("installation_uuid:\\s*\"([^\"]+)\"");
@@ -89,6 +90,7 @@ public final class OnboardingSeeder {
         File runtimeBin = new File(filesDir, RuntimePaths.BIN_DIR);
         File androidMcpBridge = new File(runtimeBin, "agy-mcp-android");
         File browserMcpBridge = new File(runtimeBin, "agy-mcp-browser");
+        File githubMcpBridge = new File(runtimeBin, "agy-mcp-github");
 
         List<File> targets = new ArrayList<>();
         // v2.34.0 global MCP config path: ~/.gemini/config/mcp_config.json
@@ -112,6 +114,7 @@ public final class OnboardingSeeder {
                         target,
                         androidMcpBridge.getAbsolutePath(),
                         browserMcpBridge.getAbsolutePath(),
+                        githubMcpBridge.getAbsolutePath(),
                         homePath,
                         prefixPath,
                         runtimeBinPath);
@@ -121,12 +124,13 @@ public final class OnboardingSeeder {
         }
     }
 
-    private static void mergeBundledMcpServers(File target,
-                                               String androidMcpCmd,
-                                               String browserMcpCmd,
-                                               String homePath,
-                                               String prefixPath,
-                                               String runtimeBinPath) throws Exception {
+    public static void mergeBundledMcpServers(File target,
+                                              String androidMcpCmd,
+                                              String browserMcpCmd,
+                                              String githubMcpCmd,
+                                              String homePath,
+                                              String prefixPath,
+                                              String runtimeBinPath) throws Exception {
         File parent = target.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             Log.w(TAG, "cannot create mcp_config parent dir: " + parent);
@@ -176,6 +180,14 @@ public final class OnboardingSeeder {
                 homePath,
                 prefixPath,
                 runtimeBinPath);
+        changed |= ensureMcpServerEntry(
+                mcpServers,
+                GITHUB_MCP_SERVER_KEY,
+                githubMcpCmd,
+                "/usr/bin/agy-mcp-github",
+                homePath,
+                prefixPath,
+                runtimeBinPath);
 
         if (!changed) {
             Log.d(TAG, "bundled MCP servers already current in " + target);
@@ -202,7 +214,9 @@ public final class OnboardingSeeder {
                 return false;
             }
             String existingCmd = existing.optString("command", "").trim();
-            boolean isStaleLegacy = existingCmd.endsWith(legacyPrefixSuffix);
+            boolean isDockerGithub = GITHUB_MCP_SERVER_KEY.equals(serverKey)
+                    && ("docker".equals(existingCmd) || existingCmd.endsWith("/docker"));
+            boolean isStaleLegacy = existingCmd.endsWith(legacyPrefixSuffix) || isDockerGithub;
             boolean isOurBridge = bridgeCommand.equals(existingCmd);
             if (!isStaleLegacy && !isOurBridge) {
                 // User customized this server entry; leave untouched.
@@ -211,6 +225,9 @@ public final class OnboardingSeeder {
             boolean updated = false;
             if (isStaleLegacy) {
                 existing.put("command", bridgeCommand);
+                if (isDockerGithub) {
+                    existing.put("args", new JSONArray());
+                }
                 updated = true;
             }
             JSONObject envObj = existing.optJSONObject("env");

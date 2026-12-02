@@ -50,7 +50,7 @@ public final class SeedPackageInstaller {
         boolean changed = false;
         boolean updated = false;
         for (String packageName : packages) {
-            boolean isNodePkg = isNodePackage(packageName);
+            boolean isNodePkg = isNodeToolchainPackage(packageName);
             File pkgLogFile = isNodePkg
                     ? prepareLogFile(new File(context.getFilesDir(), NODE_BOOTSTRAP_LOG_REL))
                     : logFile;
@@ -183,6 +183,10 @@ public final class SeedPackageInstaller {
 
     private static boolean isNodePackage(String packageName) {
         return "nodejs".equals(packageName) || "nodejs-lts".equals(packageName);
+    }
+
+    private static boolean isNodeToolchainPackage(String packageName) {
+        return isNodePackage(packageName) || "npm".equals(packageName);
     }
 
     private static String executableNameForPackage(String packageName) {

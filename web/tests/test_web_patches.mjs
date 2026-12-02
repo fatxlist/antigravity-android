@@ -2293,3 +2293,132 @@ function createMockDom() {
 
   console.log('test Stage 4 patches: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 11. Test Auto-Failover (account_switcher.js + bridge.core.js) & lazy i18n
+// ---------------------------------------------------------------------------
+{
+  const { windowObj, document } = createMockDom();
+  const switches = [];
+  const quotaMarks = [];
+  let restarts = 0;
+
+  windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'af-tok';
+  windowObj.Android = {
+    listSavedAccounts: () => JSON.stringify([
+      { id: 'a1', email: 'a1@example.com', active: true },
+      { id: 'a2', email: 'a2@example.com', active: false, healthy: true }
+    ]),
+    markAccountQuotaLimited(tok, id, cooldownMs, code) {
+      quotaMarks.push({ tok, id, cooldownMs, code });
+      return '{}';
+    },
+    getRecommendedSwitchAccount: () => JSON.stringify({ id: 'a2', email: 'a2@example.com', name: 'A2' }),
+    switchSavedAccount(tok, id) {
+      switches.push({ tok, id });
+      return JSON.stringify({ ok: true, accountId: id });
+    },
+    restartCoreForAccountSwitch() { restarts += 1; }
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'account_switcher.js'), 'utf8'), windowObj);
+  assert.equal(windowObj.__agAccountSwitcher.isAutoFailoverEnabled(), true, 'Auto-failover defaults to enabled');
+
+  // Cancel aborts scheduled auto-switch
+  windowObj.__agQuotaDetected({ code: 'http_429', retryAfterMs: 120000, autoDelayMs: 40 });
+  const banner = document.getElementById('ag-quota-banner');
+  assert.ok(banner && banner.getAttribute('data-auto-failover') === 'true', 'Auto-failover banner should mount');
+  const cancelBtn = banner.querySelector('[data-action="cancel"]');
+  assert.ok(cancelBtn, 'Cancel button should be present');
+  cancelBtn.onclick();
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(switches.length, 0, 'Cancelled auto-failover must not switch');
+
+  // Timer triggers switch & core restart, then cooldown blocks immediate 2nd switch
+  windowObj.__agAccountSwitcher.resetFailoverGuardForTests();
+  windowObj.__agQuotaDetected({ code: 'resource_exhausted', autoDelayMs: 15 });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(switches.length, 1);
+  assert.equal(switches[0].id, 'a2');
+  assert.equal(restarts, 1);
+
+  windowObj.__agQuotaDetected({ code: 'http_429', autoDelayMs: 10 });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(switches.length, 1, 'Cooldown guard must prevent rapid oscillation');
+
+  // fetch-rewrite detects HTTP 429 Retry-After and JSON resource_exhausted
+  const detected = [];
+  const { windowObj: netWin } = createMockDom();
+  netWin.location = { search: '?port=45123', href: 'https://127.0.0.1:45123/?port=45123' };
+  netWin.__agQuotaDetected = (info) => detected.push(info);
+  netWin.Headers = globalThis.Headers;
+  let fetchStep = 0;
+  netWin.fetch = async () => {
+    fetchStep += 1;
+    if (fetchStep === 1) {
+      return { status: 429, ok: false, headers: new globalThis.Headers({ 'retry-after': '120' }), clone() { return this; } };
+    }
+    return {
+      status: 429,
+      ok: false,
+      headers: new globalThis.Headers({ 'content-type': 'application/json' }),
+      clone() { return this; },
+      async json() { return { code: 'resource_exhausted', message: 'Quota hit' }; }
+    };
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), netWin);
+  await netWin.fetch('https://127.0.0.1:45123/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage');
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].code, 'http_429');
+  assert.equal(detected[0].retryAfterMs, 120000);
+
+  netWin.fetch = async () => ({
+    status: 500,
+    ok: false,
+    headers: new globalThis.Headers({ 'content-type': 'application/json' }),
+    clone() { return this; },
+    async json() { return { code: 'resource_exhausted', message: 'Quota hit' }; }
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), netWin);
+  // Call via wrapped fetch from first install won't re-wrap, so test directly on a fresh context for 500 JSON:
+  const { windowObj: netWin2 } = createMockDom();
+  const detected2 = [];
+  netWin2.location = { search: '?port=45123', href: 'https://127.0.0.1:45123/?port=45123' };
+  netWin2.__agQuotaDetected = (info) => detected2.push(info);
+  netWin2.Headers = globalThis.Headers;
+  netWin2.fetch = async () => ({
+    status: 500,
+    ok: false,
+    headers: new globalThis.Headers({ 'content-type': 'application/json' }),
+    clone() { return this; },
+    async json() { return { code: 'resource_exhausted', message: 'Quota hit' }; }
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), netWin2);
+  await netWin2.fetch('https://127.0.0.1:45123/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(detected2.length, 1);
+  assert.equal(detected2[0].code, 'resource_exhausted');
+
+  // Extended RU/ZH i18n JSON parity & lazy loadExtendedDict merge
+  const ruDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n', 'ru.json'), 'utf8'));
+  const zhDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n', 'zh.json'), 'utf8'));
+  const ruKeys = Object.keys(ruDict).sort();
+  const zhKeys = Object.keys(zhDict).sort();
+  assert.ok(ruKeys.length >= 150, 'ru.json must have >= 150 curated keys');
+  assert.deepEqual(ruKeys, zhKeys, 'ru.json and zh.json must have exact key parity');
+
+  const lazyCtx = createMockDom();
+  const extBtn = lazyCtx.document.createElement('button');
+  extBtn.textContent = 'Ask anything';
+  lazyCtx.body.appendChild(extBtn);
+  lazyCtx.windowObj.fetch = async (url) => {
+    assert.equal(url, './i18n/ru.json');
+    return { ok: true, async json() { return ruDict; } };
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'i18n.js'), 'utf8'), lazyCtx.windowObj);
+  lazyCtx.windowObj.__agI18n.setLocale('ru');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(extBtn.textContent, 'Спросите что угодно');
+
+  console.log('test auto-failover & lazy i18n: OK');
+}

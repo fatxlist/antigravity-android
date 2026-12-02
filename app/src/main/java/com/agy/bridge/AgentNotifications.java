@@ -12,7 +12,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
-import com.agy.ui.MainActivity;
 import com.agy.util.HostActivityResolver;
 
 import org.json.JSONArray;

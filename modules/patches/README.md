@@ -15,8 +15,7 @@ modules/patches/
 │   ├── elf_scanner.py       # Парсер ELF64/AArch64 и локатор секции .text
 │   ├── pclntab_scanner.py   # Парсер таблицы функций Go pclntab и MOVZ-кодировщик
 │   ├── byte_replacer.py     # Поиск и in-place замена байтовых паттернов
-│   ├── reporter.py          # Формирование JSON-отчетов по выполненным патчам
-│   └── patch_context.py     # Модель контекста выполнения
+│   └── reporter.py          # Формирование JSON-отчетов по выполненным патчам
 ├── groups/                  # Функциональные группы патчей
 │   ├── syscalls/            # Замена seccomp-блокируемых faccessat2/fchmodat2/pidfd_open
 │   ├── sigill/              # Защита обработчика SIGILL (sigill_handler) и POSIX spawn sigprocmask (для liblse_compat)
@@ -119,7 +118,7 @@ bash modules/patches/tests/run_all.sh
 - `[pipeline.py:sha256_bytes]` — `sha256_bytes(b: bytes) -> str`: returns the lowercase hex SHA-256 digest of `b`.
 - `[pipeline.py:run_pipeline]` — `run_pipeline(target_path: str, verify: bool = False, dry_run: bool = False, allow_missing: bool = False, manifest_path: str = None) -> bool`: loads `target_path`, runs `ACTIVE_MODULES`, conditionally writes patched bytes and a JSON report built via `reporter.build_report`, and returns success status.
 - `[pipeline.py:main]` — CLI entry point parsing positional `[pipeline.py:target]` and optional flags `[pipeline.py:--verify]`, `[pipeline.py:--dry-run]`, `[pipeline.py:--allow-missing]`, `[pipeline.py:--manifest]`, exiting `0` on success or `1` on failure.
-- [Patch Engine](./engine/README.md) — ELF64/AArch64 scanner, Go `pclntab` resolver, byte replacer, session context, and JSON report builder.
+- [Patch Engine](./engine/README.md) — ELF64/AArch64 scanner, Go `pclntab` resolver, byte replacer, and JSON report builder.
 - [Patch Groups](./groups/README.md) — modular patch groups (`failfast`, `pty_shell`, `resolv`, `sigill`, `syscalls`).
 
 ## Invariants

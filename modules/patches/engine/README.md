@@ -1,7 +1,7 @@
 # Patch Engine
 
 ## Overview
-Core binary-patching primitives for AArch64 Go ELF binaries: exact non-overlapping byte pattern matching and replacement (`byte_replacer.py`), 64-bit little-endian AArch64 ELF header and `.text`/executable-`PT_LOAD` discovery (`elf_scanner.py`), Go `pclntab` function lookup and AArch64 `MOVZ X0` instruction encoding (`pclntab_scanner.py`), session state/logging (`patch_context.py`), and schema-v1 JSON report generation (`reporter.py`).
+Core binary-patching primitives for AArch64 Go ELF binaries: exact non-overlapping byte pattern matching and replacement (`byte_replacer.py`), 64-bit little-endian AArch64 ELF header and `.text`/executable-`PT_LOAD` discovery (`elf_scanner.py`), Go `pclntab` function lookup and AArch64 `MOVZ X0` instruction encoding (`pclntab_scanner.py`), and schema-v1 JSON report generation (`reporter.py`).
 
 ## Interface
 - `[byte_replacer.py:find_offsets]` — `find_offsets(data: Union[bytes, bytearray, memoryview], pattern: bytes) -> List[int]`: finds all non-overlapping offsets of `pattern` in `data`.
@@ -10,7 +10,6 @@ Core binary-patching primitives for AArch64 Go ELF binaries: exact non-overlappi
 - `[elf_scanner.py:is_valid_elf64]` — `is_valid_elf64(data: Union[bytes, bytearray, memoryview], base: int) -> bool`: validates a 64-bit little-endian AArch64 ELF header (`ET_EXEC`/`ET_DYN`) and program/section header table bounds at `base`.
 - `[elf_scanner.py:find_elf_headers]` — `find_elf_headers(data: Union[bytes, bytearray, memoryview]) -> List[int]`: returns all offsets passing `is_valid_elf64`.
 - `[elf_scanner.py:get_text_section]` — `get_text_section(data: Union[bytes, bytearray, memoryview], base: int) -> Optional[Tuple[int, int]]`: returns `(start, size)` of `.text` via section headers, or falls back to the first executable `PT_LOAD` segment.
-- `[patch_context.py:PatchContext]` — dataclass with fields `target_path: str`, `dry_run: bool = False`, `verify: bool = False`, `allow_missing: bool = False`, `log_messages: list`, `results: Dict[str, Any]`, and method `[patch_context.py:PatchContext.log]` (`log(self, msg: str)`).
 - `[pclntab_scanner.py:PCLN_MAGICS]` — Go `pclntab` magic tuple `(b"\xf1\xff\xff\xff", b"\xf2\xff\xff\xff", b"\xf0\xff\xff\xff")`.
 - `[pclntab_scanner.py:encode_movz_x0]` — `encode_movz_x0(imm: int) -> bytes`: encodes little-endian 32-bit `MOVZ X0, #imm` (`0xD2800000 | (imm << 5)`).
 - `[pclntab_scanner.py:find_pclntab]` — `find_pclntab(data: Union[bytes, bytearray, memoryview], base: int, region_end: int) -> Optional[Dict[str, Any]]`: locates the first valid Go `pclntab` in `[base, region_end)` and returns `{"pcln_base", "funcname_off", "pcln_off", "nfunc"}`.
@@ -27,7 +26,6 @@ Core binary-patching primitives for AArch64 Go ELF binaries: exact non-overlappi
 - `[reporter.py:build_report]` Fixes `"schema": 1` and formats `"generated_at"` as UTC `"%Y-%m-%dT%H:%M:%SZ"`.
 
 ## Side Effects
-- `[patch_context.py:PatchContext.log]` Appends `msg` to `self.log_messages` and prints `f"  {msg}"` to `stdout`.
 - `[pclntab_scanner.py:find_function]` Mutates the caller-provided `pcln` dictionary in place by storing cached lookup results under `pcln["_cache"][func_name]`.
 - `[reporter.py:build_report]` Reads current UTC wall-clock time via `time.gmtime()`.
 

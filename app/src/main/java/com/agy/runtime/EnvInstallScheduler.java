@@ -39,6 +39,9 @@ public final class EnvInstallScheduler {
                     if (!seedPackages.contains("nodejs") && !seedPackages.contains("nodejs-lts")) {
                         seedPackages.add("nodejs");
                     }
+                    if (!seedPackages.contains("npm")) {
+                        seedPackages.add("npm");
+                    }
                     boolean seeded = SeedPackageInstaller.installDefaults(
                             rm.appContext(), EnvInstaller.prefix(rm.appContext()), seedPackages);
                     // The core is glibc and must not inherit bionic's LD_* vars,

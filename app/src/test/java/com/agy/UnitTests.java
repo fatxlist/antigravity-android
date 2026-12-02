@@ -1035,6 +1035,7 @@ public final class UnitTests {
         testHostActivityResolverCascadeId();
         testVoiceBluetoothDeviceSelection();
         testDoctorDaemonPidCheck();
+        testDoctorTerminalAndGithubMcpMigration();
         testSensitiveDataRedactor();
         testAppHtmlInjectorAssetVersioning();
         testCoreEnvironmentMobileGoTuning();
@@ -1560,6 +1561,74 @@ public final class UnitTests {
                     server.cachedEntryCount() == 0 && server.cachedTotalBytes() == 0L);
         } finally {
             deleteRecursively(webDir);
+        }
+    }
+
+    private static void testDoctorTerminalAndGithubMcpMigration() throws Exception {
+        File tmp = createTempTestDir("agy_doc_mcp_test_");
+        try {
+            File rtBash = new File(tmp, "rt/bash");
+            File pfxBash = new File(tmp, "pfx/bash");
+            File ptmx = new File(tmp, "ptmx");
+            rtBash.getParentFile().mkdirs();
+            pfxBash.getParentFile().mkdirs();
+
+            checkEquals("missing both shells -> error_no_shell", "error_no_shell",
+                    DoctorHandler.probeTerminalShell(rtBash, pfxBash, ptmx));
+
+            Files.write(rtBash.toPath(), "#!/system/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            checkEquals("missing prefix bash -> warn_fallback_sh", "warn_fallback_sh",
+                    DoctorHandler.probeTerminalShell(rtBash, pfxBash, ptmx));
+
+            Files.write(pfxBash.toPath(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            checkEquals("missing ptmx -> warn_ptmx", "warn_ptmx",
+                    DoctorHandler.probeTerminalShell(rtBash, pfxBash, ptmx));
+
+            Files.write(ptmx.toPath(), new byte[0]);
+            checkEquals("all present -> ok", "ok",
+                    DoctorHandler.probeTerminalShell(rtBash, pfxBash, ptmx));
+
+            File freshCfg = new File(tmp, "fresh/mcp_config.json");
+            OnboardingSeeder.mergeBundledMcpServers(freshCfg, "/rt/android", "/rt/browser", "/rt/github",
+                    "/home", "/pfx", "/rt");
+            JSONObject freshServers = new JSONObject(new String(Files.readAllBytes(freshCfg.toPath()), StandardCharsets.UTF_8))
+                    .getJSONObject("mcpServers");
+            check("fresh config seeds android-device", freshServers.has("android-device"));
+            check("fresh config seeds chrome_devtools", freshServers.has("chrome_devtools"));
+            checkEquals("fresh config seeds github command", "/rt/github",
+                    freshServers.getJSONObject("github").optString("command"));
+            check("fresh config seeds empty github args",
+                    freshServers.getJSONObject("github").getJSONArray("args").length() == 0);
+
+            File dockerCfg = new File(tmp, "docker/mcp_config.json");
+            dockerCfg.getParentFile().mkdirs();
+            JSONObject dockerRoot = new JSONObject().put("mcpServers", new JSONObject()
+                    .put("github", new JSONObject()
+                            .put("command", "docker")
+                            .put("args", new JSONArray().put("run").put("-i").put("ghcr.io/github/github-mcp-server"))));
+            Files.write(dockerCfg.toPath(), dockerRoot.toString().getBytes(StandardCharsets.UTF_8));
+            OnboardingSeeder.mergeBundledMcpServers(dockerCfg, "/rt/android", "/rt/browser", "/rt/github",
+                    "/home", "/pfx", "/rt");
+            JSONObject migrated = new JSONObject(new String(Files.readAllBytes(dockerCfg.toPath()), StandardCharsets.UTF_8))
+                    .getJSONObject("mcpServers").getJSONObject("github");
+            checkEquals("docker github migrates command", "/rt/github", migrated.optString("command"));
+            check("docker github clears args", migrated.getJSONArray("args").length() == 0);
+
+            File customCfg = new File(tmp, "custom/mcp_config.json");
+            customCfg.getParentFile().mkdirs();
+            JSONObject customRoot = new JSONObject().put("mcpServers", new JSONObject()
+                    .put("github", new JSONObject()
+                            .put("command", "/opt/custom/github-mcp")
+                            .put("args", new JSONArray().put("--stdio"))));
+            Files.write(customCfg.toPath(), customRoot.toString().getBytes(StandardCharsets.UTF_8));
+            OnboardingSeeder.mergeBundledMcpServers(customCfg, "/rt/android", "/rt/browser", "/rt/github",
+                    "/home", "/pfx", "/rt");
+            JSONObject customAfter = new JSONObject(new String(Files.readAllBytes(customCfg.toPath()), StandardCharsets.UTF_8))
+                    .getJSONObject("mcpServers").getJSONObject("github");
+            checkEquals("custom github command preserved", "/opt/custom/github-mcp", customAfter.optString("command"));
+            checkEquals("custom github args preserved", "--stdio", customAfter.getJSONArray("args").optString(0));
+        } finally {
+            deleteRecursively(tmp);
         }
     }
 }

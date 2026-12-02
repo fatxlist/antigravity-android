@@ -112,6 +112,39 @@ public final class DoctorHandler {
                             : "RECORD_AUDIO has not been granted yet; Android will prompt when starting Voice Mode or Dictation.",
                     micGranted ? "" : "Tap Voice / Dictation or allow Microphone in Android App Permissions.");
 
+            File usrNode = new File(files, "usr/bin/node");
+            File usrNpm = new File(files, "usr/bin/npm");
+            String termStatus = probeTerminalShell(new File(files, "runtime/bin/bash"), usrBash, new File("/dev/ptmx"));
+            if ("ok".equals(termStatus)) {
+                add(checks, "terminal_pty", "ok", "Terminal shell & PTY ready",
+                        "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + "); Bionic bash and /dev/ptmx available.",
+                        "");
+            } else if ("warn_ptmx".equals(termStatus)) {
+                add(checks, "terminal_pty", "warn", "PTY allocation restricted",
+                        "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + "); /dev/ptmx not accessible.",
+                        "Interactive PTY may fall back to pipe mode on Android 16/17; non-interactive shell execution remains available.");
+            } else if ("warn_fallback_sh".equals(termStatus)) {
+                add(checks, "terminal_pty", "warn", "Using /system/bin/sh fallback",
+                        "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + "); Bionic bash not installed yet, using /system/bin/sh fallback.",
+                        "Keep the app open for Phase 2 installation or run: pkg install bash");
+            } else {
+                add(checks, "terminal_pty", "error", "Terminal shell bridge missing",
+                        "Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + "); neither runtime/bin/bash nor usr/bin/bash exists.",
+                        "Run Repair or relaunch Antigravity to regenerate runtime/bin/bash.");
+            }
+
+            if (usrNode.isFile() && usrNpm.isFile()) {
+                add(checks, "node_toolchain", "ok", "Node.js & npm installed",
+                        "Both node and npm are available in $PREFIX/bin.", "");
+            } else if (usrNode.isFile()) {
+                add(checks, "node_toolchain", "warn", "npm missing (split package)",
+                        "Node.js is installed, but npm is missing.", "Run: pkg install npm");
+            } else {
+                add(checks, "node_toolchain", "warn", "Node.js toolchain not installed",
+                        "node and npm are not yet installed in $PREFIX/bin.",
+                        "Wait for Phase 2 installation or run: pkg install nodejs-lts npm");
+            }
+
             for (int i = 0; i < checks.length(); i++) {
                 String lv = checks.getJSONObject(i).optString("level");
                 if ("error".equals(lv)) error++;
@@ -159,6 +192,19 @@ public final class DoctorHandler {
             try { resp.put("ok", false); resp.put("error", e.getMessage()); } catch (Exception ignored) {}
         }
         return resp;
+    }
+
+    public static String probeTerminalShell(File runtimeBash, File prefixBash, File ptmx) {
+        if ((runtimeBash == null || !runtimeBash.isFile()) && (prefixBash == null || !prefixBash.isFile())) {
+            return "error_no_shell";
+        }
+        if (prefixBash == null || !prefixBash.isFile()) {
+            return "warn_fallback_sh";
+        }
+        if (ptmx == null || !ptmx.exists()) {
+            return "warn_ptmx";
+        }
+        return "ok";
     }
 
     /** Returns live agy-daemon PID if pidFile points to a matching /proc/<pid>/cmdline process, else -1. */

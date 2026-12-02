@@ -47,6 +47,17 @@ else
 fi
 "$PYTHON" -B "$ENV_DIR/scripts/make_manifest.py" --check "$DIST/env" \
     && ok "env manifest matches staged inputs" || bad "env manifest stale/missing"
+"$PYTHON" -B -c '
+import json, sys
+seed_src = {l.strip() for l in open(sys.argv[1], encoding="utf-8") if l.strip()}
+seed_dst = {l.strip() for l in open(sys.argv[2], encoding="utf-8") if l.strip()}
+manifest = json.load(open(sys.argv[3], encoding="utf-8"))
+m_seeds = set(manifest.get("seedPackages") or manifest.get("seed_packages") or [])
+assert {"nodejs-lts", "npm"} <= seed_src, f"src missing: {seed_src}"
+assert {"nodejs-lts", "npm"} <= seed_dst, f"dst missing: {seed_dst}"
+assert {"nodejs-lts", "npm"} <= m_seeds, f"manifest missing: {m_seeds}"
+' "$ENV_DIR/seed-packages.txt" "$DIST/env/seed-packages.txt" "$DIST/env/manifest.json" \
+    && ok "seed packages & manifest include nodejs-lts and npm" || bad "seed packages/manifest missing nodejs-lts or npm"
 
 # 3. bootstrap archive present and preserves symlinks
 TAR="$DIST/env/bootstrap/bootstrap.tar.gz"

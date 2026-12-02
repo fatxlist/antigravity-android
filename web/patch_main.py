@@ -370,42 +370,58 @@ def _inject_account_switcher(content):
 
 def _inject_any_file_attachments(content):
     """Expand composer accepted text/code extensions, raise text limit to 10MB, and relax MIME guard."""
-    if 'Text file size exceeds 10MB limit' in content and 'smali:"text/plain"' in content:
-        print("[web-patch] Any-file attachments already present in main.js")
-        return content, False
-
     patched = content
     changed = False
 
     ext_anchor = 'dart:"text/plain",scala:"text/plain",gradle:"text/plain"}'
-    extra_exts = (
-        'dart:"text/plain",scala:"text/plain",gradle:"text/plain",'
-        'log:"text/plain",ini:"text/plain",cfg:"text/plain",conf:"text/plain",'
-        'properties:"text/plain",env:"text/plain",diff:"text/plain",patch:"text/plain",'
-        'mk:"text/plain",cmake:"text/plain",groovy:"text/plain",smali:"text/plain",'
-        'pro:"text/plain",mdx:"text/plain",rst:"text/plain",tex:"text/plain",'
-        'fish:"text/plain",nix:"text/plain",zig:"text/plain",tf:"text/plain",'
-        'hcl:"text/plain",sol:"text/plain",bat:"text/plain",cmd:"text/plain",'
-        'tsv:"text/csv",lock:"text/plain",plist:"text/plain",svg:"image/svg+xml"}'
-    )
-    if ext_anchor in patched:
-        patched = patched.replace(ext_anchor, extra_exts, 1)
+    ext_idx = patched.find(ext_anchor)
+    if ext_idx != -1 and ('smali:"text/plain"' not in patched or 'md:"text/markdown"' not in patched):
+        obj_window = patched[max(0, ext_idx - 700) : ext_idx]
+        md_prefix = "" if 'md:"text/markdown"' in obj_window else 'md:"text/markdown",markdown:"text/markdown",'
+        extra_exts = (
+            'dart:"text/plain",scala:"text/plain",gradle:"text/plain",'
+            + md_prefix
+            + 'log:"text/plain",ini:"text/plain",cfg:"text/plain",conf:"text/plain",'
+            'properties:"text/plain",env:"text/plain",diff:"text/plain",patch:"text/plain",'
+            'mk:"text/plain",cmake:"text/plain",groovy:"text/plain",smali:"text/plain",'
+            'pro:"text/plain",mdx:"text/plain",rst:"text/plain",tex:"text/plain",'
+            'fish:"text/plain",nix:"text/plain",zig:"text/plain",tf:"text/plain",'
+            'hcl:"text/plain",sol:"text/plain",bat:"text/plain",cmd:"text/plain",'
+            'tsv:"text/csv",lock:"text/plain",plist:"text/plain",svg:"image/svg+xml"}'
+        )
+        patched = patched[:ext_idx] + extra_exts + patched[ext_idx + len(ext_anchor) :]
         changed = True
 
-    old_limit = 'p.size>1048576)d?.("Text file size exceeds 1MB limit"),h(Qg.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 1MB limit"))'
-    new_limit = 'p.size>10485760)d?.("Text file size exceeds 10MB limit"),h(Qg.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 10MB limit"))'
-    if old_limit in patched:
-        patched = patched.replace(old_limit, new_limit, 1)
-        changed = True
+    if 'Text file size exceeds 10MB limit' not in patched:
+        limit_re = re.compile(
+            rf'({IDENT_RE})\.size>1048576\)({IDENT_RE})\?\.\("Text file size exceeds 1MB limit"\),'
+            rf'({IDENT_RE})\(({IDENT_RE})\.VALIDATION_CHECK_FAILED,Error\("Text file size exceeds 1MB limit"\)\)'
+        )
+        patched, limit_count = limit_re.subn(
+            r'\1.size>10485760)\2?.("Text file size exceeds 10MB limit"),'
+            r'\3(\4.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 10MB limit"))',
+            patched,
+            count=1,
+        )
+        if limit_count:
+            changed = True
 
-    old_mime_guard = 'if(!g||g.get(q)===!0)return!1;p=BPa(p.name);'
-    new_mime_guard = 'if(!g||g.get(q)===!0||q==="text/plain"||q.startsWith("text/")||q==="application/json"||q==="application/octet-stream")return!1;p=BPa(p.name);'
-    if old_mime_guard in patched:
-        patched = patched.replace(old_mime_guard, new_mime_guard, 1)
-        changed = True
+    if '==="application/octet-stream"' not in patched:
+        mime_re = re.compile(
+            rf'if\(!({IDENT_RE})\|\|\1\.get\(({IDENT_RE})\)===!0\)return!1;({IDENT_RE})=({IDENT_RE})\(\3\.name\);'
+        )
+        patched, mime_count = mime_re.subn(
+            r'if(!\1||\1.get(\2)===!0||\2==="text/plain"||\2.startsWith("text/")||\2==="application/json"||\2==="application/octet-stream")return!1;\3=\4(\3.name);',
+            patched,
+            count=1,
+        )
+        if mime_count:
+            changed = True
 
     if changed:
         print("[web-patch] Patched composer any-file attachments (extra exts, 10MB text limit, text MIME pass-through)")
+    elif 'Text file size exceeds 10MB limit' in patched and 'smali:"text/plain"' in patched and '==="application/octet-stream"' in patched:
+        print("[web-patch] Any-file attachments already present in main.js")
     else:
         print("[web-patch] WARNING: composer any-file anchors not matched; skipping.", file=sys.stderr)
     return patched, changed

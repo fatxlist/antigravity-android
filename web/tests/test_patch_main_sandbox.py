@@ -118,5 +118,27 @@ class PluginAuthRedirectPatchTest(unittest.TestCase):
         self.assertEqual(patched2, ambig)
 
 
+class AnyFileAttachmentsPatchTest(unittest.TestCase):
+    ATTACH_UNPATCHED = (
+        'var exts={txt:"text/plain",dart:"text/plain",scala:"text/plain",gradle:"text/plain"};'
+        'function guard(fileObj,mimeVar){if(!fooMap||fooMap.get(mimeVar)===!0)return!1;fileObj=extFn(fileObj.name);return!0}'
+        'function check(fileObj){if(fileObj.size>1048576)errCb?.("Text file size exceeds 1MB limit"),logFn(enumObj.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 1MB limit"))}'
+    )
+
+    def test_patches_shifted_identifiers_and_adds_markdown(self):
+        patched, changed = patch_main._inject_any_file_attachments(self.ATTACH_UNPATCHED)
+        self.assertTrue(changed)
+        self.assertIn('md:"text/markdown"', patched)
+        self.assertIn('markdown:"text/markdown"', patched)
+        self.assertIn('smali:"text/plain"', patched)
+        self.assertIn('Text file size exceeds 10MB limit', patched)
+        self.assertIn('fileObj.size>10485760)errCb?.("Text file size exceeds 10MB limit"),logFn(enumObj.VALIDATION_CHECK_FAILED', patched)
+        self.assertIn('mimeVar==="application/octet-stream")return!1;fileObj=extFn(fileObj.name);', patched)
+
+        patched2, changed2 = patch_main._inject_any_file_attachments(patched)
+        self.assertFalse(changed2)
+        self.assertEqual(patched, patched2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

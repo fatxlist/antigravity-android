@@ -1,7 +1,6 @@
 package com.agy.ui.webview;
 
 import android.os.Build;
-import android.util.Log;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;

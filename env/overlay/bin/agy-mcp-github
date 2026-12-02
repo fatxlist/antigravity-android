@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+"""
+agy-mcp-github - Zero-dependency stdio MCP server for GitHub REST API v3.
+
+Resolves credentials via agy-plugin-env (or GH_TOKEN / GITHUB_TOKEN) without
+requiring Docker on Android.
+"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SERVER_NAME = "github"
+SERVER_VERSION = "1.0.0"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+DEFAULT_PROTOCOL_VERSION = "2024-11-05"
+GITHUB_API_BASE = "https://api.github.com"
+HTTP_TIMEOUT_SEC = 25.0
+MAX_RESPONSE_BYTES = 256 * 1024
+OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+ALLOWED_STATES = ("open", "closed", "all")
+
+
+def _truncate_text(text, max_bytes=MAX_RESPONSE_BYTES):
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= max_bytes:
+        return text
+    truncated = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return truncated + f"\n...[truncated {len(encoded) - max_bytes} bytes]"
+
+
+def _redact_secret(text, token):
+    if not text or not token:
+        return text
+    return str(text).replace(token, "[REDACTED]")
+
+
+def _validate_owner_repo(owner, repo):
+    o = str(owner or "").strip()
+    r = str(repo or "").strip()
+    if not OWNER_REPO_RE.fullmatch(o) or o in (".", ".."):
+        raise ValueError("Invalid repository owner")
+    if not OWNER_REPO_RE.fullmatch(r) or r in (".", ".."):
+        raise ValueError("Invalid repository name")
+    return o, r
+
+
+def _validate_pos_int(val, name, max_val=None):
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        raise ValueError(f"Invalid {name}: integer expected")
+    if n < 1:
+        raise ValueError(f"Invalid {name}: must be >= 1")
+    if max_val is not None and n > max_val:
+        n = max_val
+    return n
+
+
+def _validate_repo_path(raw_path):
+    p = str(raw_path or "").strip().lstrip("/")
+    if not p:
+        return ""
+    parts = [seg for seg in p.split("/") if seg]
+    for seg in parts:
+        if seg in (".", ".."):
+            raise ValueError("Invalid path traversal segment")
+    return "/".join(urllib.parse.quote(seg, safe="") for seg in parts)
+
+
+def _resolve_github_token(account=None):
+    env_tok = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if env_tok and not account:
+        return env_tok
+
+    plugin_env = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agy-plugin-env")
+    if not os.path.isfile(plugin_env):
+        prefix = os.environ.get("PREFIX", "").strip()
+        if prefix:
+            cand = os.path.join(prefix, "bin", "agy-plugin-env")
+            if os.path.isfile(cand):
+                plugin_env = cand
+
+    if os.path.isfile(plugin_env):
+        env = os.environ.copy()
+        env.pop("GH_TOKEN", None)
+        env.pop("GITHUB_TOKEN", None)
+        if account:
+            env["AGY_ACCOUNT"] = str(account).strip()
+        try:
+            proc = subprocess.run(
+                [sys.executable, plugin_env, "exec", "--", sys.executable, "-c",
+                 "import os; print(os.environ.get('GH_TOKEN',''))"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            if proc.returncode == 0:
+                tok = proc.stdout.strip()
+                if tok:
+                    return tok
+        except Exception:
+            pass
+
+    return env_tok
+
+
+def _github_request(method, path, payload=None, account=None, require_auth=False):
+    token = _resolve_github_token(account=account)
+    if require_auth and not token:
+        return {
+            "ok": False,
+            "error": "GitHub account not connected. Connect GitHub in Customizations -> Plugins -> GitHub (Local) or set GH_TOKEN.",
+        }
+
+    url = GITHUB_API_BASE.rstrip("/") + "/" + path.lstrip("/")
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"agy-mcp-github/{SERVER_VERSION}",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            truncated = len(raw) > MAX_RESPONSE_BYTES
+            text = raw[:MAX_RESPONSE_BYTES].decode("utf-8", errors="replace").strip()
+            parsed = json.loads(text) if text else {}
+            return {"ok": True, "status": resp.status, "data": parsed, "truncated": truncated}
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read(4096).decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        detail = _redact_secret(detail, token)
+        hint = ""
+        if e.code in (401, 403) and not token:
+            hint = " Connect GitHub in Customizations -> Plugins -> GitHub (Local) or set GH_TOKEN."
+        return {"ok": False, "status": e.code, "error": f"GitHub HTTP {e.code}: {detail or e.reason}.{hint}".strip()}
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": _redact_secret(f"GitHub request failed: {e.reason}", token)}
+    except Exception as e:
+        return {"ok": False, "error": _redact_secret(f"GitHub request error: {e}", token)}
+
+
+def _tool_get_me(args):
+    res = _github_request("GET", "/user", account=args.get("account"), require_auth=True)
+    if not res.get("ok"):
+        return res
+    u = res["data"]
+    return {
+        "ok": True,
+        "login": u.get("login"),
+        "name": u.get("name"),
+        "email": u.get("email"),
+        "html_url": u.get("html_url"),
+        "public_repos": u.get("public_repos"),
+    }
+
+
+def _tool_get_repo(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    res = _github_request("GET", f"/repos/{owner}/{repo}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    return {
+        "ok": True,
+        "full_name": d.get("full_name"),
+        "description": d.get("description"),
+        "private": d.get("private"),
+        "default_branch": d.get("default_branch"),
+        "stargazers_count": d.get("stargazers_count"),
+        "forks_count": d.get("forks_count"),
+        "open_issues_count": d.get("open_issues_count"),
+        "html_url": d.get("html_url"),
+    }
+
+
+def _tool_list_issues(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    state = str(args.get("state") or "open").strip().lower()
+    if state not in ALLOWED_STATES:
+        raise ValueError("state must be open, closed, or all")
+    per_page = _validate_pos_int(args.get("per_page", 30), "per_page", 100)
+    page = _validate_pos_int(args.get("page", 1), "page")
+    q = {"state": state, "per_page": str(per_page), "page": str(page)}
+    if args.get("labels"):
+        q["labels"] = str(args["labels"]).strip()
+    qs = urllib.parse.urlencode(q)
+    res = _github_request("GET", f"/repos/{owner}/{repo}/issues?{qs}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    items = []
+    for it in res["data"]:
+        if "pull_request" in it:
+            continue
+        items.append({
+            "number": it.get("number"),
+            "state": it.get("state"),
+            "title": it.get("title"),
+            "user": (it.get("user") or {}).get("login"),
+            "labels": [lb.get("name") for lb in (it.get("labels") or []) if isinstance(lb, dict)],
+            "comments": it.get("comments"),
+            "html_url": it.get("html_url"),
+            "updated_at": it.get("updated_at"),
+        })
+    return {"ok": True, "issues": items}
+
+
+def _tool_get_issue(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    num = _validate_pos_int(args.get("issue_number"), "issue_number")
+    res = _github_request("GET", f"/repos/{owner}/{repo}/issues/{num}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    out = {
+        "ok": True,
+        "number": d.get("number"),
+        "state": d.get("state"),
+        "title": d.get("title"),
+        "user": (d.get("user") or {}).get("login"),
+        "body": _truncate_text(d.get("body") or "", 64 * 1024),
+        "html_url": d.get("html_url"),
+    }
+    if args.get("include_comments"):
+        cres = _github_request("GET", f"/repos/{owner}/{repo}/issues/{num}/comments?per_page=30", account=args.get("account"))
+        if cres.get("ok"):
+            out["comments"] = [
+                {
+                    "user": (c.get("user") or {}).get("login"),
+                    "body": _truncate_text(c.get("body") or "", 8192),
+                    "created_at": c.get("created_at"),
+                }
+                for c in cres["data"]
+            ]
+    return out
+
+
+def _tool_create_issue(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("title is required")
+    payload = {"title": title}
+    if args.get("body") is not None:
+        payload["body"] = str(args["body"])
+    if isinstance(args.get("labels"), list):
+        payload["labels"] = [str(x) for x in args["labels"] if str(x).strip()]
+    res = _github_request("POST", f"/repos/{owner}/{repo}/issues", payload=payload, account=args.get("account"), require_auth=True)
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    return {"ok": True, "number": d.get("number"), "html_url": d.get("html_url"), "state": d.get("state")}
+
+
+def _tool_add_issue_comment(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    num = _validate_pos_int(args.get("issue_number"), "issue_number")
+    body = str(args.get("body") or "").strip()
+    if not body:
+        raise ValueError("body is required")
+    res = _github_request("POST", f"/repos/{owner}/{repo}/issues/{num}/comments", payload={"body": body}, account=args.get("account"), require_auth=True)
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    return {"ok": True, "id": d.get("id"), "html_url": d.get("html_url")}
+
+
+def _tool_list_pull_requests(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    state = str(args.get("state") or "open").strip().lower()
+    if state not in ALLOWED_STATES:
+        raise ValueError("state must be open, closed, or all")
+    per_page = _validate_pos_int(args.get("per_page", 30), "per_page", 100)
+    page = _validate_pos_int(args.get("page", 1), "page")
+    qs = urllib.parse.urlencode({"state": state, "per_page": str(per_page), "page": str(page)})
+    res = _github_request("GET", f"/repos/{owner}/{repo}/pulls?{qs}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    prs = [
+        {
+            "number": pr.get("number"),
+            "state": pr.get("state"),
+            "title": pr.get("title"),
+            "user": (pr.get("user") or {}).get("login"),
+            "head": (pr.get("head") or {}).get("ref"),
+            "base": (pr.get("base") or {}).get("ref"),
+            "draft": pr.get("draft"),
+            "html_url": pr.get("html_url"),
+        }
+        for pr in res["data"]
+    ]
+    return {"ok": True, "pull_requests": prs}
+
+
+def _tool_get_pull_request(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    num = _validate_pos_int(args.get("pull_number"), "pull_number")
+    res = _github_request("GET", f"/repos/{owner}/{repo}/pulls/{num}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    out = {
+        "ok": True,
+        "number": d.get("number"),
+        "state": d.get("state"),
+        "title": d.get("title"),
+        "user": (d.get("user") or {}).get("login"),
+        "head": (d.get("head") or {}).get("ref"),
+        "base": (d.get("base") or {}).get("ref"),
+        "mergeable": d.get("mergeable"),
+        "body": _truncate_text(d.get("body") or "", 64 * 1024),
+        "html_url": d.get("html_url"),
+    }
+    if args.get("include_files"):
+        fres = _github_request("GET", f"/repos/{owner}/{repo}/pulls/{num}/files?per_page=100", account=args.get("account"))
+        if fres.get("ok"):
+            out["files"] = [
+                {
+                    "filename": f.get("filename"),
+                    "status": f.get("status"),
+                    "additions": f.get("additions"),
+                    "deletions": f.get("deletions"),
+                }
+                for f in fres["data"]
+            ]
+    return out
+
+
+def _tool_create_pull_request(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    title = str(args.get("title") or "").strip()
+    head = str(args.get("head") or "").strip()
+    base = str(args.get("base") or "").strip()
+    if not title or not head or not base:
+        raise ValueError("title, head, and base are required")
+    payload = {"title": title, "head": head, "base": base, "draft": bool(args.get("draft", False))}
+    if args.get("body") is not None:
+        payload["body"] = str(args["body"])
+    res = _github_request("POST", f"/repos/{owner}/{repo}/pulls", payload=payload, account=args.get("account"), require_auth=True)
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    return {"ok": True, "number": d.get("number"), "html_url": d.get("html_url"), "state": d.get("state")}
+
+
+def _tool_get_file_contents(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    rel = _validate_repo_path(args.get("path"))
+    endpoint = f"/repos/{owner}/{repo}/contents" + (f"/{rel}" if rel else "")
+    if args.get("ref"):
+        endpoint += "?" + urllib.parse.urlencode({"ref": str(args["ref"]).strip()})
+    res = _github_request("GET", endpoint, account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    if isinstance(d, list):
+        return {
+            "ok": True,
+            "type": "dir",
+            "entries": [{"name": e.get("name"), "path": e.get("path"), "type": e.get("type"), "size": e.get("size")} for e in d],
+        }
+    content = d.get("content") or ""
+    if d.get("encoding") == "base64" and content:
+        raw_bytes = base64.b64decode(content.encode("ascii"), validate=False)
+        decoded = _truncate_text(raw_bytes.decode("utf-8", errors="replace"), 128 * 1024)
+    else:
+        decoded = _truncate_text(str(content), 128 * 1024)
+    return {"ok": True, "type": d.get("type", "file"), "path": d.get("path"), "sha": d.get("sha"), "content": decoded}
+
+
+def _tool_search_repositories(args):
+    query = str(args.get("query") or "").strip()
+    if not query:
+        raise ValueError("query is required")
+    per_page = _validate_pos_int(args.get("per_page", 20), "per_page", 100)
+    page = _validate_pos_int(args.get("page", 1), "page")
+    qs = urllib.parse.urlencode({"q": query, "per_page": str(per_page), "page": str(page)})
+    res = _github_request("GET", f"/search/repositories?{qs}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    d = res["data"]
+    return {
+        "ok": True,
+        "total_count": d.get("total_count"),
+        "items": [
+            {
+                "full_name": r.get("full_name"),
+                "description": r.get("description"),
+                "stargazers_count": r.get("stargazers_count"),
+                "html_url": r.get("html_url"),
+            }
+            for r in (d.get("items") or [])
+        ],
+    }
+
+
+def _tool_list_workflow_runs(args):
+    owner, repo = _validate_owner_repo(args.get("owner"), args.get("repo"))
+    per_page = _validate_pos_int(args.get("per_page", 15), "per_page", 100)
+    res = _github_request("GET", f"/repos/{owner}/{repo}/actions/runs?per_page={per_page}", account=args.get("account"))
+    if not res.get("ok"):
+        return res
+    runs = [
+        {
+            "id": r.get("id"),
+            "name": r.get("name"),
+            "status": r.get("status"),
+            "conclusion": r.get("conclusion"),
+            "head_branch": r.get("head_branch"),
+            "html_url": r.get("html_url"),
+            "created_at": r.get("created_at"),
+        }
+        for r in (res["data"].get("workflow_runs") or [])
+    ]
+    return {"ok": True, "workflow_runs": runs}
+
+
+def _schema(props, required=None):
+    all_props = dict(props)
+    all_props["account"] = {"type": "string", "description": "Optional GitHub plugin account name or label"}
+    out = {"type": "object", "properties": all_props}
+    if required:
+        out["required"] = required
+    return out
+
+
+_OWNER_REPO_PROPS = {
+    "owner": {"type": "string", "description": "Repository owner or organization"},
+    "repo": {"type": "string", "description": "Repository name"},
+}
+
+TOOLS = [
+    {"name": "github_get_me", "description": "Get authenticated GitHub user profile.", "inputSchema": _schema({})},
+    {"name": "github_get_repo", "description": "Get GitHub repository metadata.", "inputSchema": _schema(_OWNER_REPO_PROPS, ["owner", "repo"])},
+    {
+        "name": "github_list_issues",
+        "description": "List repository issues (excluding pull requests).",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "state": {"type": "string"}, "labels": {"type": "string"}, "per_page": {"type": "integer"}, "page": {"type": "integer"}}, ["owner", "repo"]),
+    },
+    {
+        "name": "github_get_issue",
+        "description": "Get issue details and optional comments.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "issue_number": {"type": "integer"}, "include_comments": {"type": "boolean"}}, ["owner", "repo", "issue_number"]),
+    },
+    {
+        "name": "github_create_issue",
+        "description": "Create a new GitHub issue.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "title": {"type": "string"}, "body": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}}, ["owner", "repo", "title"]),
+    },
+    {
+        "name": "github_add_issue_comment",
+        "description": "Add a comment to an issue or pull request.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "issue_number": {"type": "integer"}, "body": {"type": "string"}}, ["owner", "repo", "issue_number", "body"]),
+    },
+    {
+        "name": "github_list_pull_requests",
+        "description": "List pull requests in a repository.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "state": {"type": "string"}, "per_page": {"type": "integer"}, "page": {"type": "integer"}}, ["owner", "repo"]),
+    },
+    {
+        "name": "github_get_pull_request",
+        "description": "Get pull request details and optional changed files.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "pull_number": {"type": "integer"}, "include_files": {"type": "boolean"}}, ["owner", "repo", "pull_number"]),
+    },
+    {
+        "name": "github_create_pull_request",
+        "description": "Create a pull request.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "title": {"type": "string"}, "head": {"type": "string"}, "base": {"type": "string"}, "body": {"type": "string"}, "draft": {"type": "boolean"}}, ["owner", "repo", "title", "head", "base"]),
+    },
+    {
+        "name": "github_get_file_contents",
+        "description": "Read a file or list a directory in a repository.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "path": {"type": "string"}, "ref": {"type": "string"}}, ["owner", "repo", "path"]),
+    },
+    {
+        "name": "github_search_repositories",
+        "description": "Search GitHub repositories.",
+        "inputSchema": _schema({"query": {"type": "string"}, "per_page": {"type": "integer"}, "page": {"type": "integer"}}, ["query"]),
+    },
+    {
+        "name": "github_list_workflow_runs",
+        "description": "List recent GitHub Actions workflow runs.",
+        "inputSchema": _schema({**_OWNER_REPO_PROPS, "per_page": {"type": "integer"}}, ["owner", "repo"]),
+    },
+]
+
+TOOL_HANDLERS = {
+    "github_get_me": _tool_get_me,
+    "github_get_repo": _tool_get_repo,
+    "github_list_issues": _tool_list_issues,
+    "github_get_issue": _tool_get_issue,
+    "github_create_issue": _tool_create_issue,
+    "github_add_issue_comment": _tool_add_issue_comment,
+    "github_list_pull_requests": _tool_list_pull_requests,
+    "github_get_pull_request": _tool_get_pull_request,
+    "github_create_pull_request": _tool_create_pull_request,
+    "github_get_file_contents": _tool_get_file_contents,
+    "github_search_repositories": _tool_search_repositories,
+    "github_list_workflow_runs": _tool_list_workflow_runs,
+}
+
+
+def _rpc_result(req_id, result):
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _rpc_error(req_id, code, message, data=None):
+    err = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def handle_message(msg):
+    if not isinstance(msg, dict):
+        return _rpc_error(None, -32600, "Invalid Request")
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    is_notification = ("id" not in msg) or (isinstance(method, str) and method.startswith("notifications/"))
+    if not isinstance(method, str) or not method:
+        return None if is_notification else _rpc_error(req_id, -32600, "Missing method")
+    if method == "notifications/initialized" or method.startswith("notifications/"):
+        return None
+    if method == "initialize":
+        requested = params.get("protocolVersion") if isinstance(params, dict) else None
+        version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+        return _rpc_result(req_id, {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+        })
+    if method == "ping":
+        return _rpc_result(req_id, {})
+    if method == "tools/list":
+        return _rpc_result(req_id, {"tools": TOOLS})
+    if method == "tools/call":
+        if not isinstance(params, dict):
+            return _rpc_error(req_id, -32602, "Invalid params: object expected")
+        tool_name = params.get("name")
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return _rpc_error(req_id, -32602, "Invalid tool arguments: object expected")
+        handler = TOOL_HANDLERS.get(tool_name)
+        if handler is None:
+            return _rpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
+        try:
+            result = handler(arguments)
+            is_error = isinstance(result, dict) and (result.get("ok") is False)
+            return _rpc_result(req_id, {
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],
+                "isError": is_error,
+            })
+        except Exception as e:
+            return _rpc_result(req_id, {
+                "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(e)})}],
+                "isError": True,
+            })
+    if is_notification:
+        return None
+    return _rpc_error(req_id, -32601, f"Method not found: {method}")
+
+
+def serve_stdio(stdin=None, stdout=None):
+    in_stream = stdin if stdin is not None else sys.stdin
+    out_stream = stdout if stdout is not None else sys.stdout
+    while True:
+        line = in_stream.readline()
+        if not line:
+            break
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except json.JSONDecodeError as e:
+            out_stream.write(json.dumps(_rpc_error(None, -32700, f"Parse error: {e}"), ensure_ascii=False) + "\n")
+            out_stream.flush()
+            continue
+        resp = handle_message(msg)
+        if resp is not None:
+            out_stream.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            out_stream.flush()
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-v"):
+        print(f"{SERVER_NAME} {SERVER_VERSION}")
+        return 0
+    if len(sys.argv) > 1 and sys.argv[1] in ("--help", "-h"):
+        print("agy-mcp-github: Dockerless MCP stdio server for GitHub REST API.")
+        return 0
+    try:
+        serve_stdio()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
