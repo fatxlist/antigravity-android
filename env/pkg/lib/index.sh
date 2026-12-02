@@ -4,8 +4,8 @@
 
 # index_parse FILE -> TSV (see index.awk / pkg_core.py for columns)
 index_parse() {
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" index-parse "$1"
+    if _has_pkg_core; then
+        _pkg_core index-parse "$1"
         return $?
     fi
     awk -f "$PKG_LIB/index.awk" "$1"
@@ -15,16 +15,16 @@ index_parse() {
 index_rebuild() {
     [ -f "$1" ] || return 1
     local tsv="${1%.Packages}.tsv"
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" index-parse "$1" > "$tsv.tmp" && mv "$tsv.tmp" "$tsv"
+    if _has_pkg_core; then
+        _pkg_core index-parse "$1" > "$tsv.tmp" && mv "$tsv.tmp" "$tsv"
         return $?
     fi
     awk -f "$PKG_LIB/index.awk" "$1" > "$tsv"
 }
 
 index_rebuild_all() {
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" index-rebuild "$PKG_INDEX"
+    if _has_pkg_core; then
+        _pkg_core index-rebuild "$PKG_INDEX"
         return $?
     fi
     local f
@@ -39,8 +39,8 @@ index_tsvs() { ls "$PKG_INDEX"/repo.*.tsv 2>/dev/null; }
 # index_lookup NAME -> "repo.N<TAB>line" of the highest version (all repos)
 index_lookup() {
     local name="$1" tsv base line v best="" bestver=""
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" index-lookup "$PKG_INDEX" "$name"
+    if _has_pkg_core; then
+        _pkg_core index-lookup "$PKG_INDEX" "$name"
         return $?
     fi
     for tsv in $(index_tsvs); do
@@ -58,8 +58,8 @@ index_lookup() {
 # index_provider NAME -> "repo.N<TAB>line" of a package whose Provides has NAME
 index_provider() {
     local name="$1" tsv base line
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" index-provider "$PKG_INDEX" "$name"
+    if _has_pkg_core; then
+        _pkg_core index-provider "$PKG_INDEX" "$name"
         return $?
     fi
     for tsv in $(index_tsvs); do

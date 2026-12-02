@@ -898,29 +898,33 @@ function installTerminalTouchScroll(global, doc) {
       }, { once: true });
     }
 
-    if (typeof global.MutationObserver === 'function') {
-      var observer = new global.MutationObserver(function (mutations) {
-        if (scanFullDoc) return;
-        for (var i = 0; i < mutations.length; i++) {
-          var m = mutations[i];
-          if (m.addedNodes && m.addedNodes.length > 0) {
-            for (var j = 0; j < m.addedNodes.length; j++) {
-              var node = m.addedNodes[j];
-              if (!isPotentialTerminalSubtree(node)) continue;
-              if (pendingNodes.length >= 24) {
-                scanFullDoc = true;
-                pendingNodes.length = 0;
-                schedulePendingMarks();
-                return;
-              }
-              pendingNodes.push(node);
+    function onTermMutations(mutations) {
+      if (scanFullDoc) return;
+      for (var i = 0; i < mutations.length; i++) {
+        var m = mutations[i];
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          for (var j = 0; j < m.addedNodes.length; j++) {
+            var node = m.addedNodes[j];
+            if (!isPotentialTerminalSubtree(node)) continue;
+            if (pendingNodes.length >= 24) {
+              scanFullDoc = true;
+              pendingNodes.length = 0;
+              schedulePendingMarks();
+              return;
             }
+            pendingNodes.push(node);
           }
         }
-        if (pendingNodes.length > 0) {
-          schedulePendingMarks();
-        }
-      });
+      }
+      if (pendingNodes.length > 0) {
+        schedulePendingMarks();
+      }
+    }
+
+    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+      global.__AG_DOM_HUB__.subscribe(onTermMutations);
+    } else if (typeof global.MutationObserver === 'function') {
+      var observer = new global.MutationObserver(onTermMutations);
       var obsRoot = doc.body || doc.documentElement;
       if (obsRoot) {
         observer.observe(obsRoot, { childList: true, subtree: true });

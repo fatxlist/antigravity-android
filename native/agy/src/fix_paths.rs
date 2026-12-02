@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BINARY_PROBE_BYTES: usize = 8192;
+const MAX_REWRITE_BYTES: u64 = 4 * 1024 * 1024;
 const PREFIX_REGEX: &str = r"/data/(?:data|user/[0-9]+)/[^/\n]*/files/usr";
 const ENV_SHEBANG_REGEX: &str = r"^#! */usr/bin/env[ \t]+(?:-S[ \t]+)?([^ \t\r\n]+)";
 
@@ -19,6 +20,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Default)]
 pub struct FixOptions {
     pub dry_run: bool,
+    pub normalize_crlf: bool,
     pub targets: Vec<PathBuf>,
 }
 
@@ -33,9 +35,13 @@ pub fn run(args: &[String]) -> i32 {
                     opts.dry_run = true;
                     continue;
                 }
+                "--normalize-crlf" => {
+                    opts.normalize_crlf = true;
+                    continue;
+                }
                 "-h" | "--help" => {
                     println!(
-                        "Usage: agy-fix-paths [--dry-run] [PATH...]\n\n\
+                        "Usage: agy-fix-paths [--dry-run] [--normalize-crlf] [PATH...]\n\n\
                          Rewrite hardcoded Android app prefixes and line-1 /usr/bin/env shebangs to $PREFIX."
                     );
                     return 0;
@@ -82,7 +88,7 @@ pub fn execute_fix_paths(prefix: &Path, opts: &FixOptions) -> usize {
     let prefix_bytes = prefix.as_os_str().as_bytes();
     let finder_data = memmem::Finder::new(b"/data/");
 
-    let mut count = 0usize;
+    let mut files: Vec<PathBuf> = Vec::new();
     let mut stack: Vec<PathBuf> = opts.targets.iter().rev().cloned().collect();
 
     while let Some(path) = stack.pop() {
@@ -99,44 +105,91 @@ pub fn execute_fix_paths(prefix: &Path, opts: &FixOptions) -> usize {
                 Ok(rd) => rd,
                 Err(_) => continue,
             };
-            let mut children = Vec::new();
+            let mut dirs = Vec::new();
             for entry in entries.flatten() {
                 if let Ok(eft) = entry.file_type() {
-                    if !eft.is_symlink() && (eft.is_dir() || eft.is_file()) {
-                        children.push(entry.path());
+                    if eft.is_symlink() {
+                        continue;
+                    }
+                    if eft.is_dir() {
+                        dirs.push(entry.path());
+                    } else if eft.is_file() {
+                        files.push(entry.path());
                     }
                 }
             }
-            for child in children.into_iter().rev() {
+            for child in dirs.into_iter().rev() {
                 stack.push(child);
             }
             continue;
         }
-        if !ft.is_file() {
-            continue;
-        }
-
-        if process_file(&path, &meta, prefix_bytes, &re_prefix, &re_env, &finder_data, opts.dry_run) {
-            count += 1;
+        if ft.is_file() {
+            files.push(path);
         }
     }
 
-    count
+    if files.len() <= 32 {
+        return files
+            .iter()
+            .filter(|p| {
+                process_file(
+                    p,
+                    prefix_bytes,
+                    &re_prefix,
+                    &re_env,
+                    &finder_data,
+                    opts.dry_run,
+                    opts.normalize_crlf,
+                )
+            })
+            .count();
+    }
+
+    let workers = 4usize.min(files.len());
+    let next_idx = AtomicU64::new(0);
+    let total = AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed) as usize;
+                let Some(path) = files.get(idx) else { break };
+                if process_file(
+                    path,
+                    prefix_bytes,
+                    &re_prefix,
+                    &re_env,
+                    &finder_data,
+                    opts.dry_run,
+                    opts.normalize_crlf,
+                ) {
+                    total.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    total.load(Ordering::Relaxed) as usize
 }
 
 fn process_file(
     path: &Path,
-    meta: &fs::Metadata,
     prefix_bytes: &[u8],
     re_prefix: &Regex,
     re_env: &Regex,
     finder_data: &memmem::Finder<'_>,
     dry_run: bool,
+    normalize_crlf: bool,
 ) -> bool {
     let mut f = match File::open(path) {
         Ok(file) => file,
         Err(_) => return false,
     };
+    let meta = match f.metadata() {
+        Ok(m) => m,
+        Err(_) => return false,
+    };
+    if meta.len() > MAX_REWRITE_BYTES {
+        return false;
+    }
 
     // Read only the binary-probe header first so large ELFs/archives are skipped
     // without loading tens of megabytes into RAM.
@@ -162,10 +215,14 @@ fn process_file(
     if probe_len == BINARY_PROBE_BYTES && f.read_to_end(&mut data).is_err() {
         return false;
     }
+    if data.len() as u64 > MAX_REWRITE_BYTES {
+        return false;
+    }
 
     let has_shebang = data.starts_with(b"#!");
     let has_data = finder_data.find(&data).is_some();
-    if !has_shebang && !has_data {
+    let has_crlf = normalize_crlf && memmem::find(&data, b"\r\n").is_some();
+    if !has_shebang && !has_data && !has_crlf {
         return false;
     }
 
@@ -181,26 +238,51 @@ fn process_file(
             .find_iter(&data)
             .any(|m| m.as_bytes() != prefix_bytes);
 
-    if env_cap.is_none() && !has_stale_prefix {
+    if env_cap.is_none() && !has_stale_prefix && !has_crlf {
         return false;
     }
 
-    // Step 1: rewrite line-1 #!/usr/bin/env [-S] <interp> -> #!<prefix>/bin/<interp>
-    let after_env: Cow<'_, [u8]> = if let Some(cap) = env_cap {
-        let full = cap.get(0).unwrap();
-        let interp = cap.get(1).unwrap().as_bytes();
-        let mut buf = Vec::with_capacity(data.len() + prefix_bytes.len() + 8);
-        buf.extend_from_slice(b"#!");
-        buf.extend_from_slice(prefix_bytes);
-        buf.extend_from_slice(b"/bin/");
-        buf.extend_from_slice(interp);
-        buf.extend_from_slice(&data[full.end()..]);
-        Cow::Owned(buf)
+    // Step 1: optional CRLF normalization for scripts/configs
+    let after_crlf: Cow<'_, [u8]> = if has_crlf {
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        while i < data.len() {
+            if i + 1 < data.len() && data[i] == b'\r' && data[i + 1] == b'\n' {
+                out.push(b'\n');
+                i += 2;
+            } else {
+                out.push(data[i]);
+                i += 1;
+            }
+        }
+        Cow::Owned(out)
     } else {
         Cow::Borrowed(&data)
     };
 
-    // Step 2: rewrite stale /data/(data|user/<id>)/<pkg>/files/usr prefixes
+    let line1_end_crlf = memchr::memchr(b'\n', after_crlf.as_ref()).unwrap_or(after_crlf.len());
+    let env_cap_crlf = if has_shebang {
+        re_env.captures(&after_crlf[..line1_end_crlf])
+    } else {
+        None
+    };
+
+    // Step 2: rewrite line-1 #!/usr/bin/env [-S] <interp> -> #!<prefix>/bin/<interp>
+    let after_env: Cow<'_, [u8]> = if let Some(cap) = env_cap_crlf {
+        let full = cap.get(0).unwrap();
+        let interp = cap.get(1).unwrap().as_bytes();
+        let mut buf = Vec::with_capacity(after_crlf.len() + prefix_bytes.len() + 8);
+        buf.extend_from_slice(b"#!");
+        buf.extend_from_slice(prefix_bytes);
+        buf.extend_from_slice(b"/bin/");
+        buf.extend_from_slice(interp);
+        buf.extend_from_slice(&after_crlf[full.end()..]);
+        Cow::Owned(buf)
+    } else {
+        after_crlf
+    };
+
+    // Step 3: rewrite stale /data/(data|user/<id>)/<pkg>/files/usr prefixes
     let final_bytes: Cow<'_, [u8]> = if has_stale_prefix {
         replace_bytes_if_changed(re_prefix, after_env.as_ref(), prefix_bytes)
             .map(Cow::Owned)
@@ -218,7 +300,7 @@ fn process_file(
         return true;
     }
 
-    atomic_replace_preserving_meta(path, meta, final_bytes.as_ref())
+    atomic_replace_preserving_meta(path, &meta, final_bytes.as_ref())
 }
 
 fn replace_bytes_if_changed(re: &Regex, input: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
@@ -383,6 +465,7 @@ mod tests {
         // Dry run must count 4 files without changing anything
         let dry_opts = FixOptions {
             dry_run: true,
+            normalize_crlf: false,
             targets: vec![tree.clone()],
         };
         assert_eq!(execute_fix_paths(&prefix, &dry_opts), 4);
@@ -391,6 +474,7 @@ mod tests {
         // Real run
         let real_opts = FixOptions {
             dry_run: false,
+            normalize_crlf: false,
             targets: vec![tree.clone()],
         };
         assert_eq!(execute_fix_paths(&prefix, &real_opts), 4);
@@ -430,6 +514,7 @@ mod tests {
 
         let opts = FixOptions {
             dry_run: false,
+            normalize_crlf: false,
             targets: vec![prefix.clone()],
         };
         assert_eq!(execute_fix_paths(&prefix, &opts), 1);

@@ -158,7 +158,7 @@ install_cached_deb() {
     printf 'Selecting previously unselected package %s.\n' "$name"
     printf 'Preparing to unpack .../%s ...\n' "$(basename "$cache")"
     printf 'Unpacking %s (%s) ...\n' "$name" "$ver"
-    python3 -B "$PKG_LIB/pkg_core.py" stage-install \
+    _pkg_core stage-install \
         "$cache" "$PREFIX" "$PKG_DB" "$name" "$ver" "$arch" \
         --strip "${PKG_DEB_STRIP:-6}" \
         || die "$name: extract failed"
@@ -209,9 +209,9 @@ cmd_install() {
         return 0
     fi
 
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
+    if _has_pkg_core; then
         local plan_out
-        plan_out="$(python3 -B "$PKG_LIB/pkg_core.py" plan "$PKG_INDEX" "$PKG_DB" "$PKG_CACHE" "$PREFIX" "${to_install[@]}")" \
+        plan_out="$(_pkg_core plan "$PKG_INDEX" "$PKG_DB" "$PKG_CACHE" "$PREFIX" "${to_install[@]}")" \
             || die "dependency resolution failed; no packages were installed"
         if [ -z "$plan_out" ]; then
             printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n'
@@ -300,9 +300,9 @@ cmd_upgrade() {
     done
     printf 'Reading package lists... Done\n'
     printf 'Building dependency tree... Done\n'
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
+    if _has_pkg_core; then
         local plan_out
-        plan_out="$(python3 -B "$PKG_LIB/pkg_core.py" plan "$PKG_INDEX" "$PKG_DB" "$PKG_CACHE" "$PREFIX" --upgrade)" \
+        plan_out="$(_pkg_core plan "$PKG_INDEX" "$PKG_DB" "$PKG_CACHE" "$PREFIX" --upgrade)" \
             || die "upgrade planning failed"
         if [ -z "$plan_out" ]; then
             printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n'
@@ -398,8 +398,8 @@ cmd_remove() {
 # ---------------------------------------------------------------- queries
 cmd_list() {
     local pat="${1:-}" f
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" search "$PKG_INDEX" "$pat"
+    if _has_pkg_core; then
+        _pkg_core search "$PKG_INDEX" "$pat"
         return $?
     fi
     for f in $(index_files); do
@@ -428,8 +428,8 @@ cmd_info() {
 cmd_search() {
     [ "$#" -ge 1 ] || die "search: need a pattern"
     local pat="$1" f
-    if command -v python3 >/dev/null 2>&1 && [ -f "$PKG_LIB/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" search "$PKG_INDEX" "$pat"
+    if _has_pkg_core; then
+        _pkg_core search "$PKG_INDEX" "$pat"
         return $?
     fi
     for f in $(index_files); do

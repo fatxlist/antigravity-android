@@ -134,18 +134,34 @@ public final class CoreEventWatcher {
         if (safeLine == null || safeLine.isEmpty()) {
             return false;
         }
-        String lower = safeLine.toLowerCase(Locale.US);
-        if (lower.contains("[lse_compat]")) {
-            return lower.contains("fatal:") || lower.contains("error:");
+        if (containsIgnoreCase(safeLine, "[lse_compat]")) {
+            return containsIgnoreCase(safeLine, "fatal:") || containsIgnoreCase(safeLine, "error:");
         }
-        if ((lower.contains("sigill") || lower.contains("sigsegv"))
-                && (lower.contains("installing") || lower.contains("handler active"))) {
+        boolean hasSig = containsIgnoreCase(safeLine, "sigill") || containsIgnoreCase(safeLine, "sigsegv");
+        if (hasSig && (containsIgnoreCase(safeLine, "installing") || containsIgnoreCase(safeLine, "handler active"))) {
             return false;
         }
-        return lower.contains("panic:")
-                || lower.contains("fatal error:")
-                || lower.contains("sigsegv")
-                || lower.contains("sigill");
+        return containsIgnoreCase(safeLine, "panic:")
+                || containsIgnoreCase(safeLine, "fatal error:")
+                || hasSig;
+    }
+
+    private static boolean containsIgnoreCase(String haystack, String lowerNeedle) {
+        int needleLen = lowerNeedle.length();
+        int maxStart = haystack.length() - needleLen;
+        if (maxStart < 0) {
+            return false;
+        }
+        char firstLower = lowerNeedle.charAt(0);
+        char firstUpper = Character.toUpperCase(firstLower);
+        for (int i = 0; i <= maxStart; i++) {
+            char c = haystack.charAt(i);
+            if ((c == firstLower || c == firstUpper)
+                    && haystack.regionMatches(true, i, lowerNeedle, 0, needleLen)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void handleFatalError(String safeLine) {

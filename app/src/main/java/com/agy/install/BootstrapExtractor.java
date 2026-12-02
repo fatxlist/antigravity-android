@@ -27,6 +27,9 @@ public final class BootstrapExtractor {
 
     public static void extract(AssetManager assets, String asset, File prefix,
                                String expectedSha256, int expectedSymlinkCount) {
+        if (tryStreamExtract(assets, asset, prefix, expectedSha256, expectedSymlinkCount)) {
+            return;
+        }
         File tmp = null;
         try {
             tmp = File.createTempFile("bootstrap", ".tar", prefix);
@@ -174,6 +177,56 @@ public final class BootstrapExtractor {
             sb.append(Character.forDigit(b & 0xF, 16));
         }
         return sb.toString();
+    }
+
+    private static boolean tryStreamExtract(AssetManager assets, String asset, File prefix,
+                                            String expectedSha256, int expectedSymlinkCount) {
+        if (!new File(EnvPaths.TOYBOX).isFile()) {
+            return false;
+        }
+        try {
+            MessageDigest digest = expectedSha256 != null ? MessageDigest.getInstance("SHA-256") : null;
+            try (InputStream raw = assets.open(asset);
+                 java.io.PushbackInputStream pb = new java.io.PushbackInputStream(raw, 2)) {
+                byte[] magic = new byte[2];
+                int n = IoUtil.readFully(pb, magic);
+                boolean gzip = n == 2 && (magic[0] & 0xff) == 0x1f && (magic[1] & 0xff) == 0x8b;
+                if (n > 0) {
+                    pb.unread(magic, 0, n);
+                }
+                InputStream stream = digest != null ? new java.security.DigestInputStream(pb, digest) : pb;
+                if (!TarRunner.streamToyboxTar(stream, prefix, gzip)) {
+                    cleanPrefixExcept(prefix, null);
+                    return false;
+                }
+            }
+            if (digest != null) {
+                byte[] hash = digest.digest();
+                StringBuilder sb = new StringBuilder(hash.length * 2);
+                for (byte b : hash) {
+                    sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                    sb.append(Character.forDigit(b & 0xF, 16));
+                }
+                String actual = sb.toString();
+                if (!expectedSha256.equals(actual)) {
+                    cleanPrefixExcept(prefix, null);
+                    throw new IllegalStateException("bootstrap sha256 mismatch: got " + actual
+                            + " want " + expectedSha256);
+                }
+            }
+            if (new File(prefix, "bin").isDirectory() && countSymlinks(prefix) >= expectedSymlinkCount) {
+                verifyRequiredFiles(prefix, expectedSymlinkCount);
+                Log.i(TAG, "bootstrap stream-extracted with toybox tar");
+                return true;
+            }
+            cleanPrefixExcept(prefix, null);
+        } catch (IllegalStateException ise) {
+            throw ise;
+        } catch (Exception e) {
+            Log.w(TAG, "stream bootstrap extract fallback to temp file: " + e.getMessage());
+            cleanPrefixExcept(prefix, null);
+        }
+        return false;
     }
 
     private static boolean isGzip(File file) {

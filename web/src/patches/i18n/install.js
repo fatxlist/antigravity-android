@@ -82,10 +82,11 @@ if (!global.__AG_I18N_INSTALLED__) {
     if (targetLoc === 'en') return raw;
     var dict = getDict(targetLoc);
     if (!dict) return raw;
+    var trimmed = raw.trim();
+    if (!trimmed || !Object.prototype.hasOwnProperty.call(dict, trimmed)) return raw;
+    if (trimmed === raw) return dict[trimmed];
     var m = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
-    if (!m || !m[2]) return raw;
-    var hit = Object.prototype.hasOwnProperty.call(dict, m[2]) ? dict[m[2]] : null;
-    return hit ? (m[1] + hit + m[3]) : raw;
+    return (m && m[2]) ? (m[1] + dict[trimmed] + m[3]) : dict[trimmed];
   }
 
   function isSkippedNode(node) {
@@ -93,6 +94,15 @@ if (!global.__AG_I18N_INSTALLED__) {
     if (!el || !el.closest) return false;
     if (el.closest(CHROME_OVERRIDE_SELECTOR)) return false;
     return Boolean(el.closest(SKIP_SELECTOR));
+  }
+
+  function isSkippedElementSelf(el) {
+    if (!el) return false;
+    if (el.matches) {
+      if (el.matches(CHROME_OVERRIDE_SELECTOR)) return false;
+      return Boolean(el.matches(SKIP_SELECTOR));
+    }
+    return isSkippedNode(el);
   }
 
   function translateElementAttrs(el, loc) {
@@ -124,10 +134,10 @@ if (!global.__AG_I18N_INSTALLED__) {
     }
   }
 
-  function walkAndTranslate(root, loc) {
+  function walkAndTranslate(root, loc, ancestorChecked) {
     if (!root) return;
     if (root.nodeType === 3) {
-      if (isSkippedNode(root)) return;
+      if (!ancestorChecked && isSkippedNode(root)) return;
       if (visitedNodes && visitedNodes.has(root)) return;
       if (visitedNodes) visitedNodes.add(root);
       var cur = root.nodeValue || '';
@@ -146,7 +156,7 @@ if (!global.__AG_I18N_INSTALLED__) {
       return;
     }
     if (root.nodeType !== 1) return;
-    if (isSkippedNode(root)) return;
+    if (ancestorChecked ? isSkippedElementSelf(root) : isSkippedNode(root)) return;
     translateElementAttrs(root, loc);
     var children = root.childNodes || root.children;
     if (!root.childNodes && (!children || children.length === 0) && typeof root.textContent === 'string' && root.textContent) {
@@ -169,7 +179,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     }
     if (!children) return;
     for (var i = 0; i < children.length; i++) {
-      walkAndTranslate(children[i], loc);
+      walkAndTranslate(children[i], loc, true);
     }
   }
 
@@ -177,37 +187,69 @@ if (!global.__AG_I18N_INSTALLED__) {
     var doc = global.document;
     var target = root || (doc && doc.body);
     if (!target) return;
-    walkAndTranslate(target, currentLocale);
+    walkAndTranslate(target, currentLocale, false);
+  }
+
+  var pendingRoots = [];
+  var observerUnsub = null;
+
+  function onMutations(mutations) {
+    if (currentLocale === 'en') return;
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (!m || isSkippedNode(m.target)) continue;
+      var added = m.addedNodes;
+      if (added && added.length) {
+        for (var j = 0; j < added.length; j++) {
+          var n = added[j];
+          if (n && (n.nodeType === 1 || n.nodeType === 3)) {
+            pendingRoots.push(n);
+          }
+        }
+      } else if (m.target && m.target.nodeType === 1) {
+        pendingRoots.push(m.target);
+      }
+    }
+    if (!pendingRoots.length || scanTimer) return;
+    scanTimer = setTimeout(function () {
+      scanTimer = 0;
+      var batch = pendingRoots.slice();
+      pendingRoots.length = 0;
+      if (batch.length > 64) {
+        var doc = global.document;
+        if (doc && doc.body) applyTranslations(doc.body);
+        return;
+      }
+      for (var k = 0; k < batch.length; k++) {
+        walkAndTranslate(batch[k], currentLocale, false);
+      }
+    }, 120);
   }
 
   function ensureObserver() {
     var doc = global.document;
     if (currentLocale === 'en') {
+      if (observerUnsub) {
+        try { observerUnsub(); } catch (_) {}
+        observerUnsub = null;
+      }
       if (observer) {
         try { observer.disconnect(); } catch (_) {}
         observer = null;
       }
+      pendingRoots.length = 0;
       return;
     }
-    if (observer || typeof global.MutationObserver !== 'function' || !doc) return;
+    if (observer || observerUnsub || !doc) return;
+    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+      observerUnsub = global.__AG_DOM_HUB__.subscribe(onMutations);
+      return;
+    }
+    if (typeof global.MutationObserver !== 'function') return;
     var root = doc.body || doc.documentElement;
     if (!root) return;
     try {
-      observer = new global.MutationObserver(function (mutations) {
-        if (currentLocale === 'en') return;
-        var hasRelevant = false;
-        for (var i = 0; i < mutations.length; i++) {
-          if (!isSkippedNode(mutations[i].target)) {
-            hasRelevant = true;
-            break;
-          }
-        }
-        if (!hasRelevant || scanTimer) return;
-        scanTimer = setTimeout(function () {
-          scanTimer = 0;
-          applyTranslations(doc.body);
-        }, 120);
-      });
+      observer = new global.MutationObserver(onMutations);
       observer.observe(root, { childList: true, subtree: true });
     } catch (_) {}
   }

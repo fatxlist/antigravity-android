@@ -1,20 +1,27 @@
 use crate::cloud_proxy::anthropic::{build_anthropic_request, translate_unary, AnthropicStreamTranslator, ANTHROPIC_VERSION};
 use crate::cloud_proxy::catalog::{inject_catalogue, inject_orchestrator_roles, SlotTable};
 use crate::cloud_proxy::config::{normalize_endpoint_url, ConfigLoader, ConnectionConfig, ExternalModelsConfig, Protocol};
-use crate::cloud_proxy::http_io::{read_http_request, write_json, write_sse_event, write_sse_headers, HttpRequest};
+use crate::cloud_proxy::http_io::{read_http_request_from_reader, write_json, write_json_conn, write_sse_event, write_sse_headers, HttpRequest};
 use crate::cloud_proxy::translate::{build_openai_request, extract_tool_schemas, floor_char_boundary, StreamTranslator, ToolSchemas};
 use crate::cloud_proxy::ProxyArgs;
+use memchr::memmem;
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-const CLOUDCODE_DAILY: &str = "https://daily-cloudcode-pa.googleapis.com";
-const CLOUDCODE_PROD: &str = "https://cloudcode-pa.googleapis.com";
+// Never fall back to prod cloudcode-pa.googleapis.com: it lacks Antigravity daily models and returns 429.
+pub const CLOUDCODE_DAILY: &str = "https://daily-cloudcode-pa.googleapis.com";
 const MAX_ACTIVE_CONNS: usize = 64;
 const CONNECT_RETRIES: usize = 3;
+const CLOUDCODE_TRANSPORT_RETRIES: usize = 2;
+
+pub fn resolve_cloudcode_upstream(override_url: Option<&str>) -> &str {
+    override_url.unwrap_or(CLOUDCODE_DAILY)
+}
 
 pub fn is_retryable_status(code: u16) -> bool {
     matches!(code, 429 | 502 | 503)
@@ -82,30 +89,12 @@ struct ProxyState {
     slots: Mutex<SlotTable>,
     agent: ureq::Agent,
     upstream_override: Option<String>,
-    preferred_upstream: RwLock<String>,
     active_conns: AtomicUsize,
 }
 
 impl ProxyState {
-    fn upstreams(&self) -> Vec<String> {
-        if let Some(ref ov) = self.upstream_override {
-            return vec![ov.clone()];
-        }
-        let pref = self.preferred_upstream.read().map(|g| g.clone()).unwrap_or_else(|_| CLOUDCODE_DAILY.to_string());
-        if pref == CLOUDCODE_PROD {
-            vec![CLOUDCODE_PROD.to_string(), CLOUDCODE_DAILY.to_string()]
-        } else {
-            vec![CLOUDCODE_DAILY.to_string(), CLOUDCODE_PROD.to_string()]
-        }
-    }
-
-    fn set_preferred(&self, url: &str) {
-        if self.upstream_override.is_some() {
-            return;
-        }
-        if let Ok(mut w) = self.preferred_upstream.write() {
-            *w = url.to_string();
-        }
+    fn upstream(&self) -> &str {
+        resolve_cloudcode_upstream(self.upstream_override.as_deref())
     }
 }
 
@@ -113,8 +102,12 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", args.port))
         .map_err(|e| format!("bind 127.0.0.1:{} failed: {e}", args.port))?;
 
+    // Disable idle pooling: ureq does not retry POST-with-body on closed/stale pooled sockets.
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
+        .timeout_write(Duration::from_secs(30))
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
         .redirects(0)
         .build();
 
@@ -123,9 +116,37 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         slots: Mutex::new(SlotTable::load(args.slots_path)),
         agent,
         upstream_override: args.upstream_override,
-        preferred_upstream: RwLock::new(CLOUDCODE_DAILY.to_string()),
         active_conns: AtomicUsize::new(0),
     });
+
+    const WORKER_THREADS: usize = 16;
+    let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
+        Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+
+    for _ in 0..WORKER_THREADS {
+        let q = Arc::clone(&queue);
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || loop {
+            let mut stream = {
+                let (lock, cv) = &*q;
+                let mut guard = match lock.lock() {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+                while guard.is_empty() {
+                    guard = match cv.wait(guard) {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                }
+                guard.pop_front().unwrap()
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+            let _ = stream.set_nodelay(true);
+            handle_connection(&st, &mut stream);
+            st.active_conns.fetch_sub(1, Ordering::Relaxed);
+        });
+    }
 
     for incoming in listener.incoming() {
         let Ok(mut stream) = incoming else { continue };
@@ -135,62 +156,96 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             continue;
         }
         state.active_conns.fetch_add(1, Ordering::Relaxed);
-        let st = Arc::clone(&state);
-        std::thread::spawn(move || {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-            let _ = stream.set_nodelay(true);
-            handle_connection(&st, &mut stream);
-            st.active_conns.fetch_sub(1, Ordering::Relaxed);
-        });
+        let (lock, cv) = &*queue;
+        if let Ok(mut guard) = lock.lock() {
+            guard.push_back(stream);
+            cv.notify_one();
+        } else {
+            state.active_conns.fetch_sub(1, Ordering::Relaxed);
+        }
     }
     Ok(())
 }
 
-fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
-    let req = match read_http_request(stream) {
-        Ok(r) => r,
-        Err((code, msg)) => {
-            let body = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
-            write_json(stream, code, &body);
-            return;
-        }
-    };
-
-    let path_only = req.path.split('?').next().unwrap_or(&req.path);
-    if req.method == "GET" && path_only == "/healthz" {
-        write_json(stream, 200, b"{\"ok\":true}");
-        return;
-    }
-
-    if req.method == "POST" {
-        match path_only {
-            "/v1internal:fetchAvailableModels" => {
-                handle_metadata_rewrite(state, stream, &req, |doc, cfg, slots| {
-                    inject_catalogue(doc, cfg, slots);
-                });
-                return;
-            }
-            "/v1internal:listExperiments" => {
-                handle_metadata_rewrite(state, stream, &req, |doc, cfg, _| {
-                    inject_orchestrator_roles(doc, cfg);
-                });
-                return;
-            }
-            "/v1internal:streamGenerateContent" | "/v1internal:generateContent" => {
-                if let Some((model_id, envelope)) = parse_external_model_envelope(&req.body) {
-                    let is_stream = path_only.ends_with("streamGenerateContent");
-                    handle_external_generate(state, stream, &model_id, &envelope, is_stream);
-                    return;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    handle_passthrough(state, stream, &req);
+fn wants_keep_alive(req: &HttpRequest) -> bool {
+    !req.header("connection")
+        .map(|v| v.to_ascii_lowercase().contains("close"))
+        .unwrap_or(false)
 }
 
-fn parse_external_model_envelope(body: &[u8]) -> Option<(String, Value)> {
+fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
+    const MAX_KEEPALIVE_REQS: usize = 64;
+    let raw_stream = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::new(raw_stream);
+
+    for req_idx in 0..MAX_KEEPALIVE_REQS {
+        let req = match read_http_request_from_reader(&mut reader) {
+            Ok(r) => r,
+            Err((code, msg)) => {
+                if req_idx == 0 || msg != "unexpected EOF" {
+                    let body = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
+                    write_json(stream, code, &body);
+                }
+                return;
+            }
+        };
+
+        let keep_alive = wants_keep_alive(&req) && req_idx + 1 < MAX_KEEPALIVE_REQS;
+        let path_only = req.path.split('?').next().unwrap_or(&req.path);
+        if req.method == "GET" && path_only == "/healthz" {
+            write_json_conn(stream, 200, b"{\"ok\":true}", keep_alive);
+            if !keep_alive {
+                return;
+            }
+            continue;
+        }
+
+        if req.method == "POST" {
+            match path_only {
+                "/v1internal:fetchAvailableModels" => {
+                    handle_metadata_rewrite(state, stream, &req, keep_alive, |doc, cfg, slots| {
+                        inject_catalogue(doc, cfg, slots);
+                    });
+                    if !keep_alive {
+                        return;
+                    }
+                    continue;
+                }
+                "/v1internal:listExperiments" => {
+                    handle_metadata_rewrite(state, stream, &req, keep_alive, |doc, cfg, _| {
+                        inject_orchestrator_roles(doc, cfg);
+                    });
+                    if !keep_alive {
+                        return;
+                    }
+                    continue;
+                }
+                "/v1internal:streamGenerateContent" | "/v1internal:generateContent" => {
+                    if let Some((model_id, envelope)) = parse_external_model_envelope(&req.body) {
+                        let is_stream = path_only.ends_with("streamGenerateContent");
+                        let ka = if is_stream { false } else { keep_alive };
+                        handle_external_generate(state, stream, &model_id, &envelope, is_stream, ka);
+                        if !ka {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        handle_passthrough(state, stream, &req);
+        return;
+    }
+}
+
+pub fn parse_external_model_envelope(body: &[u8]) -> Option<(String, Value)> {
+    // Fast zero-allocation bypass for standard Gemini passthrough payloads (up to 32 MiB).
+    memmem::find(body, b"agy-ext-")?;
     let doc: Value = serde_json::from_slice(body).ok()?;
     let model = doc.get("model").and_then(Value::as_str)?;
     if model.starts_with("agy-ext-") {
@@ -216,6 +271,7 @@ fn handle_external_generate(
     model_id: &str,
     envelope: &Value,
     is_stream: bool,
+    keep_alive: bool,
 ) {
     let cfg = state.config_loader.load();
     let Some(conn) = find_connection(&cfg, model_id) else {
@@ -223,7 +279,7 @@ fn handle_external_generate(
             "error": { "code": 400, "message": format!("External model '{model_id}' is disabled or missing"), "status": "FAILED_PRECONDITION" }
         }))
         .unwrap_or_default();
-        write_json(stream, 400, &err);
+        write_json_conn(stream, 400, &err, keep_alive);
         return;
     };
 
@@ -231,7 +287,7 @@ fn handle_external_generate(
         Ok(u) => u,
         Err(msg) => {
             let err = serde_json::to_vec(&json!({ "error": { "code": 400, "message": msg } })).unwrap_or_default();
-            write_json(stream, 400, &err);
+            write_json_conn(stream, 400, &err, keep_alive);
             return;
         }
     };
@@ -247,7 +303,7 @@ fn handle_external_generate(
         Ok(p) => p,
         Err(msg) => {
             let err = serde_json::to_vec(&json!({ "error": { "code": 400, "message": msg } })).unwrap_or_default();
-            write_json(stream, 400, &err);
+            write_json_conn(stream, 400, &err, keep_alive);
             return;
         }
     };
@@ -296,7 +352,7 @@ fn handle_external_generate(
                     }
                 }))
                 .unwrap_or_default();
-                write_json(stream, code, &err);
+                write_json_conn(stream, code, &err, keep_alive);
                 return;
             }
             Err(ureq::Error::Transport(t)) => {
@@ -318,7 +374,7 @@ fn handle_external_generate(
             }
         }))
         .unwrap_or_default();
-        write_json(stream, last_status, &err);
+        write_json_conn(stream, last_status, &err, keep_alive);
         return;
     };
 
@@ -346,14 +402,14 @@ fn handle_external_generate(
                 .first()
                 .and_then(|e| serde_json::to_vec(e).ok())
                 .unwrap_or_else(|| b"{}".to_vec());
-            write_json(stream, 200, &body);
+            write_json_conn(stream, 200, &body, keep_alive);
         } else {
             let msg = extract_readable_error(&text);
             let err = serde_json::to_vec(&json!({
                 "error": { "code": 502, "message": format!("Invalid upstream JSON: {msg}"), "status": "INTERNAL" }
             }))
             .unwrap_or_default();
-            write_json(stream, 502, &err);
+            write_json_conn(stream, 502, &err, keep_alive);
         }
         return;
     }
@@ -449,12 +505,11 @@ fn forward_to_cloudcode(
     req: &HttpRequest,
     strip_accept_encoding: bool,
 ) -> Result<(ureq::Response, String), String> {
-    let upstreams = state.upstreams();
-    let mut last_resp: Option<(ureq::Response, String)> = None;
+    let base = state.upstream();
+    let url = format!("{base}{}", req.path);
     let mut last_err = String::new();
 
-    for (idx, base) in upstreams.iter().enumerate() {
-        let url = format!("{base}{}", req.path);
+    for attempt in 0..CLOUDCODE_TRANSPORT_RETRIES {
         let mut out = state.agent.request(&req.method, &url);
         for (k, v) in &req.headers {
             let lk = k.to_ascii_lowercase();
@@ -474,39 +529,35 @@ fn forward_to_cloudcode(
         };
 
         match res {
-            Ok(r) => {
-                state.set_preferred(base);
-                return Ok((r, base.clone()));
-            }
-            Err(ureq::Error::Status(code, r)) => {
-                let should_retry = idx + 1 < upstreams.len() && (code == 401 || code == 403 || code == 404 || code >= 500);
-                if should_retry {
-                    last_resp = Some((r, base.clone()));
-                    continue;
-                }
-                return Ok((r, base.clone()));
+            Ok(r) | Err(ureq::Error::Status(_, r)) => {
+                return Ok((r, base.to_string()));
             }
             Err(ureq::Error::Transport(t)) => {
                 last_err = t.to_string();
+                if attempt + 1 < CLOUDCODE_TRANSPORT_RETRIES {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
             }
         }
     }
 
-    if let Some(r) = last_resp {
-        return Ok(r);
-    }
     Err(last_err)
 }
 
-fn handle_metadata_rewrite<F>(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequest, mutate: F)
-where
+fn handle_metadata_rewrite<F>(
+    state: &ProxyState,
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    keep_alive: bool,
+    mutate: F,
+) where
     F: FnOnce(&mut Value, &ExternalModelsConfig, &mut SlotTable),
 {
     let (resp, _) = match forward_to_cloudcode(state, req, true) {
         Ok(r) => r,
         Err(e) => {
             let err = serde_json::to_vec(&json!({ "error": format!("upstream error: {e}") })).unwrap_or_default();
-            write_json(stream, 502, &err);
+            write_json_conn(stream, 502, &err, keep_alive);
             return;
         }
     };
@@ -516,7 +567,7 @@ where
     let _ = resp.into_reader().take(8 * 1024 * 1024).read_to_end(&mut raw);
 
     if status != 200 {
-        write_json(stream, status, &raw);
+        write_json_conn(stream, status, &raw, keep_alive);
         return;
     }
 
@@ -526,11 +577,11 @@ where
             mutate(&mut doc, &cfg, &mut slots);
         }
         if let Ok(out) = serde_json::to_vec(&doc) {
-            write_json(stream, 200, &out);
+            write_json_conn(stream, 200, &out, keep_alive);
             return;
         }
     }
-    write_json(stream, 200, &raw);
+    write_json_conn(stream, 200, &raw, keep_alive);
 }
 
 fn handle_passthrough(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequest) {
@@ -574,5 +625,89 @@ fn handle_passthrough(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequ
             }
             Err(_) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn resolve_upstream_pins_daily_unless_overridden() {
+        assert_eq!(resolve_cloudcode_upstream(None), CLOUDCODE_DAILY);
+        assert_eq!(
+            resolve_cloudcode_upstream(Some("http://127.0.0.1:9999")),
+            "http://127.0.0.1:9999"
+        );
+    }
+
+    #[test]
+    fn forward_retries_transport_on_same_upstream_and_preserves_http_status() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let server_thread = std::thread::spawn(move || {
+            // Conn 1: drop immediately to simulate stale/EOF socket -> Transport error
+            if let Ok((s1, _)) = listener.accept() {
+                drop(s1);
+            }
+            // Conn 2: read request, reply 200 OK
+            if let Ok((mut s2, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s2.read(&mut buf);
+                let _ = s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                let _ = s2.flush();
+            }
+            // Conn 3: read request, reply 429 Too Many Requests
+            if let Ok((mut s3, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s3.read(&mut buf);
+                let _ = s3.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                let _ = s3.flush();
+            }
+        });
+
+        let uniq = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir();
+        let state = ProxyState {
+            config_loader: ConfigLoader::new(tmp.join(format!("agy_srv_cfg_{uniq}.json"))),
+            slots: Mutex::new(SlotTable::load(tmp.join(format!("agy_srv_slots_{uniq}.json")))),
+            agent: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .max_idle_connections(0)
+                .max_idle_connections_per_host(0)
+                .redirects(0)
+                .build(),
+            upstream_override: Some(base_url.clone()),
+            active_conns: AtomicUsize::new(0),
+        };
+
+        let req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/v1internal:fetchAvailableModels".to_string(),
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: b"{}".to_vec(),
+        };
+
+        let (resp1, used1) = forward_to_cloudcode(&state, &req, true).expect("transport retry should succeed");
+        assert_eq!(resp1.status(), 200);
+        assert_eq!(used1, base_url);
+
+        let (resp2, used2) = forward_to_cloudcode(&state, &req, true).expect("429 should be returned directly");
+        assert_eq!(resp2.status(), 429);
+        assert_eq!(used2, base_url);
+
+        let _ = server_thread.join();
+    }
+
+    #[test]
+    fn parse_external_model_envelope_fast_rejects_non_external_and_accepts_external() {
+        assert!(parse_external_model_envelope(b"not json at all").is_none());
+        assert!(parse_external_model_envelope(br#"{"model":"gemini-4-neon","request":{}}"#).is_none());
+        let (id, val) = parse_external_model_envelope(br#"{"model":"agy-ext-ds","request":{"x":1}}"#).unwrap();
+        assert_eq!(id, "agy-ext-ds");
+        assert_eq!(val["request"]["x"], 1);
     }
 }

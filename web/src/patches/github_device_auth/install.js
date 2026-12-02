@@ -807,20 +807,23 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
         }
       });
     }
-    if (typeof MutationObserver === 'function') {
+    function onMutations(mutations) {
+      if (!document.querySelector('section[aria-label="Accounts"]')) return;
+      for (var i = 0; i < mutations.length; i++) {
+        var mt = mutations[i].target;
+        if (mt && mt.closest && mt.closest('[data-testid="conversation-view"]')) continue;
+        if (!isInsideOurUi(mt)) {
+          scheduleScan();
+          return;
+        }
+      }
+    }
+    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+      global.__AG_DOM_HUB__.subscribe(onMutations, { attributes: true });
+    } else if (typeof MutationObserver === 'function') {
       var target = document.body || document.documentElement;
       if (target) {
-        var obs = new MutationObserver(function (mutations) {
-          if (!document.querySelector('section[aria-label="Accounts"]')) return;
-          for (var i = 0; i < mutations.length; i++) {
-            var mt = mutations[i].target;
-            if (mt && mt.closest && mt.closest('[data-testid="conversation-view"]')) continue;
-            if (!isInsideOurUi(mt)) {
-              scheduleScan();
-              return;
-            }
-          }
-        });
+        var obs = new MutationObserver(onMutations);
         obs.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
       }
     }

@@ -330,6 +330,14 @@ public final class UnitTests {
             checkEquals("daemon SSL_CERT_FILE set", cert.getAbsolutePath(), env.get("SSL_CERT_FILE"));
             checkEquals("daemon AGY_APPLICATION_ID set", "com.agy.dev", env.get("AGY_APPLICATION_ID"));
             checkEquals("daemon AGY_GATEWAY_PORT set", "45161", env.get("AGY_GATEWAY_PORT"));
+
+            File agyBin = new File(usrBin, "agy");
+            agyBin.createNewFile();
+            agyBin.setExecutable(true, false);
+            String[] nativeCmd = CoreServerService.buildDaemonCommand(tmpFiles, "start");
+            checkEquals("daemon prefers native agy when executable", agyBin.getAbsolutePath(), nativeCmd[0]);
+            checkEquals("daemon subcommand passed to agy", "daemon", nativeCmd[1]);
+            checkEquals("daemon action passed to agy", "start", nativeCmd[2]);
         } finally {
             deleteRecursively(tmpFiles);
         }

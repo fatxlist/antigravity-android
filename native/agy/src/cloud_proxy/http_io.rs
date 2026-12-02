@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 
 pub const MAX_META_BODY: usize = 4 * 1024 * 1024;
@@ -22,7 +22,11 @@ impl HttpRequest {
 }
 
 pub fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String)> {
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(&*stream);
+    read_http_request_from_reader(&mut reader)
+}
+
+pub fn read_http_request_from_reader<R: BufRead>(reader: &mut R) -> Result<HttpRequest, (u16, String)> {
     let mut head = Vec::new();
     let mut line = String::new();
 
@@ -80,7 +84,7 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, St
     };
 
     let body = if is_chunked {
-        read_chunked_body(&mut reader, max_body)?
+        read_chunked_body(reader, max_body)?
     } else if let Some(len) = content_length {
         if len > max_body {
             return Err((413, "request body too large".to_string()));
@@ -97,7 +101,7 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, St
     Ok(HttpRequest { method, path, headers, body })
 }
 
-fn read_chunked_body(reader: &mut BufReader<&mut TcpStream>, max_body: usize) -> Result<Vec<u8>, (u16, String)> {
+fn read_chunked_body<R: BufRead>(reader: &mut R, max_body: usize) -> Result<Vec<u8>, (u16, String)> {
     let mut out = Vec::new();
     let mut line = String::new();
     loop {
@@ -134,6 +138,10 @@ fn read_chunked_body(reader: &mut BufReader<&mut TcpStream>, max_body: usize) ->
 }
 
 pub fn write_json(stream: &mut TcpStream, status: u16, body: &[u8]) {
+    write_json_conn(stream, status, body, false);
+}
+
+pub fn write_json_conn(stream: &mut TcpStream, status: u16, body: &[u8], keep_alive: bool) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -148,8 +156,9 @@ pub fn write_json(stream: &mut TcpStream, status: u16, body: &[u8]) {
         504 => "Gateway Timeout",
         _ => "Error",
     };
+    let conn = if keep_alive { "keep-alive" } else { "close" };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());

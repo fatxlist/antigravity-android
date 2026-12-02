@@ -37,7 +37,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 8;
+    private static final int BRIDGE_FORMAT = 9;
 
     private ShellBridgeInstaller() {
     }
@@ -175,8 +175,12 @@ public final class ShellBridgeInstaller {
         }
         String appId = rm.appContext().getPackageName();
         File filesDir = rm.appContext().getFilesDir();
-        writeBridge(new File(bin, "bash"), prefix, "bash", appId);
-        writeBridge(new File(bin, "sh"), prefix, "bash", appId);
+        if (!trySymlinkToNativeAgy(bin, "bash")) {
+            writeBridge(new File(bin, "bash"), prefix, "bash", appId);
+        }
+        if (!trySymlinkToNativeAgy(bin, "sh")) {
+            writeBridge(new File(bin, "sh"), prefix, "bash", appId);
+        }
         writeNodeBridge(new File(bin, "node"), prefix, filesDir, appId);
         writeMcpAndPythonBridges(bin, prefix, filesDir, appId);
         File[] prefixTools = new File(prefix, "bin").listFiles();
@@ -190,7 +194,11 @@ public final class ShellBridgeInstaller {
                 if (toolFile.isFile()) {
                     String name = toolFile.getName();
                     if ("rish".equals(name)
+                            || "agy".equals(name)
                             || "node".equals(name)
+                            || "torch".equals(name)
+                            || "termux-torch".equals(name)
+                            || "termux-camera-torch".equals(name)
                             || "agy-mcp-android".equals(name)
                             || "agy-mcp-browser".equals(name)
                             || "agy-mcp-github".equals(name)
@@ -199,11 +207,41 @@ public final class ShellBridgeInstaller {
                             || isOpenUrlShim(name)) {
                         continue;
                     }
-                    writeBridge(new File(bin, name), prefix, name, appId);
+                    if (!trySymlinkToNativeAgy(bin, name)) {
+                        writeBridge(new File(bin, name), prefix, name, appId);
+                    }
                 }
             }
         }
         writeMarker(marker, prefix, toolCount);
+    }
+
+    private static boolean trySymlinkToNativeAgy(File bin, String name) {
+        if ("1".equals(System.getenv("AGY_DISABLE_NATIVE"))) {
+            return false;
+        }
+        File agy = new File(bin, "agy");
+        if (!agy.isFile() || !agy.canExecute()) {
+            return false;
+        }
+        File link = new File(bin, name);
+        try {
+            if (com.agy.install.TextFileDetector.isSymlink(link)) {
+                try {
+                    if ("agy".equals(android.system.Os.readlink(link.getAbsolutePath()))) {
+                        return true;
+                    }
+                } catch (Throwable ignored) {
+                }
+                link.delete();
+            } else if (link.exists()) {
+                link.delete();
+            }
+            android.system.Os.symlink("agy", link.getAbsolutePath());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static int countFiles(File[] files) {
@@ -478,11 +516,13 @@ public final class ShellBridgeInstaller {
      * and across in-place upgrades without inheriting incompatible {@code LD_*} vars.
      */
     private static void writeMcpAndPythonBridges(File bin, File prefix, File filesDir, String appId) {
-        writeExecBridge(new File(bin, "agy-mcp-android"), prefix, filesDir, "agy-mcp-android", null, appId);
-        writeExecBridge(new File(bin, "agy-mcp-browser"), prefix, filesDir, "agy-mcp-browser", null, appId);
-        writeExecBridge(new File(bin, "agy-mcp-github"), prefix, filesDir, "agy-mcp-github", null, appId);
-        writeExecBridge(new File(bin, "python3"), prefix, filesDir, "python3", null, appId);
-        writeExecBridge(new File(bin, "python"), prefix, filesDir, "python", "python3", appId);
+        String[] tools = {"agy-mcp-android", "agy-mcp-browser", "agy-mcp-github", "python3", "python"};
+        for (String t : tools) {
+            if (!trySymlinkToNativeAgy(bin, t)) {
+                String fallback = "python".equals(t) ? "python3" : null;
+                writeExecBridge(new File(bin, t), prefix, filesDir, t, fallback, appId);
+            }
+        }
     }
 
     private static void writeExecBridge(File bridge, File prefix, File filesDir,

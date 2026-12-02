@@ -169,8 +169,10 @@ public final class EnvInstaller {
         boolean schemaUpgraded = !STATE_SCHEMA.equals(oldSchema);
         if (prefixMoved || overlayChanged || pkgChanged || schemaUpgraded) {
             TermuxSymlinkFixer.fix(prefix, targetPrefix);
-            TermuxShebangRewriter.rewrite(prefix, targetPrefix);
-            TermuxPrefixRewriter.rewrite(prefix, targetPrefix);
+            if (!tryNativeFixPaths(prefix, targetPrefix)) {
+                TermuxShebangRewriter.rewrite(prefix, targetPrefix);
+                TermuxPrefixRewriter.rewrite(prefix, targetPrefix);
+            }
         }
         if (overlayChanged || pkgChanged) {
             FileModeUtil.recursiveSetExec(new File(prefix, "bin"));
@@ -193,8 +195,10 @@ public final class EnvInstaller {
     private static void prepareTree(AssetManager assets, File root, String targetPrefix) {
         // Repair every path representation before anything can execute from the prefix.
         TermuxSymlinkFixer.fix(root, targetPrefix);
-        TermuxShebangRewriter.rewrite(root, targetPrefix);
-        TermuxPrefixRewriter.rewrite(root, targetPrefix);
+        if (!tryNativeFixPaths(root, targetPrefix)) {
+            TermuxShebangRewriter.rewrite(root, targetPrefix);
+            TermuxPrefixRewriter.rewrite(root, targetPrefix);
+        }
         FileModeUtil.recursiveSetExec(new File(root, "bin"));
         FileModeUtil.setExec(new File(root, "libexec/pkg/pkg"));
         File fixPaths = new File(root, EnvPaths.FIX_PATHS_REL);
@@ -203,6 +207,40 @@ public final class EnvInstaller {
         }
         BusInstaller.install(assets, root);
         TermuxHooksRemover.remove(root);
+    }
+
+    private static boolean tryNativeFixPaths(File root, String targetPrefix) {
+        File agyBin = new File(root, "bin/agy");
+        if (!agyBin.isFile() || !agyBin.canExecute()) {
+            return false;
+        }
+        try {
+            java.util.List<String> cmd = new java.util.ArrayList<>();
+            cmd.add(agyBin.getAbsolutePath());
+            cmd.add("fix-paths");
+            cmd.add("--normalize-crlf");
+            for (String dir : EnvPaths.SCRIPT_DIRS) {
+                File sub = new File(root, dir);
+                if (sub.isDirectory()) {
+                    cmd.add(sub.getAbsolutePath());
+                }
+            }
+            if (cmd.size() <= 3) {
+                return true;
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.environment().put("PREFIX", targetPrefix);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            if (!com.agy.util.ProcessUtils.drainAndWait(p, 30, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            return p.exitValue() == 0;
+        } catch (Throwable t) {
+            Log.w(TAG, "native agy fix-paths fallback to Java: " + t.getMessage());
+            return false;
+        }
     }
 
     private static void validateTree(File prefix, int minimumSymlinks) {

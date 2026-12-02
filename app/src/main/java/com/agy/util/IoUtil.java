@@ -15,7 +15,7 @@ public final class IoUtil {
     }
 
     public static void pipe(InputStream in, OutputStream out) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
+        byte[] buffer = new byte[256 * 1024];
         int read;
         while ((read = in.read(buffer)) > 0) {
             out.write(buffer, 0, read);

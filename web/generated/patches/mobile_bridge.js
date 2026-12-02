@@ -2624,7 +2624,9 @@ function mountQuickControls() {
   // No floating pill on the chat/Swarm canvas!
   // Watch for Settings (Appearance / Application) to inject the native Android Tools card.
   tryInjectSettingsSection();
-  if (typeof global.MutationObserver === 'function') {
+  if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+    settingsObserver = global.__AG_DOM_HUB__.subscribe(scheduleSettingsScan);
+  } else if (typeof global.MutationObserver === 'function') {
     var root = doc.getElementById('root') || doc.body;
     if (root) {
       try {

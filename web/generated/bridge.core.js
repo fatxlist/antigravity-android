@@ -28,6 +28,143 @@ function warn(where, err) {
 }
 
 /**
+ * core/dom-hub.js - Shared MutationObserver hub for web patches.
+ * Consolidates body/root subtree observations into a single observer and
+ * batches mutation records once per animation frame.
+ */
+(function () {
+  var global = typeof window !== 'undefined' ? window : this;
+  if (global.__AG_DOM_HUB__) return;
+
+  var STREAMING_LEAVES = {
+    SPAN: 1, P: 1, CODE: 1, STRONG: 1, EM: 1, B: 1, I: 1,
+    BR: 1, LI: 1, UL: 1, OL: 1, BLOCKQUOTE: 1,
+    H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1
+  };
+
+  var subscribers = [];
+  var observer = null;
+  var observingAttrs = false;
+  var pendingRecords = [];
+  var flushScheduled = false;
+
+  function resolveRoot() {
+    var doc = global.document;
+    if (!doc) return null;
+    return (doc.getElementById && doc.getElementById('root')) || doc.body || doc.documentElement || null;
+  }
+
+  function hasStructuralAddition(records) {
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      if (!r || r.type !== 'childList' || !r.addedNodes || !r.addedNodes.length) continue;
+      for (var j = 0; j < r.addedNodes.length; j++) {
+        var n = r.addedNodes[j];
+        if (!n || n.nodeType !== 1) continue;
+        var tag = n.tagName ? String(n.tagName).toUpperCase() : '';
+        if (!STREAMING_LEAVES[tag]) return true;
+      }
+    }
+    return false;
+  }
+
+  function flush() {
+    flushScheduled = false;
+    if (!pendingRecords.length || !subscribers.length) {
+      pendingRecords.length = 0;
+      return;
+    }
+    var batch = pendingRecords.slice();
+    pendingRecords.length = 0;
+    var meta = { hasStructuralChange: hasStructuralAddition(batch) };
+    var list = subscribers.slice();
+    for (var i = 0; i < list.length; i++) {
+      try {
+        list[i].cb(batch, meta);
+      } catch (_) {}
+    }
+  }
+
+  function scheduleFlush() {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    if (typeof global.requestAnimationFrame === 'function') {
+      global.requestAnimationFrame(flush);
+    } else if (typeof global.setTimeout === 'function') {
+      global.setTimeout(flush, 16);
+    } else {
+      flush();
+    }
+  }
+
+  function syncObserver() {
+    if (typeof global.MutationObserver !== 'function') return;
+    if (!subscribers.length) {
+      if (observer) {
+        try { observer.disconnect(); } catch (_) {}
+        observer = null;
+        observingAttrs = false;
+      }
+      pendingRecords.length = 0;
+      return;
+    }
+    var needAttrs = false;
+    for (var i = 0; i < subscribers.length; i++) {
+      if (subscribers[i].attributes) {
+        needAttrs = true;
+        break;
+      }
+    }
+    var root = resolveRoot();
+    if (!root) return;
+    if (!observer) {
+      try {
+        observer = new global.MutationObserver(function (records) {
+          if (!records || !records.length) return;
+          for (var i = 0; i < records.length; i++) pendingRecords.push(records[i]);
+          scheduleFlush();
+        });
+      } catch (_) {
+        observer = null;
+        return;
+      }
+    } else if (observingAttrs === needAttrs) {
+      return;
+    } else {
+      try { observer.disconnect(); } catch (_) {}
+    }
+    observingAttrs = needAttrs;
+    var opts = { childList: true, subtree: true };
+    if (needAttrs) {
+      opts.attributes = true;
+      opts.attributeFilter = ['disabled'];
+    }
+    try {
+      observer.observe(root, opts);
+    } catch (_) {}
+  }
+
+  function subscribe(cb, opts) {
+    if (typeof cb !== 'function') return function () {};
+    var entry = { cb: cb, attributes: !!(opts && opts.attributes) };
+    subscribers.push(entry);
+    syncObserver();
+    return function unsubscribe() {
+      var idx = subscribers.indexOf(entry);
+      if (idx >= 0) {
+        subscribers.splice(idx, 1);
+        syncObserver();
+      }
+    };
+  }
+
+  global.__AG_DOM_HUB__ = {
+    subscribe: subscribe,
+    subscriberCount: function () { return subscribers.length; }
+  };
+})();
+
+/**
  * core/online-and-notifications.js - Fix false "No internet" banner in Android
  * WebView and polyfill Web Notifications API.
  */

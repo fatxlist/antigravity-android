@@ -195,115 +195,129 @@ public final class SystemGatewayServer {
     }
 
     private void handleClient(Socket client) {
-        boolean gatewayRefHeld = false;
+        final int MAX_KEEPALIVE_REQS = 128;
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
              OutputStream out = sock.getOutputStream()) {
 
-            String reqLine = readHeaderLine(in);
-            if (reqLine == null) return;
+            for (int reqIdx = 0; reqIdx < MAX_KEEPALIVE_REQS && running; reqIdx++) {
+                boolean gatewayRefHeld = false;
+                try {
+                    String reqLine = readHeaderLine(in);
+                    if (reqLine == null) return;
 
-            String[] parts = reqLine.split(" ");
-            if (parts.length < 2) return;
-            String method = parts[0].toUpperCase(Locale.US);
-            String path = parts[1];
+                    String[] parts = reqLine.split(" ");
+                    if (parts.length < 2) return;
+                    String method = parts[0].toUpperCase(Locale.US);
+                    String path = parts[1];
 
-            Map<String, String> headers = new HashMap<>();
-            int contentLength = 0;
-            String line;
-            while ((line = readHeaderLine(in)) != null && !line.isEmpty()) {
-                int colon = line.indexOf(':');
-                if (colon <= 0) continue;
-                String key = line.substring(0, colon).trim().toLowerCase(Locale.US);
-                String value = line.substring(colon + 1).trim();
-                headers.put(key, value);
-                if ("content-length".equals(key)) {
-                    try {
-                        contentLength = Integer.parseInt(value);
-                    } catch (NumberFormatException ignored) {
-                        contentLength = -1;
+                    Map<String, String> headers = new HashMap<>();
+                    int contentLength = 0;
+                    String line;
+                    while ((line = readHeaderLine(in)) != null && !line.isEmpty()) {
+                        int colon = line.indexOf(':');
+                        if (colon <= 0) continue;
+                        String key = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                        String value = line.substring(colon + 1).trim();
+                        headers.put(key, value);
+                        if ("content-length".equals(key)) {
+                            try {
+                                contentLength = Integer.parseInt(value);
+                            } catch (NumberFormatException ignored) {
+                                contentLength = -1;
+                            }
+                        }
                     }
-                }
-            }
 
-            if (contentLength < 0) {
-                throw new IOException("Invalid Content-Length: " + contentLength);
-            }
-            if (contentLength > 4 * 1024 * 1024) {
-                throw new IOException("Payload too large: " + contentLength);
-            }
+                    if (contentLength < 0) {
+                        throw new IOException("Invalid Content-Length: " + contentLength);
+                    }
+                    if (contentLength > 4 * 1024 * 1024) {
+                        throw new IOException("Payload too large: " + contentLength);
+                    }
 
-            JSONObject responseJson = new JSONObject();
-            int statusCode = 200;
-            String statusText = "OK";
+                    String connHeader = headers.get("connection");
+                    boolean closeRequested = connHeader != null
+                            && connHeader.toLowerCase(Locale.US).contains("close");
+                    boolean keepAlive = !closeRequested && (reqIdx + 1 < MAX_KEEPALIVE_REQS) && running;
 
-            if (path.startsWith("/gateway")) {
-                gatewayRefHeld = isAuthorized(gatewayToken, headers);
-                if (gatewayRefHeld) {
-                    com.agy.core.WakeLockHolder.getShared().acquireRef(context, "gateway");
-                }
-                if (!gatewayRefHeld) {
-                    statusCode = 401;
-                    statusText = "Unauthorized";
-                    responseJson.put("ok", false);
-                    responseJson.put("error", "unauthorized");
-                } else if ("GET".equals(method) && (path.startsWith("/gateway/status") || path.startsWith("/gateway/health"))) {
-                    responseJson = buildStatusJson();
-                } else if ("GET".equals(method) && path.startsWith("/gateway/logs")) {
-                    responseJson.put("ok", true);
-                    responseJson.put("logs", LogRingBuffer.toJsonArray(logBuffer.getRecent(50)));
-                } else if ("GET".equals(method) && path.startsWith("/gateway/commands")) {
-                    responseJson.put("ok", true);
-                    responseJson.put("commands", com.agy.log.CommandHistory.toJsonArray(dispatcher.getCommandHistory().getRecent(20)));
-                } else if ("GET".equals(method) && path.startsWith("/gateway/crash")) {
-                    JSONObject crash = CrashRecorder.getLatestCrash();
-                    responseJson.put("ok", true);
-                    responseJson.put("crash", crash != null ? crash : JSONObject.NULL);
-                } else if ("GET".equals(method) && path.startsWith("/gateway/approval")) {
-                    String id = parseQueryParam(path, "id");
-                    long waitMs = parseLongQueryParam(path, "wait_ms", 0L);
-                    responseJson = ApprovalActionReceiver.poll(context, id, waitMs);
-                } else if ("GET".equals(method) && path.startsWith("/gateway/voice/status")) {
-                    responseJson = VoiceForegroundService.getStatusJson();
-                } else if ("POST".equals(method) && ("/gateway".equals(path) || path.startsWith("/gateway?")
-                        || "/gateway/notify".equals(path) || path.startsWith("/gateway/notify?"))) {
-                    String bodyStr = readBody(in, contentLength);
-                    JSONObject req = !bodyStr.isEmpty() ? new JSONObject(bodyStr) : new JSONObject();
-                    if (path.startsWith("/gateway/notify")) {
-                        JSONObject payload = req.optJSONObject("payload");
-                        responseJson = dispatcher.dispatch("notify", payload != null ? payload : req);
+                    JSONObject responseJson = new JSONObject();
+                    int statusCode = 200;
+                    String statusText = "OK";
+
+                    if (path.startsWith("/gateway")) {
+                        gatewayRefHeld = isAuthorized(gatewayToken, headers);
+                        if (gatewayRefHeld) {
+                            com.agy.core.WakeLockHolder.getShared().acquireRef(context, "gateway");
+                        }
+                        if (!gatewayRefHeld) {
+                            statusCode = 401;
+                            statusText = "Unauthorized";
+                            responseJson.put("ok", false);
+                            responseJson.put("error", "unauthorized");
+                            keepAlive = false;
+                        } else if ("GET".equals(method) && (path.startsWith("/gateway/status") || path.startsWith("/gateway/health"))) {
+                            responseJson = buildStatusJson();
+                        } else if ("GET".equals(method) && path.startsWith("/gateway/logs")) {
+                            responseJson.put("ok", true);
+                            responseJson.put("logs", LogRingBuffer.toJsonArray(logBuffer.getRecent(50)));
+                        } else if ("GET".equals(method) && path.startsWith("/gateway/commands")) {
+                            responseJson.put("ok", true);
+                            responseJson.put("commands", com.agy.log.CommandHistory.toJsonArray(dispatcher.getCommandHistory().getRecent(20)));
+                        } else if ("GET".equals(method) && path.startsWith("/gateway/crash")) {
+                            JSONObject crash = CrashRecorder.getLatestCrash();
+                            responseJson.put("ok", true);
+                            responseJson.put("crash", crash != null ? crash : JSONObject.NULL);
+                        } else if ("GET".equals(method) && path.startsWith("/gateway/approval")) {
+                            String id = parseQueryParam(path, "id");
+                            long waitMs = parseLongQueryParam(path, "wait_ms", 0L);
+                            responseJson = ApprovalActionReceiver.poll(context, id, waitMs);
+                        } else if ("GET".equals(method) && path.startsWith("/gateway/voice/status")) {
+                            responseJson = VoiceForegroundService.getStatusJson();
+                        } else if ("POST".equals(method) && ("/gateway".equals(path) || path.startsWith("/gateway?")
+                                || "/gateway/notify".equals(path) || path.startsWith("/gateway/notify?"))) {
+                            String bodyStr = readBody(in, contentLength);
+                            JSONObject req = !bodyStr.isEmpty() ? new JSONObject(bodyStr) : new JSONObject();
+                            if (path.startsWith("/gateway/notify")) {
+                                JSONObject payload = req.optJSONObject("payload");
+                                responseJson = dispatcher.dispatch("notify", payload != null ? payload : req);
+                            } else {
+                                String cmd = req.optString("command", "");
+                                JSONObject payload = req.optJSONObject("payload");
+                                responseJson = dispatcher.dispatch(cmd, payload);
+                            }
+                        } else {
+                            statusCode = 404;
+                            statusText = "Not Found";
+                            responseJson.put("ok", false);
+                            responseJson.put("error", "not found");
+                        }
                     } else {
-                        String cmd = req.optString("command", "");
-                        JSONObject payload = req.optJSONObject("payload");
-                        responseJson = dispatcher.dispatch(cmd, payload);
+                        statusCode = 404;
+                        statusText = "Not Found";
+                        responseJson.put("ok", false);
+                        responseJson.put("error", "not found");
                     }
-                } else {
-                    statusCode = 404;
-                    statusText = "Not Found";
-                    responseJson.put("ok", false);
-                    responseJson.put("error", "not found");
-                }
-            } else {
-                statusCode = 404;
-                statusText = "Not Found";
-                responseJson.put("ok", false);
-                responseJson.put("error", "not found");
-            }
 
-            byte[] bytes = responseJson.toString().getBytes(StandardCharsets.UTF_8);
-            String header = "HTTP/1.1 " + statusCode + " " + statusText + "\r\n"
-                    + "Content-Type: application/json; charset=utf-8\r\n"
-                    + "Content-Length: " + bytes.length + "\r\n"
-                    + "Connection: close\r\n\r\n";
-            out.write(header.getBytes(StandardCharsets.UTF_8));
-            out.write(bytes);
-            out.flush();
+                    byte[] bytes = responseJson.toString().getBytes(StandardCharsets.UTF_8);
+                    String header = "HTTP/1.1 " + statusCode + " " + statusText + "\r\n"
+                            + "Content-Type: application/json; charset=utf-8\r\n"
+                            + "Content-Length: " + bytes.length + "\r\n"
+                            + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+                    out.write(header.getBytes(StandardCharsets.UTF_8));
+                    out.write(bytes);
+                    out.flush();
+                    if (!keepAlive) {
+                        return;
+                    }
+                } finally {
+                    if (gatewayRefHeld) {
+                        com.agy.core.WakeLockHolder.getShared().releaseRef("gateway");
+                    }
+                }
+            }
         } catch (Exception e) {
             Log.d(TAG, "client error: " + e.getMessage());
-        } finally {
-            if (gatewayRefHeld) {
-                com.agy.core.WakeLockHolder.getShared().releaseRef("gateway");
-            }
         }
     }
 

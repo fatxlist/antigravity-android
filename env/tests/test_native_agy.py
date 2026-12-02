@@ -269,6 +269,71 @@ class TestNativeAgyBinary(unittest.TestCase):
         self.assertIn("cmd notification post -S bigtext", logged)
         self.assertIn("'T'\\''1'", logged)
 
+    def test_plugin_env_mcp_daemon_and_pkg_core_parity(self):
+        # 1. plugin-env sh + git-credential
+        cfg_dir = os.path.join(self.home_dir, ".config", "antigravity")
+        os.makedirs(cfg_dir, exist_ok=True)
+        with open(os.path.join(cfg_dir, "credential-user-scope"), "w", encoding="utf-8") as f:
+            f.write("u1\n")
+        base = "u1/apikey:579d39f8525a22cf"
+        with open(os.path.join(cfg_dir, "plugin-secrets.json"), "w", encoding="utf-8") as f:
+            json.dump({f"{base}_ACCOUNTS": ["1"], f"{base}_DEFAULT": "1", f"{base}@1": "ghp_native_test_1"}, f)
+
+        env = {
+            "PREFIX": self.prefix_dir,
+            "HOME": self.home_dir,
+            "PATH": os.environ.get("PATH", ""),
+            "AGY_PLUGINS_DIR": os.path.join(REPO_ROOT, "plugins"),
+        }
+        pe = subprocess.run([self.agy_bin, "plugin-env", "sh"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(pe.returncode, 0, pe.stderr)
+        self.assertIn("export GH_TOKEN=ghp_native_test_1", pe.stdout)
+
+        gc = subprocess.run(
+            [self.agy_bin, "git-credential", "get"],
+            env=env,
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(gc.returncode, 0, gc.stderr)
+        self.assertIn("password=ghp_native_test_1", gc.stdout)
+
+        # 2. MCP stdio servers tools/list
+        for sub, expected_count in (("mcp-android", 13), ("mcp-browser", 13), ("mcp-github", 12)):
+            rpc_in = (
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+                + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+            )
+            res = subprocess.run([self.agy_bin, sub], env=env, input=rpc_in, capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 0, f"{sub}: {res.stderr}")
+            lines = [json.loads(l) for l in res.stdout.splitlines() if l.strip()]
+            self.assertEqual(len(lines[1]["result"]["tools"]), expected_count, sub)
+
+        # 3. daemon task add / list / remove --json
+        add_r = subprocess.run(
+            [self.agy_bin, "daemon", "task", "add", "--name", "n1", "--delay", "10m", "--command", "true", "--json"],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(add_r.returncode, 0, add_r.stderr)
+        self.assertEqual(json.loads(add_r.stdout)["status"], "success")
+        list_r = subprocess.run(
+            [self.agy_bin, "daemon", "task", "list", "--json"],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(len(json.loads(list_r.stdout)), 1)
+        rm_r = subprocess.run(
+            [self.agy_bin, "daemon", "task", "remove", "n1", "--json"],
+            env=env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(json.loads(rm_r.stdout)["status"], "success")
+
+        # 4. pkg-core vercmp
+        vc = subprocess.run([self.agy_bin, "pkg-core", "vercmp", "2.10", "2.2"], env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(vc.returncode, 0)
+        self.assertEqual(vc.stdout.strip(), "1")
+
 
 if __name__ == "__main__":
     unittest.main()

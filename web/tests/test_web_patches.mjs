@@ -2420,5 +2420,26 @@ function createMockDom() {
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(extBtn.textContent, 'Спросите что угодно');
 
+  // Shared __AG_DOM_HUB__ consolidates MutationObservers across patches
+  const hubCtx = createMockDom();
+  let hubMoCount = 0;
+  hubCtx.windowObj.MutationObserver = class CountingMO {
+    constructor(cb) { this.cb = cb; hubMoCount++; }
+    observe() {}
+    disconnect() {}
+  };
+  hubCtx.windowObj.localStorage = {
+    map: new Map([['ag_ui_locale', 'ru']]),
+    getItem(k) { return this.map.has(k) ? this.map.get(k) : null; },
+    setItem(k, v) { this.map.set(k, String(v)); }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), hubCtx.windowObj);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'chat_ergonomics.js'), 'utf8'), hubCtx.windowObj);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'swarm_pane_chip.js'), 'utf8'), hubCtx.windowObj);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'project_delete_folder.js'), 'utf8'), hubCtx.windowObj);
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'i18n.js'), 'utf8'), hubCtx.windowObj);
+  assert.equal(hubMoCount, 1, 'all hub-migrated patches must share a single MutationObserver');
+  assert.ok(hubCtx.windowObj.__AG_DOM_HUB__.subscriberCount() >= 4);
+
   console.log('test auto-failover & lazy i18n: OK');
 }

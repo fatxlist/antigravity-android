@@ -318,7 +318,9 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     }, 250);
   }
 
-  if (typeof global.MutationObserver === 'function' && global.document) {
+  if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+    global.__AG_DOM_HUB__.subscribe(scheduleScan);
+  } else if (typeof global.MutationObserver === 'function' && global.document) {
     var root = global.document.body || global.document.documentElement;
     if (root) {
       try {

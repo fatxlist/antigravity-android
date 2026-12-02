@@ -1,5 +1,7 @@
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -34,6 +36,8 @@ fn infer_prefix_from_exe() -> Option<PathBuf> {
     let prefix = bin_dir.parent()?;
     if prefix.as_os_str().is_empty() {
         None
+    } else if prefix.file_name().and_then(|s| s.to_str()) == Some("runtime") {
+        prefix.parent().map(|home| home.join("usr"))
     } else {
         Some(prefix.to_path_buf())
     }
@@ -208,6 +212,198 @@ pub fn post_gateway_json(
         Err(ureq::Error::Status(_, _)) => Ok(false),
         Err(ureq::Error::Transport(t)) => Err(t.to_string()),
     }
+}
+
+/// Persistent HTTP/1.1 keep-alive client for loopback SystemGatewayServer.
+pub struct GatewayClient {
+    home: PathBuf,
+    stream: Option<TcpStream>,
+    port: u16,
+}
+
+impl GatewayClient {
+    pub fn new(home: PathBuf) -> Self {
+        Self {
+            home,
+            stream: None,
+            port: 0,
+        }
+    }
+
+    pub fn post_command(
+        &mut self,
+        command: &str,
+        payload: &serde_json::Value,
+        timeout_secs: f64,
+    ) -> serde_json::Value {
+        let body = serde_json::json!({
+            "command": command,
+            "payload": payload,
+        })
+        .to_string();
+        self.request("POST", "/gateway", Some(body.as_bytes()), timeout_secs)
+    }
+
+    pub fn get_json(&mut self, path: &str, timeout_secs: f64) -> serde_json::Value {
+        self.request("GET", path, None, timeout_secs)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+        timeout_secs: f64,
+    ) -> serde_json::Value {
+        let port = resolve_gateway_port(&self.home);
+        let token = read_gateway_token(&self.home).unwrap_or_default();
+        if self.port != port {
+            self.stream = None;
+            self.port = port;
+        }
+        let timeout = Duration::from_millis((timeout_secs.max(1.0) * 1000.0) as u64);
+
+        for attempt in 0..2 {
+            let reused = self.stream.is_some();
+            if self.stream.is_none() {
+                let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+                match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
+                    Ok(s) => {
+                        let _ = s.set_nodelay(true);
+                        self.stream = Some(s);
+                    }
+                    Err(e) => {
+                        return serde_json::json!({
+                            "ok": false,
+                            "error": format!("Gateway unreachable at 127.0.0.1:{port}: {e}")
+                        });
+                    }
+                }
+            }
+
+            let Some(sock) = self.stream.as_mut() else {
+                continue;
+            };
+            let _ = sock.set_read_timeout(Some(timeout));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(10)));
+
+            let mut req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n"
+            );
+            if !token.is_empty() {
+                req.push_str(&format!("X-Agy-Gateway-Token: {token}\r\n"));
+            }
+            if let Some(b) = body {
+                req.push_str("Content-Type: application/json; charset=utf-8\r\n");
+                req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+            }
+            req.push_str("\r\n");
+
+            if sock.write_all(req.as_bytes()).is_err()
+                || body.map(|b| sock.write_all(b).is_err()).unwrap_or(false)
+                || sock.flush().is_err()
+            {
+                self.stream = None;
+                if reused && attempt == 0 {
+                    continue;
+                }
+                return serde_json::json!({
+                    "ok": false,
+                    "error": format!("Gateway unreachable at 127.0.0.1:{port}: write failed")
+                });
+            }
+
+            match read_http_json_response(sock) {
+                Ok((status, reason, raw_body, keep_alive)) => {
+                    if !keep_alive {
+                        self.stream = None;
+                    }
+                    let text = String::from_utf8_lossy(&raw_body).trim().to_string();
+                    if status >= 400 {
+                        let detail: String = text.chars().take(300).collect();
+                        return serde_json::json!({
+                            "ok": false,
+                            "error": format!("Gateway HTTP {status}: {}", if detail.is_empty() { reason } else { detail })
+                        });
+                    }
+                    if text.is_empty() {
+                        return serde_json::json!({"ok": true});
+                    }
+                    return serde_json::from_str::<serde_json::Value>(&text)
+                        .unwrap_or_else(|_| serde_json::json!({"ok": true}));
+                }
+                Err(e) => {
+                    self.stream = None;
+                    if reused && attempt == 0 {
+                        continue;
+                    }
+                    return serde_json::json!({
+                        "ok": false,
+                        "error": format!("Gateway request failed: {e}")
+                    });
+                }
+            }
+        }
+        serde_json::json!({"ok": false, "error": "Gateway request failed"})
+    }
+}
+
+fn read_http_json_response(stream: &mut TcpStream) -> Result<(u16, String, Vec<u8>, bool), String> {
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    let n = reader
+        .read_line(&mut status_line)
+        .map_err(|e| format!("read status: {e}"))?;
+    if n == 0 {
+        return Err("unexpected EOF".to_string());
+    }
+    let mut parts = status_line.trim_end_matches(&['\r', '\n'][..]).splitn(3, ' ');
+    let _proto = parts.next();
+    let status: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "invalid status line".to_string())?;
+    let reason = parts.next().unwrap_or("").to_string();
+
+    let mut content_length: Option<usize> = None;
+    let mut close = false;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let hn = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("read header: {e}"))?;
+        if hn == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let lk = k.trim().to_ascii_lowercase();
+            let lv = v.trim();
+            if lk == "content-length" {
+                content_length = lv.parse::<usize>().ok();
+            } else if lk == "connection" && lv.to_ascii_lowercase().contains("close") {
+                close = true;
+            }
+        }
+    }
+
+    let body = if let Some(len) = content_length {
+        if len > 16 * 1024 * 1024 {
+            return Err("response too large".to_string());
+        }
+        let mut buf = vec![0u8; len];
+        reader
+            .read_exact(&mut buf)
+            .map_err(|e| format!("read body: {e}"))?;
+        buf
+    } else {
+        close = true;
+        let mut buf = Vec::new();
+        let _ = reader.take(16 * 1024 * 1024).read_to_end(&mut buf);
+        buf
+    };
+
+    Ok((status, reason, body, !close))
 }
 
 #[cfg(test)]

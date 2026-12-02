@@ -1,7 +1,7 @@
 # env/pkg
 
 ## Overview
-Standalone POSIX/Bash + AWK package manager CLI (`pkg`) with an optional pure-Python 3 stdlib acceleration engine (`lib/pkg_core.py`), designed for Antigravity's Android Bionic userspace without external `dpkg` or `apt` dependencies. Orchestrates repository index updates, dependency-resolved parallel `.deb` downloads and installs, upgrades, removals, cache cleanup, index/DB queries, and offline self-tests by delegating core primitives to `./lib/`.
+Standalone POSIX/Bash + AWK package manager CLI (`pkg`) with native Rust `agy pkg-core` acceleration (falling back to pure-Python 3 stdlib `lib/pkg_core.py` when `AGY_DISABLE_NATIVE=1` or `agy` is unavailable, and POSIX/AWK when Python is absent), designed for Antigravity's Android Bionic userspace without external `dpkg` or `apt` dependencies. Orchestrates repository index updates, dependency-resolved parallel `.deb` downloads and installs, upgrades, removals, cache cleanup, index/DB queries, and offline self-tests by delegating core primitives to `./lib/`.
 
 ## Interface
 - `[pkg:main]` CLI entrypoint (`#!/data/data/com.agy/files/usr/bin/bash`, `set -uo pipefail`) sourcing `util.sh`, `version.sh`, `index.sh`, `db.sh`, `fetch.sh`, `deb.sh`, and `resolver.sh` from `$PKG_SELF/lib` (`[pkg:PKG_LIB]`).

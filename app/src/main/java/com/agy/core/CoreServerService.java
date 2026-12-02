@@ -140,9 +140,19 @@ public final class CoreServerService extends Service {
         }
     }
 
-    /** Builds the argv array to invoke {@code agy-daemon} with explicit {@code python3} when present. */
+    /** Builds the argv array to invoke native {@code agy daemon}, falling back to {@code agy-daemon}. */
     public static String[] buildDaemonCommand(File filesDir, String action) {
         File prefixDir = new File(filesDir, "usr");
+        if (!"1".equals(System.getenv("AGY_DISABLE_NATIVE"))) {
+            File nativePrefixAgy = new File(prefixDir, "bin/agy");
+            if (nativePrefixAgy.isFile() && nativePrefixAgy.canExecute()) {
+                return new String[]{nativePrefixAgy.getAbsolutePath(), "daemon", action};
+            }
+            File nativeRuntimeAgy = new File(filesDir, "runtime/bin/agy");
+            if (nativeRuntimeAgy.isFile() && nativeRuntimeAgy.canExecute()) {
+                return new String[]{nativeRuntimeAgy.getAbsolutePath(), "daemon", action};
+            }
+        }
         File daemonBin = new File(prefixDir, "bin/agy-daemon");
         File python3 = new File(prefixDir, "bin/python3");
         if (python3.isFile() && python3.canExecute()) {

@@ -23,6 +23,37 @@ die()  { printf 'pkg: error: %s\n' "$*" >&2; exit 1; }
 
 ensure_dirs() { mkdir -p "$PKG_DB" "$PKG_CACHE" "$PKG_INDEX" "$PKG_ROOT/tmp"; }
 
+_pkg_core_native_bin() {
+    [ "${AGY_DISABLE_NATIVE:-0}" = "1" ] && return 1
+    if [ -n "${AGY_NATIVE_BIN:-}" ] && [ -x "$AGY_NATIVE_BIN" ]; then
+        printf '%s' "$AGY_NATIVE_BIN"
+        return 0
+    fi
+    if [ "${HOSTTYPE:-}" = "aarch64" ] && [ "${OSTYPE:-}" = "linux-android" ] && [ -x "$PREFIX/bin/agy" ]; then
+        printf '%s' "$PREFIX/bin/agy"
+        return 0
+    fi
+    return 1
+}
+
+_has_pkg_core() {
+    _pkg_core_native_bin >/dev/null 2>&1 && return 0
+    command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]
+}
+
+_pkg_core() {
+    local native_bin
+    if native_bin="$(_pkg_core_native_bin 2>/dev/null)"; then
+        "$native_bin" pkg-core "$@"
+        return $?
+    fi
+    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
+        python3 -B "$PKG_LIB/pkg_core.py" "$@"
+        return $?
+    fi
+    return 127
+}
+
 # rewrite_prefix [FILES_OR_DIRS...] -- rewrite legacy /data/data and modern
 # /data/user/<id> app-private paths to the active $PREFIX. Every occurrence is
 # replaced, not only the shebang, so helper bodies and generated .list files
@@ -30,8 +61,8 @@ ensure_dirs() { mkdir -p "$PKG_DB" "$PKG_CACHE" "$PKG_INDEX" "$PKG_ROOT/tmp"; }
 # Accepts file/dir paths as arguments, or list of file paths via stdin (newline
 # or null-separated). If no targets are provided or stdin is empty, scans $PREFIX.
 rewrite_prefix() {
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" rewrite-prefix "$PREFIX" "$@"
+    if _has_pkg_core; then
+        _pkg_core rewrite-prefix "$PREFIX" "$@"
         return $?
     fi
     local f esc pattern='/data/(data|user/[0-9]+)/[^/]*/files/usr'

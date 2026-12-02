@@ -5,11 +5,26 @@
 if [ -n "${PREFIX:-}" ]; then
     _agy_home="${HOME:-$(dirname "$PREFIX")}"
     _agy_secrets="${AGY_PLUGIN_SECRETS_FILE:-${XDG_CONFIG_HOME:-$_agy_home/.config}/antigravity/plugin-secrets.json}"
-    if [ -r "$_agy_secrets" ] && [ -x "$PREFIX/bin/python3" ] && [ -f "$PREFIX/bin/agy-plugin-env" ]; then
+    _agy_plugin_env_sh() {
+        if [ "${AGY_DISABLE_NATIVE:-0}" != "1" ]; then
+            local _agy_bin="${AGY_NATIVE_BIN:-}"
+            if [ -z "$_agy_bin" ] && [ "${HOSTTYPE:-}" = "aarch64" ] && [ "${OSTYPE:-}" = "linux-android" ] && [ -x "$PREFIX/bin/agy" ]; then
+                _agy_bin="$PREFIX/bin/agy"
+            fi
+            if [ -n "$_agy_bin" ] && [ -x "$_agy_bin" ]; then
+                "$_agy_bin" plugin-env sh 2>/dev/null
+                return $?
+            fi
+        fi
+        if [ -x "$PREFIX/bin/python3" ] && [ -f "$PREFIX/bin/agy-plugin-env" ]; then
+            "$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null
+        fi
+    }
+    if [ -r "$_agy_secrets" ]; then
         if [ -z "${GH_TOKEN:-}" ] && [ -z "${GITHUB_TOKEN:-}" ]; then
-            eval "$("$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null)" || true
+            eval "$(_agy_plugin_env_sh)" || true
         elif [ "${_AGY_GH_TOKEN_SOURCE:-}" = "plugin" ] && [ "${AGY_ACCOUNT:-}" != "${_AGY_GH_TOKEN_ACCOUNT:-}" ]; then
-            eval "$("$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null)" || true
+            eval "$(_agy_plugin_env_sh)" || true
         fi
     fi
     unset _agy_home _agy_secrets
@@ -24,10 +39,9 @@ if [ -n "${PREFIX:-}" ]; then
     # (e.g. `AGY_ACCOUNT=account-2 gh api user` or `AGY_ACCOUNT=work git push`)
     # re-resolves credentials in a subshell without mutating the outer shell's token.
     gh() {
-        if [ "${AGY_ACCOUNT:-}" != "${_AGY_GH_TOKEN_ACCOUNT:-}" ] \
-                && [ -x "${PREFIX:-}/bin/python3" ] && [ -f "${PREFIX:-}/bin/agy-plugin-env" ]; then
+        if [ "${AGY_ACCOUNT:-}" != "${_AGY_GH_TOKEN_ACCOUNT:-}" ]; then
             (
-                eval "$("$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null)" || true
+                eval "$(_agy_plugin_env_sh)" || true
                 exec "$PREFIX/bin/gh" "$@"
             )
             return $?
@@ -36,10 +50,9 @@ if [ -n "${PREFIX:-}" ]; then
     }
 
     git() {
-        if [ "${AGY_ACCOUNT:-}" != "${_AGY_GH_TOKEN_ACCOUNT:-}" ] \
-                && [ -x "${PREFIX:-}/bin/python3" ] && [ -f "${PREFIX:-}/bin/agy-plugin-env" ]; then
+        if [ "${AGY_ACCOUNT:-}" != "${_AGY_GH_TOKEN_ACCOUNT:-}" ]; then
             (
-                eval "$("$PREFIX/bin/python3" -B "$PREFIX/bin/agy-plugin-env" sh 2>/dev/null)" || true
+                eval "$(_agy_plugin_env_sh)" || true
                 exec "$PREFIX/bin/git" "$@"
             )
             return $?

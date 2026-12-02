@@ -16,6 +16,7 @@ Core runtime transport and environment compatibility layer concatenated via `web
 - `[polyfills-process.js:window.process]` POSIX-like `process` stub (`platform: 'linux'`, `arch: 'arm64'`, `type: 'renderer'`, `browser: true`, `env`, `versions`, `cwd()`, `nextTick()`).
 - `[resume-stream-recovery.js:global.setTimeout]` / `[fetch-rewrite.js:global.fetch]` / `[boot-auth-cache.js:global.__agClearBootAuthCache]` Wrapped timer (post-resume reconnect acceleration), wrapped `fetch` (RPC origin rewrite, CSRF injection, startup/loopback/voice-health retries, SWR `GetAuthStatus` boot caching, and streaming recovery), and explicit boot auth cache invalidation hook `window.__agClearBootAuthCache()` (plus optional `window.__agOnBootAuthInvalidated` fail-closed callback).
 - `[csrf.js:readCsrf]` / `[resume-stream-recovery.js:triggerStreamRecovery]` Consumes `window.__AG_CSRF__`, `meta[name="csrf-token"]` / `meta[name="csrfToken"]`, window `'agy:host-resume'`, and document `'visibilitychange'` events.
+- `[dom-hub.js:window.__AG_DOM_HUB__]` Shared `MutationObserver` + `requestAnimationFrame` batching hub (`subscribe(fn, opts)`) consolidating patch DOM observers into a single observer instance.
 
 ## Invariants
 - `[namespace.js:window.__AG_BRIDGE_CORE__]` / `[fetch-rewrite.js:global.__AG_FETCH_REWRITE__]` Top-level IIFE executes at most once per `window` when `__AG_BRIDGE_CORE__` is set, and `[fetch-rewrite.js:installFetchRewrite]` wraps `global.fetch` only when `__AG_FETCH_REWRITE__` is falsy and `global.fetch` is a function.

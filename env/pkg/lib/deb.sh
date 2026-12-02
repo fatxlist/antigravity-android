@@ -24,8 +24,8 @@ ar_slice() {
 
 # ar_members FILE -> member names
 ar_members() {
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" deb-members "$1"
+    if _has_pkg_core; then
+        _pkg_core deb-members "$1"
         return $?
     fi
     ar_index "$1" | awk -F'\t' '{ print $1 }'
@@ -62,8 +62,8 @@ deb_member_name() { # FILE control|data
 }
 
 deb_field() { # FILE FIELD -> value (authoritative control, single ar/decompress pass)
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" deb-field "$1" "$2"
+    if _has_pkg_core; then
+        _pkg_core deb-field "$1" "$2"
         return $?
     fi
     local f="$1" field="$2" entry m rest off sz val
@@ -130,8 +130,8 @@ _deb_validate_and_list() {
 }
 
 deb_validate_data() { # FILE -- reject absolute/traversal/non-prefix entries
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" deb-validate "$1"
+    if _has_pkg_core; then
+        _pkg_core deb-validate "$1"
         return $?
     fi
     local entry m rest off sz
@@ -162,8 +162,8 @@ deb_install_data() { # FILE DEST STRIP LIST_OUT -- single ar scan: validate+list
 
 deb_extract_data() { # FILE DEST [STRIP]
     local strip="${3:-${PKG_DEB_STRIP:-6}}"
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" deb-extract "$1" "$2" --strip "$strip"
+    if _has_pkg_core; then
+        _pkg_core deb-extract "$1" "$2" --strip "$strip"
         return $?
     fi
     local entry m rest off sz
@@ -180,8 +180,8 @@ deb_extract_data() { # FILE DEST [STRIP]
 
 deb_files() { # FILE -> relative paths under the stripped data prefix
     local strip="${PKG_DEB_STRIP:-6}"
-    if command -v python3 >/dev/null 2>&1 && [ -f "${PKG_LIB:-}/pkg_core.py" ]; then
-        python3 -B "$PKG_LIB/pkg_core.py" deb-files "$1" --strip "$strip"
+    if _has_pkg_core; then
+        _pkg_core deb-files "$1" --strip "$strip"
         return $?
     fi
     local entry m rest off sz tmp_list
