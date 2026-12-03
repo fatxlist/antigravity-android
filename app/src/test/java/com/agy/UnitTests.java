@@ -1020,6 +1020,78 @@ public final class UnitTests {
         }
     }
 
+    private static void testCoreInstallerWipeHandlesSymlinks() throws Exception {
+        File tmpDir = createTempTestDir("agy_wipe_symlinks_");
+        try {
+            File filesDir = new File(tmpDir, "files");
+            File runtimeDir = new File(filesDir, "runtime");
+            File binDir = new File(runtimeDir, "bin");
+            File geminiDir = new File(filesDir, ".gemini");
+            File externalDir = new File(tmpDir, "external_dir");
+            binDir.mkdirs();
+            geminiDir.mkdirs();
+            externalDir.mkdirs();
+
+            File keepGemini = new File(geminiDir, "keep.txt");
+            File keepExternal = new File(externalDir, "keep.txt");
+            Files.write(keepGemini.toPath(), "user-data".getBytes(StandardCharsets.UTF_8));
+            Files.write(keepExternal.toPath(), "outside".getBytes(StandardCharsets.UTF_8));
+
+            File agyBin = new File(binDir, "agy");
+            Files.write(agyBin.toPath(), "#!/system/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            Files.createSymbolicLink(new File(binDir, "a_link").toPath(), java.nio.file.Paths.get("agy"));
+            Files.createSymbolicLink(new File(binDir, "bash").toPath(), java.nio.file.Paths.get("agy"));
+            Files.createSymbolicLink(new File(binDir, "sh").toPath(), java.nio.file.Paths.get("agy"));
+            Files.createSymbolicLink(new File(binDir, "z_link").toPath(), java.nio.file.Paths.get("agy"));
+            Files.createSymbolicLink(new File(binDir, "broken").toPath(), java.nio.file.Paths.get("does_not_exist"));
+            Files.createSymbolicLink(new File(binDir, "ext_link").toPath(), externalDir.toPath());
+            Files.createSymbolicLink(new File(binDir, "gem_link").toPath(), geminiDir.toPath());
+
+            CoreInstaller.wipeDirectory(filesDir, runtimeDir);
+            check("wipeDirectory removed runtime dir with symlinks",
+                    !runtimeDir.exists() && !Files.isSymbolicLink(runtimeDir.toPath()));
+            check("wipeDirectory preserved .gemini data", keepGemini.isFile());
+            check("wipeDirectory preserved external dir via symlink", keepExternal.isFile());
+
+            File stuckDir = new File(filesDir, "stuck_runtime/bin");
+            stuckDir.mkdirs();
+            Files.createSymbolicLink(new File(stuckDir, "bash").toPath(), java.nio.file.Paths.get("agy"));
+            Files.createSymbolicLink(new File(stuckDir, "git").toPath(), java.nio.file.Paths.get("agy"));
+            CoreInstaller.wipeDirectory(filesDir, new File(filesDir, "stuck_runtime"));
+            check("wipeDirectory removed directory containing only dangling symlinks",
+                    !new File(filesDir, "stuck_runtime").exists());
+
+            CoreInstaller.wipeDirectory(filesDir, new File(filesDir, "nonexistent"));
+            check("wipeDirectory missing dir is no-op", !new File(filesDir, "nonexistent").exists());
+
+            boolean rejectedGemini = false;
+            try {
+                CoreInstaller.wipeDirectory(filesDir, geminiDir);
+            } catch (java.io.IOException expected) {
+                rejectedGemini = true;
+            }
+            check("wipeDirectory refuses .gemini", rejectedGemini && keepGemini.isFile());
+
+            boolean rejectedExternal = false;
+            try {
+                CoreInstaller.wipeDirectory(filesDir, externalDir);
+            } catch (java.io.IOException expected) {
+                rejectedExternal = true;
+            }
+            check("wipeDirectory refuses outside filesDir", rejectedExternal && keepExternal.isFile());
+
+            boolean rejectedFilesDir = false;
+            try {
+                CoreInstaller.wipeDirectory(filesDir, filesDir);
+            } catch (java.io.IOException expected) {
+                rejectedFilesDir = true;
+            }
+            check("wipeDirectory refuses filesDir root", rejectedFilesDir && filesDir.isDirectory());
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
     private static void testCoreRuntimeStateCsrfToken() {
         CoreRuntimeState.resetCsrfToken();
         String first = CoreRuntimeState.getOrCreateCsrfToken();
@@ -1066,6 +1138,7 @@ public final class UnitTests {
         testNativeObserverComponents();
         testPhase5MultiAccountAndBackup();
         testCoreInstallerWarmLaunchFastPath();
+        testCoreInstallerWipeHandlesSymlinks();
         testCoreRuntimeStateCsrfToken();
         testLoopbackSidecarProxyAndCsp();
         testPhase2OAuthAndUrlFilters();

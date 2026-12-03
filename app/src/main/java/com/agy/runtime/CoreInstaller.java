@@ -2,6 +2,9 @@ package com.agy.runtime;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 
 import com.agy.install.EnvInstaller;
@@ -13,6 +16,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 
 /** Phase 1: extract + verify the core runtime and the web UI (fail-closed). */
 public final class CoreInstaller {
@@ -358,18 +362,63 @@ public final class CoreInstaller {
     }
 
     private static void wipe(RuntimeManager rm, File dir) throws IOException {
-        assertSafeToWipe(rm, dir);
+        wipeDirectory(rm.appContext().getFilesDir(), dir);
+    }
+
+    /**
+     * Recursively deletes {@code dir} under {@code filesDir} without following symlinks.
+     * Unlinks dangling symlinks instead of skipping them via {@link File#exists()}.
+     */
+    public static void wipeDirectory(File filesDir, File dir) throws IOException {
+        if (filesDir == null || dir == null) {
+            return;
+        }
+        boolean symlink = isSymlink(dir);
+        assertSafeToWipe(filesDir, dir, symlink);
+        if (symlink) {
+            if (!dir.delete()) {
+                throw new IOException("cannot delete " + dir);
+            }
+            return;
+        }
         if (!dir.exists()) {
             return;
         }
-        File[] children = dir.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                wipe(rm, child);
+        if (dir.isDirectory()) {
+            File[] children = dir.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    wipeDirectory(filesDir, child);
+                }
             }
         }
         if (!dir.delete()) {
             throw new IOException("cannot delete " + dir);
+        }
+    }
+
+    private static boolean isSymlink(File file) {
+        if (file == null) {
+            return false;
+        }
+        try {
+            StructStat st = Os.lstat(file.getAbsolutePath());
+            if (st != null) {
+                return OsConstants.S_ISLNK(st.st_mode);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return Files.isSymbolicLink(file.toPath());
+        } catch (Throwable ignored) {
+        }
+        try {
+            File parent = file.getParentFile();
+            File canonParent = parent != null ? parent.getCanonicalFile() : null;
+            File expected = canonParent != null ? new File(canonParent, file.getName()) : file;
+            return !expected.getCanonicalFile().equals(expected.getAbsoluteFile());
+        } catch (IOException ignored) {
+            return false;
         }
     }
 
@@ -378,11 +427,20 @@ public final class CoreInstaller {
      * files dir itself, the {@code $HOME/.gemini} user data, any ancestor of it,
      * and anything outside {@code getFilesDir()}.
      */
-    private static void assertSafeToWipe(RuntimeManager rm, File dir) throws IOException {
-        File files = rm.appContext().getFilesDir();
-        String filesPath = files.getCanonicalPath();
-        String geminiPath = new File(files, RuntimePaths.GEMINI_DIR).getCanonicalPath();
-        String target = dir.getCanonicalPath();
+    private static void assertSafeToWipe(File filesDir, File dir, boolean isSymlink) throws IOException {
+        String filesPath = filesDir.getCanonicalPath();
+        String geminiPath = new File(filesDir, RuntimePaths.GEMINI_DIR).getCanonicalPath();
+        String target;
+        if (isSymlink) {
+            File parent = dir.getParentFile();
+            String name = dir.getName();
+            if (parent == null || name.isEmpty() || ".".equals(name) || "..".equals(name)) {
+                throw new IOException("refusing to wipe invalid symlink: " + dir);
+            }
+            target = new File(parent.getCanonicalFile(), name).getPath();
+        } else {
+            target = dir.getCanonicalPath();
+        }
         if (!target.startsWith(filesPath + File.separator)) {
             throw new IOException("refusing to wipe outside filesDir: " + dir);
         }
