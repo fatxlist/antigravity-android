@@ -705,6 +705,7 @@ public final class VoiceForegroundService extends Service {
     }
 
     private static void dispatchStateChanged(Context context, final boolean isActive, final boolean isMuted) {
+        CoreIdleController.getShared().noteActivity(isActive ? "voice_start" : "voice_stop");
         if (context != null) {
             try {
                 Intent broadcast = new Intent(ACTION_VOICE_STATE_CHANGED);

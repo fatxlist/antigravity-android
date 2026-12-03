@@ -847,6 +847,7 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return;
         }
+        com.agy.core.CoreIdleController.getShared().noteActivity("js_wake_lease");
         com.agy.core.WakeLockHolder.getShared().renewLeaseThrottled(appContext,
                 durationMs > 0 ? durationMs : com.agy.core.WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
     }
@@ -856,7 +857,26 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return;
         }
+        com.agy.core.CoreIdleController.getShared().setJsAgentActive(active);
         com.agy.core.WakeLockHolder.getShared().setTagHeld(appContext, "js_agent_turn", active);
+    }
+
+    @JavascriptInterface
+    public long getCoreIdleStopTimeoutMs(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return -1L;
+        }
+        return com.agy.core.CoreIdlePolicy.getIdleTimeoutMs(appContext);
+    }
+
+    @JavascriptInterface
+    public long setCoreIdleStopTimeoutMs(String token, long timeoutMs) {
+        if (!matchesNativeBridgeToken(token)) {
+            return -1L;
+        }
+        long saved = com.agy.core.CoreIdlePolicy.setIdleTimeoutMs(appContext, timeoutMs);
+        com.agy.core.CoreIdleController.getShared().onTimeoutSettingChanged(saved);
+        return saved;
     }
 
     private boolean matchesNativeBridgeToken(String candidate) {

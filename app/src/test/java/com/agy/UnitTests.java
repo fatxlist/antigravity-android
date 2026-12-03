@@ -1079,6 +1079,7 @@ public final class UnitTests {
         testPhase2RuntimeHardening();
         testPhase3StartupAndUnpackOptimizations();
         testPhase4EnvAgySync();
+        testCoreIdleShutdownPolicyAndController();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -1811,5 +1812,178 @@ public final class UnitTests {
         } finally {
             deleteRecursively(tmp);
         }
+    }
+
+    private static void testCoreIdleShutdownPolicyAndController() throws Exception {
+        check("normalizeIdleTimeoutMs <=0 disables",
+                com.agy.core.CoreIdlePolicy.normalizeIdleTimeoutMs(0L) == 0L);
+        check("normalizeIdleTimeoutMs negative disables",
+                com.agy.core.CoreIdlePolicy.normalizeIdleTimeoutMs(-100L) == 0L);
+        check("normalizeIdleTimeoutMs clamps min",
+                com.agy.core.CoreIdlePolicy.normalizeIdleTimeoutMs(5_000L) == com.agy.core.CoreIdlePolicy.MIN_IDLE_TIMEOUT_MS);
+        check("normalizeIdleTimeoutMs clamps max",
+                com.agy.core.CoreIdlePolicy.normalizeIdleTimeoutMs(999_999_999L) == com.agy.core.CoreIdlePolicy.MAX_IDLE_TIMEOUT_MS);
+        check("normalizeIdleTimeoutMs preserves valid",
+                com.agy.core.CoreIdlePolicy.normalizeIdleTimeoutMs(300_000L) == 300_000L);
+
+        check("hasActiveTrajectoriesJson fail-closed on null",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(null));
+        check("hasActiveTrajectoriesJson fail-closed on malformed",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson("{bad"));
+        check("hasActiveTrajectoriesJson fail-closed on error field",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson("{\"error\":\"boom\"}"));
+        check("hasActiveTrajectoriesJson empty object is idle",
+                !com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson("{}"));
+        check("hasActiveTrajectoriesJson all idle",
+                !com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":\"CASCADE_RUN_STATUS_IDLE\"}}}"));
+        check("hasActiveTrajectoriesJson detects RUNNING",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":\"CASCADE_RUN_STATUS_RUNNING\"}}}"));
+        check("hasActiveTrajectoriesJson detects numeric BUSY",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":4}}}"));
+        check("hasActiveTrajectoriesJson detects notFullyIdle",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":\"CASCADE_RUN_STATUS_IDLE\",\"notFullyIdle\":true}}}"));
+        check("hasActiveTrajectoriesJson detects waitingSteps",
+                com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":\"CASCADE_RUN_STATUS_IDLE\",\"waitingSteps\":[{\"id\":\"1\"}]}}}"));
+        check("hasActiveTrajectoriesJson ignores killed",
+                !com.agy.core.CoreIdlePolicy.hasActiveTrajectoriesJson(
+                        "{\"trajectorySummaries\":{\"a\":{\"status\":\"CASCADE_RUN_STATUS_RUNNING\",\"killed\":true}}}"));
+
+        File tmp = createTempTestDir("agy_idle_");
+        try {
+            check("hasBlockingDaemonTasks false when missing",
+                    !com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, 2_000_000_000L));
+            File daemonDir = new File(tmp, ".gemini/antigravity-app/daemon");
+            daemonDir.mkdirs();
+            File tasksFile = new File(daemonDir, "tasks.json");
+
+            Files.write(tasksFile.toPath(), "[{\"id\":\"w1\",\"enabled\":true,\"trigger\":{\"type\":\"webhook\"}}]".getBytes(StandardCharsets.UTF_8));
+            long postGraceNow = tasksFile.lastModified() + 120_000L;
+            check("hasBlockingDaemonTasks true for enabled webhook",
+                    com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, postGraceNow));
+
+            Files.write(tasksFile.toPath(), "[{\"id\":\"w1\",\"enabled\":false,\"trigger\":{\"type\":\"webhook\"}}]".getBytes(StandardCharsets.UTF_8));
+            postGraceNow = tasksFile.lastModified() + 120_000L;
+            check("hasBlockingDaemonTasks false for disabled webhook",
+                    !com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, postGraceNow));
+
+            long farSec = (postGraceNow + 600_000L) / 1000L;
+            Files.write(tasksFile.toPath(), ("[{\"id\":\"d1\",\"enabled\":true,\"trigger\":{\"type\":\"once\",\"run_at\":" + farSec + "}}]").getBytes(StandardCharsets.UTF_8));
+            postGraceNow = tasksFile.lastModified() + 120_000L;
+            farSec = (postGraceNow + 600_000L) / 1000L;
+            Files.write(tasksFile.toPath(), ("[{\"id\":\"d1\",\"enabled\":true,\"trigger\":{\"type\":\"once\",\"run_at\":" + farSec + "}}]").getBytes(StandardCharsets.UTF_8));
+            postGraceNow = tasksFile.lastModified() + 120_000L;
+            check("hasBlockingDaemonTasks false for far once task",
+                    !com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, postGraceNow));
+            check("hasBlockingDaemonTasks true during recent edit grace",
+                    com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, tasksFile.lastModified() + 5_000L));
+
+            long soonSec = (postGraceNow + 20_000L) / 1000L;
+            Files.write(tasksFile.toPath(), ("[{\"id\":\"d2\",\"enabled\":true,\"trigger\":{\"type\":\"once\",\"run_at\":" + soonSec + "}}]").getBytes(StandardCharsets.UTF_8));
+            postGraceNow = tasksFile.lastModified() + 120_000L;
+            soonSec = (postGraceNow + 20_000L) / 1000L;
+            Files.write(tasksFile.toPath(), ("[{\"id\":\"d2\",\"enabled\":true,\"trigger\":{\"type\":\"once\",\"run_at\":" + soonSec + "}}]").getBytes(StandardCharsets.UTF_8));
+            postGraceNow = tasksFile.lastModified() + 120_000L;
+            check("hasBlockingDaemonTasks true for imminent once task",
+                    com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, postGraceNow));
+
+            Files.write(tasksFile.toPath(), "{corrupt".getBytes(StandardCharsets.UTF_8));
+            check("hasBlockingDaemonTasks fail-closed on corrupt json",
+                    com.agy.core.CoreIdlePolicy.hasBlockingDaemonTasks(tmp, tasksFile.lastModified() + 120_000L));
+        } finally {
+            deleteRecursively(tmp);
+        }
+
+        final long[] fakeNow = new long[]{1_000_000L};
+        final com.agy.core.CoreIdleController ctrl = new com.agy.core.CoreIdleController(
+                new com.agy.core.CoreIdleController.Clock() {
+                    @Override
+                    public long nowMs() {
+                        return fakeNow[0];
+                    }
+                });
+        final boolean[] localBusy = new boolean[]{false};
+        final boolean[] offThreadBusy = new boolean[]{false};
+        final Runnable[] midProbeAction = new Runnable[]{null};
+        final int[] stopCalls = new int[]{0};
+
+        com.agy.core.CoreIdleController.Host host = new com.agy.core.CoreIdleController.Host() {
+            @Override
+            public boolean isLocalSubsystemBusy() {
+                return localBusy[0];
+            }
+
+            @Override
+            public boolean checkOffThreadBusy() {
+                if (midProbeAction[0] != null) {
+                    Runnable r = midProbeAction[0];
+                    midProbeAction[0] = null;
+                    r.run();
+                }
+                return offThreadBusy[0];
+            }
+
+            @Override
+            public void requestIdleStop() {
+                stopCalls[0]++;
+            }
+        };
+
+        ctrl.attachService(host, 120_000L);
+        ctrl.setUiForeground(true);
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while UI foreground", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        ctrl.setUiForeground(false);
+        ctrl.setNativeAgentActive(true);
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while native agent active", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        ctrl.setNativeAgentActive(false);
+        ctrl.setJsAgentActive(true);
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while JS agent active", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        ctrl.setJsAgentActive(false);
+        ctrl.onGatewayRequestStart();
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while gateway RPC active", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+        ctrl.onGatewayRequestEnd();
+
+        localBusy[0] = true;
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while local subsystem busy", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+        localBusy[0] = false;
+
+        offThreadBusy[0] = true;
+        fakeNow[0] += 200_000L;
+        check("controller does not stop while off-thread busy", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+        offThreadBusy[0] = false;
+        check("off-thread busy resets idle window", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        ctrl.noteDaemonWakeup();
+        fakeNow[0] += 60_000L;
+        check("daemon wakeup grace blocks early stop", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        fakeNow[0] += 70_000L;
+        midProbeAction[0] = new Runnable() {
+            @Override
+            public void run() {
+                ctrl.noteActivity("mid_probe_race");
+            }
+        };
+        check("mid-probe activity aborts stop", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 0);
+
+        fakeNow[0] += 125_000L;
+        check("complete idle fires stop once", ctrl.evaluateTickSyncForTest() && stopCalls[0] == 1);
+
+        ctrl.onTimeoutSettingChanged(0L);
+        fakeNow[0] += 200_000L;
+        check("timeout=0 disables stop", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 1);
+        ctrl.detachService(host);
     }
 }

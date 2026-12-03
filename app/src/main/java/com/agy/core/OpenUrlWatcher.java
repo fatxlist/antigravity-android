@@ -165,6 +165,7 @@ public final class OpenUrlWatcher {
         }
         lastDispatchedUrl = url;
         lastDispatchedTime = now;
+        CoreIdleController.getShared().noteActivity("open_url");
         Log.i(TAG, "dispatching external URL: " + SensitiveDataRedactor.safeUrl(url));
         openUrl(url);
     }

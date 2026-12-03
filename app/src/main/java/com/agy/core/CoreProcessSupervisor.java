@@ -245,6 +245,7 @@ public final class CoreProcessSupervisor {
                 Log.i(TAG, readyStatus);
                 CoreLogWriter.writeLine(log, readyStatus);
                 WakeLockHolder.getShared().endBootLease(appContext);
+                CoreIdleController.getShared().noteActivity("core_ready");
                 return true;
             }
         }

@@ -50,6 +50,8 @@ public final class CoreRuntimeState {
     public static volatile int readyGeneration = 0;
     /** True while CoreServerService is alive (used to guard deferred background work). */
     public static volatile boolean serviceActive = false;
+    /** True while CoreServerService is performing an automatic idle shutdown. */
+    public static volatile boolean idleStopping = false;
 
     public static void addStateListener(Runnable listener) {
         if (listener != null) {

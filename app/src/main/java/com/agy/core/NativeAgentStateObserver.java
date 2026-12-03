@@ -147,6 +147,7 @@ public final class NativeAgentStateObserver {
         NativeAgentStateObserver observer = instance;
         WakeLockHolder.getShared().setTagHeld(observer != null ? observer.context : null,
                 "native_agent_running", nowActive);
+        CoreIdleController.getShared().setNativeAgentActive(nowActive);
         if (target != null) {
             target.onActiveStateChanged(nowActive);
         }

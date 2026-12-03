@@ -18,8 +18,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class EnvInstallScheduler {
 
     private static final String TAG = "EnvInstallScheduler";
+    private static final AtomicBoolean inProgress = new AtomicBoolean(false);
 
     private EnvInstallScheduler() {
+    }
+
+    public static boolean isRunning() {
+        return inProgress.get();
     }
 
     public static void schedule(final RuntimeManager rm, final AtomicBoolean started) {
@@ -30,6 +35,7 @@ public final class EnvInstallScheduler {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
+                inProgress.set(true);
                 try {
                     boolean fresh = EnvInstaller.install(rm.appContext());
                     EnvBundleManifest manifest = EnvBundleManifest.load(rm.appContext().getAssets());
@@ -54,6 +60,9 @@ public final class EnvInstallScheduler {
                     started.set(false);
                     Log.e(TAG, "env install failed; core continues without bionic tools: "
                             + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()), e);
+                } finally {
+                    inProgress.set(false);
+                    com.agy.core.CoreIdleController.getShared().noteActivity("env_install_done");
                 }
             }
         }, "EnvInstallThread");

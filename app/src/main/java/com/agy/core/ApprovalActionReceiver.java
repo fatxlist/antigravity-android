@@ -303,6 +303,22 @@ public final class ApprovalActionReceiver extends BroadcastReceiver {
         }
     }
 
+    public static boolean hasRecentPendingApprovals(Context context, long maxAgeMs) {
+        if (context == null || maxAgeMs <= 0L) {
+            return false;
+        }
+        ensureLoaded(context);
+        long now = System.currentTimeMillis();
+        for (ApprovalRecord rec : RECORDS.values()) {
+            if (rec != null && "pending".equals(rec.status)) {
+                if (rec.createdAt <= 0L || (now >= rec.createdAt && (now - rec.createdAt) <= maxAgeMs)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static void registerPending(Context context, String requestId, String title, String message) {
         registerPending(context, requestId, title, message, "", "", "");
     }

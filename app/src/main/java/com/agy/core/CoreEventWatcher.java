@@ -181,6 +181,7 @@ public final class CoreEventWatcher {
     }
 
     private void handleApprovalRequest(String safeLine) {
+        CoreIdleController.getShared().noteActivity("core_event");
         String requestId = extractGroup(REQUEST_ID_PATTERN, safeLine);
         if (requestId.isEmpty()) {
             requestId = "core_req_" + System.currentTimeMillis();
@@ -243,6 +244,7 @@ public final class CoreEventWatcher {
     }
 
     private void handleSubagentEvent(String safeLine, String phase) {
+        CoreIdleController.getShared().noteActivity("core_event");
         String subagentId = extractGroup(SUBAGENT_ID_PATTERN, safeLine);
         String cascadeId = extractGroup(CASCADE_ID_PATTERN, safeLine);
         String role = extractGroup(ROLE_PATTERN, safeLine);

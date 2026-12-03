@@ -113,6 +113,11 @@ public final class WebBrowserAutomationHandler {
         }
     }
 
+    /** Returns true while an offscreen browser navigation is in flight. */
+    public boolean isBusy() {
+        return activeNavLatch != null;
+    }
+
     /** Releases the offscreen WebView if initialized. Safe to call from any thread. */
     public void close() {
         synchronized (opLock) {

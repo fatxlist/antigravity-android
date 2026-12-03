@@ -106,6 +106,7 @@ public class MainActivity extends Activity
     private boolean webViewPaused = false;
     private boolean awaitingStorageSettingsReturn = false;
     private boolean destroying = false;
+    private boolean pendingManualRestart = false;
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
@@ -208,6 +209,12 @@ public class MainActivity extends Activity
             } else {
                 splash.showFatalError(error);
             }
+            return;
+        }
+        if (activityResumed && !destroying && !pendingManualRestart
+                && (!CoreRuntimeState.serviceActive || CoreRuntimeState.idleStopping)
+                && CoreRuntimeState.lastError == null) {
+            ensureCoreServiceRunningIfNeeded();
             return;
         }
         if (CoreRuntimeState.serverUrl != null && webViewHost != null) {
@@ -475,6 +482,26 @@ public class MainActivity extends Activity
         splash.showFatalError(message);
     }
 
+    private void ensureCoreServiceRunningIfNeeded() {
+        if (destroying || !activityResumed || pendingManualRestart) {
+            return;
+        }
+        if (!CoreRuntimeState.serviceActive || CoreRuntimeState.idleStopping) {
+            handler.removeCallbacks(splashWatchdog);
+            handler.removeCallbacks(splashDeadlineTask);
+            appLoaded = false;
+            pageFinished = false;
+            uiReady = false;
+            loadedGeneration = -1;
+            splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+            if (splash != null) {
+                splash.clearFatal();
+                splash.showLoading();
+            }
+            startCoreService();
+        }
+    }
+
     /** Retry re-runs install + start: stop the service, then start it again. */
     private void retryCore() {
         handler.removeCallbacks(splashWatchdog);
@@ -486,6 +513,7 @@ public class MainActivity extends Activity
         loadedGeneration = -1;
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         splash.showLoading();
+        pendingManualRestart = true;
         CoreServiceLauncher.stop(this);
         try {
             java.io.File marker = new java.io.File(runtimeManager.getRuntimeDir(), com.agy.runtime.RuntimePaths.RUNTIME_MARKER);
@@ -497,6 +525,7 @@ public class MainActivity extends Activity
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                pendingManualRestart = false;
                 startCoreService();
                 watchCore();
             }
@@ -514,10 +543,12 @@ public class MainActivity extends Activity
         loadedGeneration = -1;
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         splash.showLoading();
+        pendingManualRestart = true;
         CoreServiceLauncher.stop(this);
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
+                pendingManualRestart = false;
                 startCoreService();
                 watchCore();
             }
@@ -1001,6 +1032,7 @@ public class MainActivity extends Activity
             voiceDictation = null;
         }
         if (activeActivity == this) {
+            com.agy.core.CoreIdleController.getShared().setUiForeground(false);
             VoiceForegroundService.setStateListener(null);
             activeActivity = null;
             com.agy.ui.download.FileDownloader.clearPendingTask();
@@ -1099,6 +1131,7 @@ public class MainActivity extends Activity
     @Override
     protected void onPause() {
         activityResumed = false;
+        com.agy.core.CoreIdleController.getShared().setUiForeground(false);
         com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", false);
         com.agy.core.WakeLockHolder.getShared()
                 .renewLease(this, com.agy.core.WakeLockHolder.PAUSE_GRACE_LEASE_MS);
@@ -1137,6 +1170,7 @@ public class MainActivity extends Activity
         super.onResume();
         activityResumed = true;
         activeActivity = this;
+        com.agy.core.CoreIdleController.getShared().setUiForeground(true);
         com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", true);
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
@@ -1154,6 +1188,7 @@ public class MainActivity extends Activity
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
+        ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         handler.removeCallbacks(coreWatchTask);
         watchCore();

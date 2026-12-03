@@ -103,5 +103,12 @@ var I18N_DICT_RU = {
   'Add Account': 'Добавить аккаунт',
   'Switch': 'Переключить',
   'Switching...': 'Переключение...',
-  'Active': 'Активен'
+  'Active': 'Активен',
+  'Auto-stop Idle Service': 'Автоостановка в простое',
+  'Stop background core when fully idle': 'Останавливать фоновое ядро при полном простое',
+  'Off': 'Выкл',
+  '2 min': '2 мин',
+  '5 min': '5 мин',
+  '15 min': '15 мин',
+  '30 min': '30 мин'
 };

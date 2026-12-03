@@ -104,7 +104,14 @@ var I18N_DICT_RU = {
   'Add Account': 'Добавить аккаунт',
   'Switch': 'Переключить',
   'Switching...': 'Переключение...',
-  'Active': 'Активен'
+  'Active': 'Активен',
+  'Auto-stop Idle Service': 'Автоостановка в простое',
+  'Stop background core when fully idle': 'Останавливать фоновое ядро при полном простое',
+  'Off': 'Выкл',
+  '2 min': '2 мин',
+  '5 min': '5 мин',
+  '15 min': '15 мин',
+  '30 min': '30 мин'
 };
 
 var I18N_DICT_ZH = {
@@ -212,7 +219,14 @@ var I18N_DICT_ZH = {
   'Add Account': '添加账户',
   'Switch': '切换',
   'Switching...': '切换中...',
-  'Active': '当前使用'
+  'Active': '当前使用',
+  'Auto-stop Idle Service': '空闲自动停止服务',
+  'Stop background core when fully idle': '完全空闲时停止后台核心服务',
+  'Off': '关闭',
+  '2 min': '2 分钟',
+  '5 min': '5 分钟',
+  '15 min': '15 分钟',
+  '30 min': '30 分钟'
 };
 
 var global = typeof window !== 'undefined' ? window : this;

@@ -17,6 +17,7 @@ var STORAGE_KEYS = {
   desktopMode: 'ag_desktop_mode',
   extraKeys: 'ag_extra_keys_visible',
   enterNewlineDesktop: 'ag_enter_newline_desktop',
+  coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -140,6 +141,43 @@ function setEnterNewlineDesktopState(enabled) {
   var next = !!enabled;
   writeStorage(STORAGE_KEYS.enterNewlineDesktop, next ? 'true' : 'false');
   return next;
+}
+
+function getCoreIdleStopTimeoutMs() {
+  var android = getAndroid();
+  try {
+    if (android && typeof android.getCoreIdleStopTimeoutMs === 'function') {
+      var nativeVal = Number(android.getCoreIdleStopTimeoutMs(getNativeToken()));
+      if (!isNaN(nativeVal) && nativeVal >= 0) {
+        return nativeVal;
+      }
+    }
+  } catch (_) {}
+  var stored = readStorage(STORAGE_KEYS.coreIdleStopTimeout);
+  if (stored !== null && stored !== '') {
+    var parsed = Number(stored);
+    if (!isNaN(parsed) && parsed >= 0) return parsed;
+  }
+  return 300000;
+}
+
+function setCoreIdleStopTimeoutMs(timeoutMs) {
+  var num = Number(timeoutMs);
+  if (isNaN(num) || num < 0) num = 0;
+  writeStorage(STORAGE_KEYS.coreIdleStopTimeout, String(num));
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setCoreIdleStopTimeoutMs === 'function') {
+      var saved = Number(android.setCoreIdleStopTimeoutMs(getNativeToken(), num));
+      if (!isNaN(saved) && saved >= 0) {
+        writeStorage(STORAGE_KEYS.coreIdleStopTimeout, String(saved));
+        return saved;
+      }
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setCoreIdleStopTimeoutMs failed:', e); } catch (_) {}
+  }
+  return num;
 }
 
 function normalizeLocalPreviewUrl(raw) {

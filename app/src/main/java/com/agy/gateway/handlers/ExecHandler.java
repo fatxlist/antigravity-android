@@ -89,6 +89,15 @@ public final class ExecHandler {
         };
     }
 
+    public boolean hasRunningTasks() {
+        for (ExecTask t : tasks.values()) {
+            if (!t.isTerminal()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void shutdown() {
         for (ExecTask t : tasks.values()) {
             if (!t.isTerminal()) {

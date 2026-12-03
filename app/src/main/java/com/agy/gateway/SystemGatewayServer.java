@@ -63,6 +63,7 @@ public final class SystemGatewayServer {
     private final LogRingBuffer logBuffer;
     private final ExecutorService executor = createGatewayExecutor();
     private final String gatewayToken;
+    private final AtomicInteger activeRequests = new AtomicInteger(0);
 
     private volatile boolean running = false;
     private ServerSocket serverSocket;
@@ -303,6 +304,8 @@ public final class SystemGatewayServer {
                         gatewayRefHeld = isAuthorized(gatewayToken, headers);
                         if (gatewayRefHeld) {
                             com.agy.core.WakeLockHolder.getShared().acquireRef(context, "gateway");
+                            activeRequests.incrementAndGet();
+                            com.agy.core.CoreIdleController.getShared().onGatewayRequestStart();
                         }
                         if (!gatewayRefHeld) {
                             statusCode = 401;
@@ -366,6 +369,8 @@ public final class SystemGatewayServer {
                     }
                 } finally {
                     if (gatewayRefHeld) {
+                        activeRequests.decrementAndGet();
+                        com.agy.core.CoreIdleController.getShared().onGatewayRequestEnd();
                         com.agy.core.WakeLockHolder.getShared().releaseRef("gateway");
                     }
                 }
@@ -373,6 +378,10 @@ public final class SystemGatewayServer {
         } catch (Exception e) {
             Log.d(TAG, "client error: " + e.getMessage());
         }
+    }
+
+    public boolean hasActiveWork() {
+        return activeRequests.get() > 0 || dispatcher.hasActiveWork();
     }
 
     private JSONObject buildStatusJson() {

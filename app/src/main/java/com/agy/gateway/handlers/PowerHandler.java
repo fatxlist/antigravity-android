@@ -108,6 +108,13 @@ public final class PowerHandler {
         }
     }
 
+    public boolean hasActiveLocks() {
+        synchronized (lockGuard) {
+            cleanupUnheldLocked();
+            return !locks.isEmpty();
+        }
+    }
+
     public void releaseAll() {
         synchronized (lockGuard) {
             for (String tag : locks.keySet()) {

@@ -35,10 +35,15 @@ public final class CoreServerService extends Service {
     private com.agy.gateway.SystemGatewayServer gatewayServer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile boolean destroyed;
+    private volatile int lastStartId = -1;
+    private volatile boolean idleStopping = false;
+    private CoreIdleController.Host idleHost;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        idleStopping = false;
+        CoreRuntimeState.idleStopping = false;
         ForegroundNotification.start(this);
         CoreRuntimeState.serviceActive = true;
         runtime = new RuntimeManager(this);
@@ -86,6 +91,64 @@ public final class CoreServerService extends Service {
         observerInit.start();
 
         startBackgroundDaemon();
+
+        idleHost = new CoreIdleController.Host() {
+            @Override
+            public boolean isLocalSubsystemBusy() {
+                return destroyed
+                        || idleStopping
+                        || CoreRuntimeState.serverUrl == null
+                        || CoreRuntimeState.restarting
+                        || VoiceForegroundService.isActive()
+                        || NativeAgentStateObserver.hasActiveAgents()
+                        || WakeLockHolder.getShared().shouldHold()
+                        || com.agy.runtime.EnvInstallScheduler.isRunning()
+                        || (gatewayServer != null && gatewayServer.hasActiveWork())
+                        || ApprovalActionReceiver.hasRecentPendingApprovals(
+                                CoreServerService.this, CoreIdlePolicy.RECENT_PENDING_APPROVAL_MS);
+            }
+
+            @Override
+            public boolean checkOffThreadBusy() {
+                long nowWallMs = System.currentTimeMillis();
+                return CoreIdlePolicy.hasBlockingDaemonTasks(getFilesDir(), nowWallMs)
+                        || CoreIdlePolicy.hasActiveDaemonWorkerChild(getFilesDir())
+                        || CoreIdleProbe.hasActiveTrajectories(CoreServerService.this);
+            }
+
+            @Override
+            public void requestIdleStop() {
+                Runnable task = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroyed || idleStopping || CoreIdleController.getShared().isUiForeground()) {
+                            return;
+                        }
+                        Log.i(TAG, "Stopping CoreServerService after complete idle");
+                        idleStopping = true;
+                        CoreRuntimeState.idleStopping = true;
+                        boolean stopped;
+                        if (lastStartId >= 0) {
+                            stopped = stopSelfResult(lastStartId);
+                        } else {
+                            stopSelf();
+                            stopped = true;
+                        }
+                        if (!stopped) {
+                            idleStopping = false;
+                            CoreRuntimeState.idleStopping = false;
+                            CoreIdleController.getShared().noteActivity("stop_aborted_by_new_start");
+                        }
+                    }
+                };
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    task.run();
+                } else {
+                    mainHandler.post(task);
+                }
+            }
+        };
+        CoreIdleController.getShared().attachService(idleHost, CoreIdlePolicy.getIdleTimeoutMs(this));
     }
 
     /**
@@ -300,6 +363,9 @@ public final class CoreServerService extends Service {
     @Override
     public void onDestroy() {
         destroyed = true;
+        idleStopping = false;
+        CoreRuntimeState.idleStopping = false;
+        CoreIdleController.getShared().detachService(idleHost);
         CoreRuntimeState.serviceActive = false;
         stopBackgroundDaemon();
         if (gatewayServer != null) {
@@ -334,10 +400,16 @@ public final class CoreServerService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        lastStartId = startId;
+        idleStopping = false;
+        CoreRuntimeState.idleStopping = false;
         if (intent != null && DaemonAlarmReceiver.ACTION_DAEMON_WAKEUP.equals(intent.getAction())) {
             if (wakeLock != null) {
-                wakeLock.renewLease(this, 15_000L);
+                wakeLock.renewLease(this, 30_000L);
             }
+            CoreIdleController.getShared().noteDaemonWakeup();
+        } else {
+            CoreIdleController.getShared().noteActivity("service_start");
         }
         WakeLockHolder.releaseWakeupBridge();
         return START_STICKY;

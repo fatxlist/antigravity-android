@@ -18,6 +18,7 @@ var STORAGE_KEYS = {
   desktopMode: 'ag_desktop_mode',
   extraKeys: 'ag_extra_keys_visible',
   enterNewlineDesktop: 'ag_enter_newline_desktop',
+  coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -141,6 +142,43 @@ function setEnterNewlineDesktopState(enabled) {
   var next = !!enabled;
   writeStorage(STORAGE_KEYS.enterNewlineDesktop, next ? 'true' : 'false');
   return next;
+}
+
+function getCoreIdleStopTimeoutMs() {
+  var android = getAndroid();
+  try {
+    if (android && typeof android.getCoreIdleStopTimeoutMs === 'function') {
+      var nativeVal = Number(android.getCoreIdleStopTimeoutMs(getNativeToken()));
+      if (!isNaN(nativeVal) && nativeVal >= 0) {
+        return nativeVal;
+      }
+    }
+  } catch (_) {}
+  var stored = readStorage(STORAGE_KEYS.coreIdleStopTimeout);
+  if (stored !== null && stored !== '') {
+    var parsed = Number(stored);
+    if (!isNaN(parsed) && parsed >= 0) return parsed;
+  }
+  return 300000;
+}
+
+function setCoreIdleStopTimeoutMs(timeoutMs) {
+  var num = Number(timeoutMs);
+  if (isNaN(num) || num < 0) num = 0;
+  writeStorage(STORAGE_KEYS.coreIdleStopTimeout, String(num));
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setCoreIdleStopTimeoutMs === 'function') {
+      var saved = Number(android.setCoreIdleStopTimeoutMs(getNativeToken(), num));
+      if (!isNaN(saved) && saved >= 0) {
+        writeStorage(STORAGE_KEYS.coreIdleStopTimeout, String(saved));
+        return saved;
+      }
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setCoreIdleStopTimeoutMs failed:', e); } catch (_) {}
+  }
+  return num;
 }
 
 function normalizeLocalPreviewUrl(raw) {
@@ -2047,6 +2085,10 @@ function syncDrawerState() {
   if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
     langSelect.value = global.__agI18n.getLocale();
   }
+  var idleStopSelect = doc.getElementById('ag-mb-select-idle-stop');
+  if (idleStopSelect && typeof getCoreIdleStopTimeoutMs === 'function') {
+    idleStopSelect.value = String(getCoreIdleStopTimeoutMs());
+  }
   var shareBtn = doc.getElementById('ag-mb-drawer-share');
   if (shareBtn) {
     if (state.pendingShare && state.pendingShare.formatted) {
@@ -2226,6 +2268,54 @@ function buildAndroidToolsCard(onActionDone) {
   langRow.appendChild(langText);
   langRow.appendChild(langSelect);
   card.appendChild(langRow);
+
+  var idleRow = doc.createElement('div');
+  idleRow.className = 'ag-mb-row';
+  var idleText = doc.createElement('div');
+  idleText.className = 'ag-mb-row-label';
+  var idleTitle = doc.createElement('span');
+  idleTitle.className = 'ag-mb-row-title';
+  idleTitle.textContent = 'Auto-stop Idle Service';
+  var idleSub = doc.createElement('span');
+  idleSub.className = 'ag-mb-row-sub';
+  idleSub.textContent = 'Stop background core when fully idle';
+  idleText.appendChild(idleTitle);
+  idleText.appendChild(idleSub);
+  var idleSelect = doc.createElement('select');
+  idleSelect.id = 'ag-mb-select-idle-stop';
+  idleSelect.className = 'ag-mb-select';
+  idleSelect.setAttribute('aria-label', 'Auto-stop Idle Service');
+  var idleOptions = [
+    ['0', 'Off'],
+    ['120000', '2 min'],
+    ['300000', '5 min'],
+    ['900000', '15 min'],
+    ['1800000', '30 min']
+  ];
+  idleOptions.forEach(function (pair) {
+    var opt = doc.createElement('option');
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    idleSelect.appendChild(opt);
+  });
+  idleSelect.value = String(getCoreIdleStopTimeoutMs());
+  idleSelect.addEventListener('change', function () {
+    var ms = Number(idleSelect.value);
+    var saved = setCoreIdleStopTimeoutMs(ms);
+    idleSelect.value = String(saved);
+    if (saved <= 0) {
+      showBridgeToast('Auto-stop disabled');
+    } else {
+      var selectedOpt = idleSelect.options && idleSelect.selectedIndex >= 0
+        ? idleSelect.options[idleSelect.selectedIndex]
+        : null;
+      var label = selectedOpt ? selectedOpt.textContent : (Math.round(saved / 60000) + ' min');
+      showBridgeToast('Auto-stop after ' + label + ' idle');
+    }
+  });
+  idleRow.appendChild(idleText);
+  idleRow.appendChild(idleSelect);
+  card.appendChild(idleRow);
 
   // Localhost Preview
   var previewRow = doc.createElement('div');
@@ -3197,6 +3287,8 @@ global.__agMobileBridge = {
   setExtraKeysVisible: setExtraKeysState,
   isEnterNewlineDesktop: getEnterNewlineDesktopState,
   setEnterNewlineDesktop: setEnterNewlineDesktopState,
+  getCoreIdleStopTimeoutMs: getCoreIdleStopTimeoutMs,
+  setCoreIdleStopTimeoutMs: setCoreIdleStopTimeoutMs,
   toggleComposerExpand: toggleComposerExpand,
   isComposerExpanded: function () { return !!state.composerExpanded; },
   openLocalPreview: triggerLocalPreview,

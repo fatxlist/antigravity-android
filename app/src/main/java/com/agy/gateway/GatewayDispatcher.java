@@ -182,6 +182,12 @@ public final class GatewayDispatcher {
         return commandHistory;
     }
 
+    public boolean hasActiveWork() {
+        return execHandler.hasRunningTasks()
+                || powerHandler.hasActiveLocks()
+                || webBrowserAutomationHandler.isBusy();
+    }
+
     public void releaseResources() {
         execHandler.shutdown();
         webBrowserAutomationHandler.close();
