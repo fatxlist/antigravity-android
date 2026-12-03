@@ -1652,7 +1652,8 @@ public final class UnitTests {
 
     private static void testPhase1ProcessDrainAndPowerTimeout() throws Exception {
         long t0 = System.nanoTime();
-        Process proc = new ProcessBuilder("/system/bin/sh", "-c", "sleep 5").start();
+        String shell = new File("/system/bin/sh").canExecute() ? "/system/bin/sh" : "/bin/sh";
+        Process proc = new ProcessBuilder(shell, "-c", "sleep 5").start();
         boolean finished = ProcessUtils.drainAndWait(proc, 150, java.util.concurrent.TimeUnit.MILLISECONDS);
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
         check("drainAndWait must time out on silent process", !finished);
