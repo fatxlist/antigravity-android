@@ -109,10 +109,10 @@ bash build.sh
 ### Автоматические тесты
 
 ```bash
-# Полный прогон всех CI-проверок и E2E-теста ядра:
+# Полный прогон всех локальных проверок и E2E-теста ядра:
 bash test_all_modules.sh
 
-# Отдельные наборы проверок (также выполняются в GitHub Actions CI):
+# Отдельные наборы проверок (выполняются локально перед пушем/релизом):
 python3 modules/builder/check_versions.py
 bash modules/core/tests/run_all.sh
 bash modules/patches/tests/run_all.sh
@@ -122,7 +122,7 @@ bash modules/builder/tests/run_all.sh
 cargo test --manifest-path native/agy/Cargo.toml
 python3 -B -m unittest discover -s env/tests -v
 bash env/build.sh assets && bash env/tests/invariant
-bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_web_patches.mjs
+bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_split_main.mjs && node web/tests/test_web_patches.mjs
 bash app/src/test/run_java_tests.sh
 ```
 
@@ -132,7 +132,7 @@ bash app/src/test/run_java_tests.sh
 
 ```text
 antigravity-android/
-├── .github/workflows/  # CI-тесты, сборка/верификация APK, автообновление и теговые релизы
+├── .github/workflows/  # Релизная сборка APK (теги v*/вручную) и ручная синхронизация ядра
 ├── config/             # Константы приложения (app.env, tools.env) и правила проекта
 ├── modules/            # Модульная архитектура ядра
 │   ├── core/           # Исходный бинарник ядра, glibc-линковщик, шимы, сиды, SHA-256

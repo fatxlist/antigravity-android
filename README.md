@@ -109,10 +109,10 @@ bash build.sh
 ### Automated Test Suites
 
 ```bash
-# Run all CI suites + live E2E core test (requires full toolchain & Android/Linux env):
+# Run all local suites + live E2E core test (requires full toolchain & Android/Linux env):
 bash test_all_modules.sh
 
-# Individual suites (also run automatically in GitHub Actions CI):
+# Individual suites (run locally before pushing/releasing):
 python3 modules/builder/check_versions.py
 bash modules/core/tests/run_all.sh
 bash modules/patches/tests/run_all.sh
@@ -122,7 +122,7 @@ bash modules/builder/tests/run_all.sh
 cargo test --manifest-path native/agy/Cargo.toml
 python3 -B -m unittest discover -s env/tests -v
 bash env/build.sh assets && bash env/tests/invariant
-bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_web_patches.mjs
+bash web/build.sh && bash web/tests/selftest.sh && node web/tests/test_split_main.mjs && node web/tests/test_web_patches.mjs
 bash app/src/test/run_java_tests.sh
 ```
 
@@ -132,7 +132,7 @@ bash app/src/test/run_java_tests.sh
 
 ```text
 antigravity-android/
-├── .github/workflows/  # CI test suite, APK build/verification, auto-update, and tagged releases
+├── .github/workflows/  # Release APK builds (v* tags/manual) and manual core sync
 ├── config/             # App constants (app.env, tools.env) and project rules
 ├── modules/            # Decoupled subsystems
 │   ├── core/           # Pristine core binary, glibc loader, shims, seed state, SHA-256 manifest

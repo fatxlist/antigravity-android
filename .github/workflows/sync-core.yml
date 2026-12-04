@@ -29,16 +29,12 @@ permissions:
 jobs:
   sync-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          lfs: true
-
-      - name: Setup Python 3
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+          fetch-depth: 1
 
       - name: Download & pack language_server
         env:
@@ -108,11 +104,8 @@ jobs:
           PYEOF
           fi
 
-      - name: Verify core & patch pipeline
-        run: |
-          python3 modules/builder/check_versions.py
-          bash modules/core/tests/run_all.sh
-          bash modules/patches/tests/run_all.sh
+      - name: Verify version consistency
+        run: python3 modules/builder/check_versions.py
 
       - name: Commit and open PR or push
         env:

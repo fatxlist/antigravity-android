@@ -58,7 +58,11 @@ def _parse_rewrote_count(stdout):
 
 class TestFixPathsGolden(unittest.TestCase):
     def setUp(self):
-        self.tmp_dir = tempfile.mkdtemp(prefix="agy_fix_paths_test_")
+        base_tmp = None
+        if "/files/usr" in tempfile.gettempdir() and os.environ.get("HOME"):
+            base_tmp = os.path.join(os.environ["HOME"], "tmp")
+            os.makedirs(base_tmp, exist_ok=True)
+        self.tmp_dir = tempfile.mkdtemp(prefix="agy_fix_paths_test_", dir=base_tmp)
         self.prefix = os.path.join(self.tmp_dir, "user0", "com.agy.new", "files", "usr")
         os.makedirs(self.prefix, exist_ok=True)
 

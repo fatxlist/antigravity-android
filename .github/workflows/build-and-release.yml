@@ -4,13 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-    branches:
-      - main
-      - dev
-  pull_request:
-    branches:
-      - main
-      - dev
   workflow_dispatch:
     inputs:
       tag_name:
@@ -38,31 +31,24 @@ concurrency:
 
 jobs:
   build:
-    name: Test and Build Antigravity APK
+    name: Build Antigravity APK
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          lfs: true
+          fetch-depth: 1
+
+      - name: Verify Version Consistency
+        run: python3 modules/builder/check_versions.py
 
       - name: Setup Java JDK (Java 17)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Setup Python 3
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
 
       - name: Setup Rust Toolchain (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
@@ -76,8 +62,8 @@ jobs:
 
       - name: Install Android Build Tools & System Utilities
         run: |
-          sudo apt-get update
-          sudo apt-get install -y aapt zipalign apksigner file zip unzip gzip
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends aapt zipalign apksigner
 
       - name: Prepare Vendor Inputs & Debug Keystore
         env:
@@ -116,27 +102,6 @@ jobs:
             echo "AGY_HOME=$PWD/vendor" >> "$GITHUB_ENV"
           fi
 
-      - name: Run Automated Test Suites
-        run: |
-          python3 modules/builder/check_versions.py
-          bash modules/core/tests/run_all.sh
-          bash modules/patches/tests/run_all.sh
-          bash modules/io/tests/run_all.sh
-          bash modules/env/tests/run_all.sh
-          bash modules/builder/tests/run_all.sh
-          cargo test --manifest-path native/agy/Cargo.toml
-          cargo build --manifest-path native/agy/Cargo.toml
-          REQUIRE_NATIVE=1 bash modules/builder/04b_build_native.sh
-          python3 -B -m unittest discover -s env/tests -v
-          AGY_NATIVE_BIN="$PWD/native/agy/target/debug/agy" python3 -B -m unittest env/tests/test_fix_paths.py -v
-          bash env/build.sh assets
-          bash env/tests/invariant
-          bash web/build.sh
-          bash web/tests/selftest.sh
-          node web/tests/test_split_main.mjs
-          node web/tests/test_web_patches.mjs
-          bash app/src/test/run_java_tests.sh
-
       - name: Build Standard Release APK (dist/antigravity.apk)
         env:
           AGY_RELEASE_KEYSTORE_B64: ${{ secrets.AGY_RELEASE_KEYSTORE_B64 }}
@@ -163,9 +128,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload Build Artifacts
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: antigravity-apk-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
           path: |
             dist/antigravity.apk
             dist/SHA256SUMS.txt

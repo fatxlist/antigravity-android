@@ -381,6 +381,14 @@ mod tests {
     impl TempDirGuard {
         fn new(prefix: &str) -> Self {
             let mut p = std::env::temp_dir();
+            if p.to_string_lossy().contains("/files/usr") {
+                if let Ok(home) = std::env::var("HOME") {
+                    let alt = PathBuf::from(home).join("tmp");
+                    if fs::create_dir_all(&alt).is_ok() {
+                        p = alt;
+                    }
+                }
+            }
             let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
             p.push(format!("{}_{}_{}", prefix, std::process::id(), seq));
             let _ = fs::remove_dir_all(&p);
