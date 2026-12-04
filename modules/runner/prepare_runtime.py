@@ -19,7 +19,7 @@ import assemble
 import manifest_verifier
 import pipeline
 
-TARGET_SHA = "c65022837a041b82956e873a821c546b5c287e14ec3b2131f945358be2a1fc26"
+TARGET_SHA = "817a4bb537675161602230ff65cb9351b98347a045e2bce587898be60454095c"
 DEFAULT_DEST = "/data/user/0/com.agy/files/standalone_runtime"
 
 def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> bool:

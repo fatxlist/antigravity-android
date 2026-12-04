@@ -224,13 +224,13 @@ def _inject_account_switcher(content):
     )
 
     bi_m = re.search(
-        rf'{re.escape(react_id)}\.createElement\(({IDENT_RE}),\{{variant:"secondary",size:"sm","data-testid":"g1-referral-invite-button"',
+        rf'{re.escape(react_id)}\.createElement\(({IDENT_RE}),\s*\{{variant:"secondary",size:"sm","data-testid":"g1-referral-invite-button"',
         gob_win,
         re.DOTALL,
     )
     nav_idx = content.find('"settings-nav-item-Account"')
     dgb_m = (
-        re.search(rf"{re.escape(react_id)}\.createElement\(({IDENT_RE}),\{{src:", content[nav_idx : min(len(content), nav_idx + 400)])
+        re.search(rf"{re.escape(react_id)}\.createElement\(({IDENT_RE}),\s*\{{src:", content[nav_idx : min(len(content), nav_idx + 900)])
         if nav_idx != -1 else None
     )
     ew_idx = content.find('name:"arrow_back"')
@@ -246,7 +246,7 @@ def _inject_account_switcher(content):
     kb_idx = content.find("[UserStatusSync] Failed to fetch user status:")
     kb_m = (
         re.search(
-            rf"function\s+({IDENT_RE})\(\)\{{var\s+{IDENT_RE}=({IDENT_RE})\(\),{IDENT_RE}=\(0,{re.escape(react_id)}\.useContext\)",
+            rf"function\s+({IDENT_RE})\(\)\{{var\s+{IDENT_RE}=(?:({IDENT_RE})\(\)|\(0,{re.escape(react_id)}\.useContext\)\(({IDENT_RE})\)\?\.store),{IDENT_RE}=\(0,{re.escape(react_id)}\.useContext\)",
             content[kb_idx : min(len(content), kb_idx + 1200)],
             re.DOTALL,
         )
@@ -296,7 +296,8 @@ def _inject_account_switcher(content):
         return content, False
 
     bi_comp, dgb_comp, ew_comp, ee_comp = bi_m.group(1), dgb_m.group(1), ew_m.group(1), ee_m.group(1)
-    kb_fn, cl_fn = kb_m.group(1), kb_m.group(2)
+    kb_fn = kb_m.group(1)
+    store_expr = f"{kb_m.group(2)}()" if kb_m.group(2) else f"(0,{react_id}.useContext)({kb_m.group(3)})?.store"
     ib_prefix, ib_store, ib_status = ib_m.group(1), ib_m.group(2), ib_m.group(3)
     xmb_c = xmb_m.group(4)
 
@@ -319,7 +320,7 @@ def _inject_account_switcher(content):
     gob_header_str = gob_m2.group(0)
     gob_anchor_prefix = f"var {auth_svc_var}={sd_fn}().core.authService"
     gob_hooks = (
-        f"var _agStore={cl_fn}(),_agRefreshStatus={kb_fn}(),"
+        f"var _agStore={store_expr},_agRefreshStatus={kb_fn}(),"
         f"_agAuthState={el_fn}({xk_sel}),_agRc={nj_fn}().get(\"isRemoteControl\")??!1,"
         f"_agCloseSettings={close_call};"
     )
@@ -334,7 +335,7 @@ def _inject_account_switcher(content):
         f"React:{react_id},LU:{lu_comp},PU:{pu_comp},NU:{nu_comp},OU:{ou_comp},"
         f"BI:{bi_comp},Dgb:{dgb_comp},Ew:{ew_comp},eE:{ee_comp},"
         f"userStatus:{user_status_var},authState:_agAuthState,authService:{auth_svc_var},"
-        f"refreshUserStatus:_agRefreshStatus,getStoreState:()=>_agStore.getState(),"
+        f"refreshUserStatus:_agRefreshStatus,getStoreState:()=>_agStore?.getState(),"
         f"closeSettings:_agCloseSettings,isRemoteControl:_agRc}}):null)"
     )
     patched = patched.replace(
@@ -349,13 +350,13 @@ def _inject_account_switcher(content):
     ag_screen_comp = (
         f"function AgAccountsScreen(){{"
         f"var _u={el_fn}({sb_sel}),_au={el_fn}({xk_sel}),_as={sd_fn}().core.authService,"
-        f"_rf={kb_fn}(),_st={cl_fn}(),_cs={close_call},"
+        f"_rf={kb_fn}(),_st={store_expr},_cs={close_call},"
         f"_rc={nj_fn}().get(\"isRemoteControl\")??!1;"
         f"return window.__agAccountSwitcher?window.__agAccountSwitcher.renderScreen({{"
         f"React:{react_id},LU:{lu_comp},PU:{pu_comp},NU:{nu_comp},OU:{ou_comp},"
         f"BI:{bi_comp},Dgb:{dgb_comp},Ew:{ew_comp},eE:{ee_comp},"
         f"userStatus:_u,authState:_au,authService:_as,"
-        f"refreshUserStatus:_rf,getStoreState:()=>_st.getState(),"
+        f"refreshUserStatus:_rf,getStoreState:()=>_st?.getState(),"
         f"closeSettings:_cs,isRemoteControl:_rc}}):null}}"
     )
     patched = patched.replace(
@@ -636,7 +637,7 @@ def _inject_external_models(content):
         return content, False
 
     pattern = re.compile(
-        rf"({IDENT_RE})\.createElement\(({IDENT_RE}),null\),({IDENT_RE})\?\1\.createElement\(({IDENT_RE}),\{{title:\"Model Quota\",[^}}]*\}},\1\.createElement\(({IDENT_RE}),null,"
+        rf"({IDENT_RE})\.createElement\(({IDENT_RE}),null\),((?:{IDENT_RE}\.createElement\([^;{{}}]*(?:\{{[^}}]*\}})?\),\s*)*)({IDENT_RE})\?\1\.createElement\(({IDENT_RE}),\{{title:\"Model Quota\",[^}}]*\}},\1\.createElement\(({IDENT_RE}),null,"
     )
     m = None
     m_offset = 0
@@ -645,7 +646,7 @@ def _inject_external_models(content):
         idx = content.find('title:"Model Quota"', pos)
         if idx == -1:
             break
-        win_start = max(0, idx - 240)
+        win_start = max(0, idx - 320)
         win = content[win_start : min(len(content), idx + 200)]
         cand = pattern.search(win)
         if cand:
@@ -658,17 +659,17 @@ def _inject_external_models(content):
         print("[web-patch] WARNING: external models Settings -> Models anchor not matched; skipping.", file=sys.stderr)
         return content, False
 
-    react_id, orch_comp, quota_cond, section_comp, card_comp = (
-        m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)
+    react_id, orch_comp, extra_elems, quota_cond, section_comp, card_comp = (
+        m.group(1), m.group(2), m.group(3), m.group(4), m.group(5), m.group(6)
     )
     inject = (
-        f"{react_id}.createElement({orch_comp},null),"
+        f"{react_id}.createElement({orch_comp},null),{extra_elems}"
         f"(globalThis.__agExternalModels?{react_id}.createElement(globalThis.__agExternalModels.Panel,"
         f"{{React:{react_id},Section:{section_comp},Card:{card_comp}}}):null),"
         f"{quota_cond}?{react_id}.createElement({section_comp},"
     )
     start = m_offset + m.start()
-    tail_start = start + len(f"{react_id}.createElement({orch_comp},null),{quota_cond}?{react_id}.createElement({section_comp},")
+    tail_start = start + len(f"{react_id}.createElement({orch_comp},null),{extra_elems}{quota_cond}?{react_id}.createElement({section_comp},")
     patched = content[:start] + inject + content[tail_start:]
     print(f"[web-patch] Patched External Models panel into Settings -> Models (react={react_id})")
     return patched, True
@@ -830,7 +831,7 @@ def _fix_spurious_signout_on_resume(content):
         rf'&&(?P=n)\.uiMessage&&{IDENT_RE}\((?P=n)\.uiMessage\)&&\((?P=l)==="signedIn"\|\|(?P=l)==="uninitialized"'
         rf'&&(?P=k)\.hasToken&&\(!(?P=k)\.isGcpTos\|\|(?P=k)\.projectId\)\))\?'
         rf'\((?P<br1>(?P=l)==="uninitialized"&&{IDENT_RE}\((?P=a),(?P=k)\),(?P=a)\.recordError\((?P<yg>{IDENT_RE})\.AUTH_STATUS_VALIDATION_FAILED,(?P=n)\?\.uiMessage\))\):'
-        rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),(?P=n),(?P=k),(?P=g)\)\)\)))',
+        rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),\s*(?P=n),\s*(?P=k),\s*(?P=g)\)\)\)))',
         re.DOTALL,
     )
     matches = list(pat.finditer(content))

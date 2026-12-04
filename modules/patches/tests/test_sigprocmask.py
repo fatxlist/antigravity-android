@@ -51,6 +51,20 @@ class TestSigprocmask(unittest.TestCase):
         self.assertFalse(ok_d)
         self.assertEqual(info_d["status"], "unexpected_count_2")
 
+    def test_03_shifted_stack_and_reordered_instructions(self):
+        raw_v238 = bytes.fromhex("08008092e1430491e263049103018052e0031faae88b00f9e8108052010000d4")
+        pat_v238 = bytes.fromhex("08018092e1430491e263049103018052e0031faae88b00f9e8108052010000d4")
+        non_matching = bytes.fromhex("089d8092a1630091e223009103018052e0031faae8cfbff2e8108052010000d4")
+        buf = bytearray(b"\x00" * 32 + non_matching + b"\x00" * 32 + raw_v238 + b"\x00" * 32)
+        ok, info = sigprocmask.apply(buf, allow_missing=False)
+        self.assertTrue(ok, info)
+        self.assertEqual(info["status"], "patched")
+        self.assertIn(pat_v238, buf)
+        self.assertIn(non_matching, buf)
+        ok_r, info_r = sigprocmask.apply(buf, allow_missing=False)
+        self.assertTrue(ok_r, info_r)
+        self.assertEqual(info_r["status"], "already_patched")
+
 
 if __name__ == "__main__":
     unittest.main()

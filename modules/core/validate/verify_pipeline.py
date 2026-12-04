@@ -30,7 +30,7 @@ import manifest_verifier
 
 def run_pipeline():
     print("=" * 60)
-    print("  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v2.37.0)")
+    print("  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v2.38.0)")
     print("=" * 60)
 
     # 1. Check specs
@@ -38,7 +38,7 @@ def run_pipeline():
     archive_path = os.path.join(CORE_DIR, "pristine", "language_server.tar.gz")
     assert os.path.isfile(archive_path), f"Missing archive: {archive_path}"
     
-    expected_archive_sha = "35add69c660e0a2d9e7c680ac4119aad3d0b80ba2675a9b3ec8bf913ffc3b7da"
+    expected_archive_sha = "a246c31b65b61685d0827e67d0d2b25bea8e89a7fbbfad0660dc378a542eaa05"
     checksum_checker.verify_checksum(archive_path, expected_archive_sha)
     print("  [OK] Pristine archive SHA-256 match confirmed.")
 
