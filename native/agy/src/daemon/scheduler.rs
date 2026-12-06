@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+const ACTIVE_TRANSCRIPT_MAX_AGE_SECS: f64 = 86_400.0;
 
 pub fn parse_duration(s: &str) -> Result<u64, String> {
     let t = s.trim();
@@ -149,8 +150,13 @@ fn discover_transcripts(paths: &DaemonPaths, st: &mut WatcherState, now: f64) ->
     if let Ok(entries) = fs::read_dir(&paths.brain_dir) {
         for entry in entries.flatten() {
             let cand = entry.path().join(".system_generated").join("logs").join("transcript.jsonl");
-            if cand.is_file() {
-                found.push(cand);
+            if let Ok(tmeta) = fs::metadata(&cand) {
+                if tmeta.is_file()
+                    && ((tmeta.mtime() as f64) >= (now - ACTIVE_TRANSCRIPT_MAX_AGE_SECS)
+                        || st.working_convos.contains(&cand))
+                {
+                    found.push(cand);
+                }
             }
         }
     }
@@ -321,7 +327,21 @@ fn add_inotify_watch(fd: i32, path: &Path, watched: &mut HashSet<PathBuf>) {
 }
 
 fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: bool) -> i32 {
-    let mut wait_sec: f64 = if has_inotify { 30.0 } else if st.working_convos.is_empty() { 8.0 } else { 2.0 };
+    let has_enabled_tasks = tasks
+        .iter()
+        .any(|t| t.get("enabled").and_then(Value::as_bool) == Some(true));
+    let max_wait = if has_inotify && st.working_convos.is_empty() && !has_enabled_tasks {
+        120.0
+    } else {
+        30.0
+    };
+    let mut wait_sec: f64 = if has_inotify {
+        max_wait
+    } else if st.working_convos.is_empty() {
+        8.0
+    } else {
+        2.0
+    };
     for t in tasks {
         if t.get("enabled").and_then(Value::as_bool) != Some(true) {
             continue;
@@ -351,7 +371,7 @@ fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: b
             _ => {}
         }
     }
-    (wait_sec.clamp(1.0, 30.0) * 1000.0) as i32
+    (wait_sec.clamp(1.0, max_wait) * 1000.0) as i32
 }
 
 fn sync_doze_alarm(paths: &DaemonPaths, tasks: &[Value], now: f64, st: &mut WatcherState) {

@@ -120,7 +120,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         active_conns: AtomicUsize::new(0),
     });
 
-    const WORKER_THREADS: usize = 16;
+    const WORKER_THREADS: usize = 4;
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
 

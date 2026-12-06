@@ -332,6 +332,13 @@ function installStyles(documentRef) {
       if (existing[i].parentNode) existing[i].parentNode.removeChild(existing[i]);
     }
 
+    try {
+      var reduceDisabled = global.localStorage && global.localStorage.getItem('ag_reduce_animations') === 'false';
+      if (!reduceDisabled && documentRef.documentElement && documentRef.documentElement.classList) {
+        documentRef.documentElement.classList.add('no-animations');
+      }
+    } catch (_) {}
+
     var style = documentRef.createElement('style');
     style.setAttribute('data-agy', 'web-optimizations');
     style.textContent = [
@@ -425,14 +432,12 @@ function installStyles(documentRef) {
       '.aux-drawer-backdrop, [data-testid="bottom-sheet-backdrop"] {',
       '  transition: none !important;',
       '  animation: none !important;',
-      '  will-change: opacity;',
       '  backface-visibility: hidden;',
       '}',
       '.aux-drawer-popup, [data-testid="bottom-sheet"] {',
       '  transition: none !important;',
       '  animation: none !important;',
       '  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.22) !important;',
-      '  will-change: transform;',
       '  contain: layout paint style;',
       '  backface-visibility: hidden;',
       '}',
@@ -511,6 +516,35 @@ function installStyles(documentRef) {
       '  [data-testid="mcp-server-row"] button {',
       '    max-width: 100%;',
       '  }',
+      '}',
+      'html.no-animations .animate-shimmer-text,',
+      'html.no-animations .animate-shimmer-text.text-muted-foreground {',
+      '  overflow: visible !important;',
+      '}',
+      'html.no-animations .animate-shimmer-text > .shimmer-text-mask,',
+      'html.no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track,',
+      'html.no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track > .shimmer-text-content {',
+      '  display: contents !important;',
+      '  width: auto !important;',
+      '  -webkit-mask-image: none !important;',
+      '  mask-image: none !important;',
+      '  animation: none !important;',
+      '  will-change: auto !important;',
+      '}',
+      'html.no-animations .animate-pulse,',
+      'html.no-animations .animate-pulse-strong,',
+      'html.no-animations .animate-unread-ping,',
+      'html.no-animations .skeleton-shimmer,',
+      'html.no-animations .skeleton-shimmer-tinted {',
+      '  animation: none !important;',
+      '}',
+      'html.no-animations .skeleton-shimmer,',
+      'html.no-animations .skeleton-shimmer-tinted {',
+      '  background-image: none !important;',
+      '}',
+      'html.no-animations .animate-spin {',
+      '  animation-timing-function: steps(8, end) !important;',
+      '  animation-duration: 1.6s !important;',
       '}'
     ].join('\n');
 

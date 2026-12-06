@@ -480,16 +480,16 @@ public final class UnitTests {
     }
 
     private static void testCoreEnvironmentMobileGoTuning() {
-        check("mem limit default 0", CoreEnvironment.computeGoMemLimitMiB(0L) == 512L);
-        check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 512L);
-        check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 384L);
-        check("mem limit quarter 3GiB", CoreEnvironment.computeGoMemLimitMiB(3L * 1024L * 1024L * 1024L) == 768L);
-        check("mem limit cap 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 1024L);
+        check("mem limit default 0", CoreEnvironment.computeGoMemLimitMiB(0L) == 384L);
+        check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 384L);
+        check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 256L);
+        check("mem limit eighth 3GiB", CoreEnvironment.computeGoMemLimitMiB(3L * 1024L * 1024L * 1024L) == 384L);
+        check("mem limit cap 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 512L);
 
         check("gomaxprocs default 0", CoreEnvironment.computeGoMaxProcs(0) == 4);
         check("gomaxprocs floor 1", CoreEnvironment.computeGoMaxProcs(1) == 2);
         check("gomaxprocs mid 4", CoreEnvironment.computeGoMaxProcs(4) == 4);
-        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 6);
+        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 4);
     }
 
     private static void testRuntimeManagerCpuFeatures() {
@@ -1153,6 +1153,7 @@ public final class UnitTests {
         testPhase3StartupAndUnpackOptimizations();
         testPhase4EnvAgySync();
         testCoreIdleShutdownPolicyAndController();
+        testResourceOptimizations();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -2059,5 +2060,49 @@ public final class UnitTests {
         fakeNow[0] += 200_000L;
         check("timeout=0 disables stop", !ctrl.evaluateTickSyncForTest() && stopCalls[0] == 1);
         ctrl.detachService(host);
+    }
+
+    private static void testResourceOptimizations() {
+        check("shouldKeepWebViewAliveForState false when idle",
+                !MainActivity.shouldKeepWebViewAliveForState(false, false));
+        check("shouldKeepWebViewAliveForState true for voice",
+                MainActivity.shouldKeepWebViewAliveForState(true, false));
+        check("shouldKeepWebViewAliveForState true for audio permission",
+                MainActivity.shouldKeepWebViewAliveForState(false, true));
+
+        check("shouldLaunchSidecars false when user disabled",
+                !CoreEnvironment.shouldLaunchSidecars(true, false));
+        check("shouldLaunchSidecars true when supported and enabled",
+                CoreEnvironment.shouldLaunchSidecars(true, true));
+        check("shouldLaunchSidecars false when hardware unsupported",
+                !CoreEnvironment.shouldLaunchSidecars(false, true));
+
+        check("glog W-line does not flush immediately",
+                !CoreProcessSupervisor.shouldFlushLogLineImmediately(
+                        "ERROR: logging before google.Init: W1206 14:32:28 plugins.go:439]"));
+        check("glog E-line flushes immediately",
+                CoreProcessSupervisor.shouldFlushLogLineImmediately(
+                        "ERROR: logging before google.Init: E1206 14:32:28 boom"));
+        check("panic flushes immediately",
+                CoreProcessSupervisor.shouldFlushLogLineImmediately("panic: nil"));
+        check("normal info does not flush immediately",
+                !CoreProcessSupervisor.shouldFlushLogLineImmediately("SIGN_IN ok"));
+
+        long now = 1_000_000_000L;
+        long validMs = 6L * 60L * 60L * 1000L;
+        Map<String, Object> entries = new HashMap<>();
+        entries.put("native_completed_at:expired", now - validMs - 1000L);
+        entries.put("native_completed_at:zero", 0L);
+        entries.put("native_completed_at:old1", now - 100_000L);
+        entries.put("native_completed_at:keep1", now - 20_000L);
+        entries.put("native_completed_at:keep2", now - 10_000L);
+        entries.put("active_conversations", new HashSet<String>());
+        List<String> pruned = com.agy.core.NativeAgentStateObserver.collectExpiredFinishedKeys(entries, now, validMs, 2);
+        check("pruned contains expired", pruned.contains("native_completed_at:expired"));
+        check("pruned contains zero", pruned.contains("native_completed_at:zero"));
+        check("pruned contains overflow old1", pruned.contains("native_completed_at:old1"));
+        check("pruned retains keep1 and keep2",
+                !pruned.contains("native_completed_at:keep1") && !pruned.contains("native_completed_at:keep2"));
+        check("pruned ignores non-finished keys", !pruned.contains("active_conversations"));
     }
 }

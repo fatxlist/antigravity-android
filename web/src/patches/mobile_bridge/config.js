@@ -18,6 +18,7 @@ var STORAGE_KEYS = {
   extraKeys: 'ag_extra_keys_visible',
   enterNewlineDesktop: 'ag_enter_newline_desktop',
   coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
+  sidecarsEnabled: 'ag_enable_sidecars',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -178,6 +179,30 @@ function setCoreIdleStopTimeoutMs(timeoutMs) {
     try { console.warn('[agMobileBridge] setCoreIdleStopTimeoutMs failed:', e); } catch (_) {}
   }
   return num;
+}
+
+function getSidecarsEnabledState() {
+  var android = getAndroid();
+  try {
+    if (android && typeof android.isSidecarsEnabled === 'function') {
+      return !!android.isSidecarsEnabled(getNativeToken());
+    }
+  } catch (_) {}
+  return readStorage(STORAGE_KEYS.sidecarsEnabled) === 'true';
+}
+
+function setSidecarsEnabledState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.sidecarsEnabled, next ? 'true' : 'false');
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setSidecarsEnabled === 'function') {
+      return !!android.setSidecarsEnabled(getNativeToken(), next);
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
+  }
+  return next;
 }
 
 function normalizeLocalPreviewUrl(raw) {

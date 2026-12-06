@@ -807,8 +807,39 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
         }
       });
     }
+    var accountsAttrObserver = null;
+    var observedAccountsSection = null;
+
+    function syncAccountsAttrObserver(section) {
+      if (observedAccountsSection && (!observedAccountsSection.isConnected || observedAccountsSection !== section)) {
+        if (accountsAttrObserver) {
+          try { accountsAttrObserver.disconnect(); } catch (_) {}
+        }
+        observedAccountsSection = null;
+      }
+      if (!section || observedAccountsSection === section || typeof MutationObserver !== 'function') {
+        return;
+      }
+      try {
+        if (!accountsAttrObserver) {
+          accountsAttrObserver = new MutationObserver(function (muts) {
+            for (var i = 0; i < muts.length; i++) {
+              if (!isInsideOurUi(muts[i].target)) {
+                scheduleScan();
+                return;
+              }
+            }
+          });
+        }
+        accountsAttrObserver.observe(section, { attributes: true, attributeFilter: ['disabled'], subtree: true });
+        observedAccountsSection = section;
+      } catch (_) {}
+    }
+
     function onMutations(mutations) {
-      if (!document.querySelector('section[aria-label="Accounts"]')) return;
+      var section = document.querySelector('section[aria-label="Accounts"]');
+      syncAccountsAttrObserver(section);
+      if (!section) return;
       for (var i = 0; i < mutations.length; i++) {
         var mt = mutations[i].target;
         if (mt && mt.closest && mt.closest('[data-testid="conversation-view"]')) continue;
@@ -819,14 +850,15 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
       }
     }
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onMutations, { attributes: true });
+      global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true });
     } else if (typeof MutationObserver === 'function') {
       var target = document.body || document.documentElement;
       if (target) {
         var obs = new MutationObserver(onMutations);
-        obs.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+        obs.observe(target, { childList: true, subtree: true });
       }
     }
+    syncAccountsAttrObserver(document.querySelector('section[aria-label="Accounts"]'));
     renderAll();
   }
 

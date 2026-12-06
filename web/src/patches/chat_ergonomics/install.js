@@ -51,38 +51,38 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     return header + chunks.join('\n\n') + footer;
   }
 
+  function collectNodeText(node, skipCode) {
+    if (!node) return '';
+    if (node.nodeType === 3) {
+      return String(node.nodeValue !== undefined ? node.nodeValue : (node.textContent || ''));
+    }
+    if (node.nodeType !== 1) return '';
+    if (node.getAttribute && node.getAttribute(BAR_ATTR) === 'true') return '';
+    if (skipCode) {
+      var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+      if (tag === 'PRE' || tag === 'CODE') return '';
+    }
+    var hasChildNodes = Boolean(node.childNodes && node.childNodes.length);
+    var kids = hasChildNodes ? node.childNodes : node.children;
+    if (!kids || !kids.length) {
+      return String(node.textContent || '');
+    }
+    var parts = [];
+    for (var i = 0; i < kids.length; i++) {
+      var t = collectNodeText(kids[i], skipCode);
+      if (t) parts.push(t);
+    }
+    return parts.join(hasChildNodes ? '' : ' ');
+  }
+
   function extractTurnText(el) {
     if (!el) return '';
-    if (typeof el.cloneNode === 'function') {
-      try {
-        var clone = el.cloneNode(true);
-        if (clone.querySelectorAll) {
-          var bars = clone.querySelectorAll('[' + BAR_ATTR + '="true"]');
-          for (var i = 0; i < bars.length; i++) {
-            if (bars[i].parentNode) bars[i].parentNode.removeChild(bars[i]);
-          }
-        }
-        return String(clone.textContent || '').trim();
-      } catch (_) {}
-    }
-    return String(el.textContent || '').trim();
+    return collectNodeText(el, false).trim();
   }
 
   function extractNonCodeText(el) {
     if (!el) return '';
-    if (typeof el.cloneNode === 'function') {
-      try {
-        var clone = el.cloneNode(true);
-        if (clone.querySelectorAll) {
-          var skip = clone.querySelectorAll('pre, code, [' + BAR_ATTR + '="true"]');
-          for (var i = 0; i < skip.length; i++) {
-            if (skip[i].parentNode) skip[i].parentNode.removeChild(skip[i]);
-          }
-        }
-        return String(clone.textContent || '').trim();
-      } catch (_) {}
-    }
-    return extractTurnText(el);
+    return collectNodeText(el, true).trim();
   }
 
   function isErrorTurn(el) {
@@ -309,7 +309,8 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     }
   }
 
-  function scheduleScan() {
+  function scheduleScan(mutations, meta) {
+    if (meta && meta.hasStructuralChange === false) return;
     if (scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
@@ -318,7 +319,7 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
   }
 
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-    global.__AG_DOM_HUB__.subscribe(scheduleScan);
+    global.__AG_DOM_HUB__.subscribe(scheduleScan, { structuralOnly: true });
   } else if (typeof global.MutationObserver === 'function' && global.document) {
     var root = global.document.body || global.document.documentElement;
     if (root) {

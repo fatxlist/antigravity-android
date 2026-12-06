@@ -17,6 +17,8 @@ import java.util.Map;
 public final class CoreEnvironment {
 
     private static final String TAG = "CoreEnvironment";
+    public static final String PREFS = "agy_prefs";
+    public static final String KEY_SIDECARS_ENABLED = "enable_sidecars";
     private static final long SIDECAR_MIN_RAM_BYTES = 4200L * 1024L * 1024L;
     private static volatile CpuFeatures cachedCpuFeatures;
     private static volatile boolean forceSafeArmGodebug;
@@ -107,7 +109,7 @@ public final class CoreEnvironment {
             env.put("GOMEMLIMIT", memMiB + "MiB");
         }
         if (!env.containsKey("GOGC") || env.get("GOGC").isEmpty()) {
-            env.put("GOGC", "75");
+            env.put("GOGC", "50");
         }
         if (!env.containsKey("GOMAXPROCS") || env.get("GOMAXPROCS").isEmpty()) {
             env.put("GOMAXPROCS", String.valueOf(computeGoMaxProcs(Runtime.getRuntime().availableProcessors())));
@@ -144,21 +146,21 @@ public final class CoreEnvironment {
         env.remove("LD_PRELOAD");
     }
 
-    /** Computes a bounded Go soft memory limit (384..1024 MiB, ~25% of device RAM, default 512 MiB). */
+    /** Computes a bounded Go soft memory limit (256..512 MiB, ~12.5% of device RAM, default 384 MiB). */
     public static long computeGoMemLimitMiB(long totalMemBytes) {
         if (totalMemBytes <= 0L) {
-            return 512L;
+            return 384L;
         }
-        long quarterMiB = (totalMemBytes / (1024L * 1024L)) / 4L;
-        return Math.max(384L, Math.min(1024L, quarterMiB));
+        long eighthMiB = (totalMemBytes / (1024L * 1024L)) / 8L;
+        return Math.max(256L, Math.min(512L, eighthMiB));
     }
 
-    /** Caps GOMAXPROCS between 2 and 6 cores (default 4) to avoid big.LITTLE scheduler contention. */
+    /** Caps GOMAXPROCS between 2 and 4 cores (default 4) to avoid big.LITTLE scheduler contention. */
     public static int computeGoMaxProcs(int availableCpus) {
         if (availableCpus <= 0) {
             return 4;
         }
-        return Math.max(2, Math.min(availableCpus, 6));
+        return Math.max(2, Math.min(availableCpus, 4));
     }
 
     private static long queryTotalDeviceMemoryBytes(Context context) {
@@ -258,6 +260,37 @@ public final class CoreEnvironment {
             return false;
         }
         return totalMemBytes <= 0L || totalMemBytes >= SIDECAR_MIN_RAM_BYTES;
+    }
+
+    public static boolean shouldLaunchSidecars(boolean hardwareSupported, boolean userEnabled) {
+        return hardwareSupported && userEnabled;
+    }
+
+    public static boolean isSidecarsEnabled(Context context) {
+        boolean userEnabled = false;
+        if (context != null) {
+            try {
+                userEnabled = context.getApplicationContext()
+                        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .getBoolean(KEY_SIDECARS_ENABLED, false);
+            } catch (Throwable ignored) {
+            }
+        }
+        return shouldLaunchSidecars(isSidecarsSupported(context), userEnabled);
+    }
+
+    public static boolean setSidecarsEnabled(Context context, boolean enabled) {
+        if (context != null) {
+            try {
+                context.getApplicationContext()
+                        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean(KEY_SIDECARS_ENABLED, enabled)
+                        .apply();
+            } catch (Throwable ignored) {
+            }
+        }
+        return shouldLaunchSidecars(isSidecarsSupported(context), enabled);
     }
 
     /** Returns whether the current device can safely run background sidecars without LMKD pressure. */

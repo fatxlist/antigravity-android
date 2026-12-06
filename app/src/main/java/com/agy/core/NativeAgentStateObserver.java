@@ -39,6 +39,7 @@ public final class NativeAgentStateObserver {
     private static final String ACTIVE = "active_conversations";
     private static final String FINISHED_PREFIX = "native_completed_at:";
     private static final long FINISHED_VALID_MS = 6L * 60 * 60 * 1000L;
+    private static final int MAX_FINISHED_RETAINED = 64;
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
@@ -93,8 +94,9 @@ public final class NativeAgentStateObserver {
             return;
         }
         instance = this;
-        Set<String> pending = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getStringSet(ACTIVE, new HashSet<String>());
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Set<String> pending = prefs.getStringSet(ACTIVE, new HashSet<String>());
+        pruneFinishedPrefs(prefs, System.currentTimeMillis());
         for (String id : new HashSet<String>(pending)) {
             watch(id);
         }
@@ -204,13 +206,75 @@ public final class NativeAgentStateObserver {
     private void setNativeFinished(String id, boolean finished) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
+        long now = System.currentTimeMillis();
         if (finished) {
-            editor.putLong(FINISHED_PREFIX + id, System.currentTimeMillis());
+            editor.putLong(FINISHED_PREFIX + id, now);
+            for (String staleKey : collectExpiredFinishedKeys(prefs.getAll(), now, FINISHED_VALID_MS, MAX_FINISHED_RETAINED - 1)) {
+                if (!(FINISHED_PREFIX + id).equals(staleKey)) {
+                    editor.remove(staleKey);
+                }
+            }
         } else {
             editor.remove(FINISHED_PREFIX + id);
         }
         editor.apply();
         MainActivity.dispatchNativeAgentState(id, finished);
+    }
+
+    private static void pruneFinishedPrefs(SharedPreferences prefs, long nowMs) {
+        if (prefs == null) {
+            return;
+        }
+        java.util.List<String> stale = collectExpiredFinishedKeys(
+                prefs.getAll(), nowMs, FINISHED_VALID_MS, MAX_FINISHED_RETAINED);
+        if (stale.isEmpty()) {
+            return;
+        }
+        SharedPreferences.Editor editor = prefs.edit();
+        for (String key : stale) {
+            editor.remove(key);
+        }
+        editor.apply();
+    }
+
+    public static java.util.List<String> collectExpiredFinishedKeys(
+            Map<String, ?> entries, long nowMs, long validMs, int maxRetained) {
+        java.util.List<String> toRemove = new java.util.ArrayList<>();
+        if (entries == null || entries.isEmpty()) {
+            return toRemove;
+        }
+        java.util.List<Map.Entry<String, Long>> validEntries = new java.util.ArrayList<>();
+        for (Map.Entry<String, ?> entry : entries.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith(FINISHED_PREFIX)) {
+                continue;
+            }
+            Object rawVal = entry.getValue();
+            if (!(rawVal instanceof Number)) {
+                toRemove.add(key);
+                continue;
+            }
+            long ts = ((Number) rawVal).longValue();
+            if (ts <= 0L || (nowMs - ts) > validMs || ts > nowMs + 60_000L) {
+                toRemove.add(key);
+            } else {
+                validEntries.add(new java.util.AbstractMap.SimpleEntry<>(key, ts));
+            }
+        }
+        int limit = Math.max(0, maxRetained);
+        if (validEntries.size() > limit) {
+            java.util.Collections.sort(validEntries, new java.util.Comparator<Map.Entry<String, Long>>() {
+                @Override
+                public int compare(Map.Entry<String, Long> a, Map.Entry<String, Long> b) {
+                    return Long.compare(a.getValue(), b.getValue());
+                }
+            });
+            int overflow = validEntries.size() - limit;
+            for (int i = 0; i < overflow; i++) {
+                toRemove.add(validEntries.get(i).getKey());
+            }
+        }
+        return toRemove;
     }
 
     public static boolean valid(String id) {

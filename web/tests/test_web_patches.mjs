@@ -325,6 +325,7 @@ function createMockDom() {
   const calls = {
     desktop: [],
     extraKeys: [],
+    sidecars: [],
     preview: [],
     remotePortal: [],
     voiceSvcStart: [],
@@ -336,6 +337,7 @@ function createMockDom() {
   };
   let desktopState = false;
   let extraKeysState = false;
+  let sidecarsState = false;
   let voiceSvcActive = false;
   let voiceMuted = false;
   let voiceDictating = false;
@@ -418,6 +420,8 @@ function createMockDom() {
     setDesktopMode: (v) => { desktopState = !!v; calls.desktop.push(!!v); },
     isExtraKeysVisible: () => extraKeysState,
     setExtraKeysVisible: (v) => { extraKeysState = !!v; calls.extraKeys.push(!!v); },
+    isSidecarsEnabled: () => sidecarsState,
+    setSidecarsEnabled: (tok, v) => { sidecarsState = !!v; calls.sidecars.push({ tok, v: !!v }); return sidecarsState; },
     openLocalPreview: (tok, url) => { calls.preview.push({ tok, url }); return true; },
     openRemotePortal: (tok) => { calls.remotePortal.push(tok); return true; },
     startVoiceService: (tok) => { voiceSvcActive = true; calls.voiceSvcStart.push(tok); return true; },
@@ -523,8 +527,12 @@ function createMockDom() {
   // 1d. Settings "Android Tools" toggles & Localhost Preview
   document.getElementById('ag-mb-toggle-desktop').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('ag-mb-toggle-extrakeys').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
+  document.getElementById('ag-mb-toggle-sidecars').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   assert.deepEqual(calls.desktop, [true]);
   assert.deepEqual(calls.extraKeys, [true]);
+  assert.deepEqual(calls.sidecars, [{ tok: 'tok-secret-123', v: true }]);
+  assert.ok(!document.getElementById('ag-mb-styles').textContent.includes('backdrop-filter: blur(14px)'),
+    'mobile_bridge drawer must not use expensive backdrop-filter blur');
 
   const goodPrev = windowObj.__agMobileBridge.openLocalPreview('5173');
   assert.equal(goodPrev.ok, true);
@@ -925,6 +933,9 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
   assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility');
   assert.ok(!injectedStyle.textContent.includes('content-visibility: auto'), 'content-visibility:auto must not be applied (breaks scroll anchoring)');
+  assert.ok(document.documentElement.classList.contains('no-animations'), 'no-animations class must be enabled by default on mobile');
+  assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'no-animations shimmer override must be present');
+  assert.ok(!injectedStyle.textContent.includes('will-change: transform'), 'permanent will-change: transform must be removed');
   assert.ok(injectedStyle.textContent.includes('[data-testid="autoscroll-viewport"],'), 'Autoscroll viewport must suppress its mask-image');
 
   let resizeCalls = 0;
@@ -2240,6 +2251,16 @@ function createMockDom() {
   assert.ok(errTurn.querySelector('[data-testid="agy-ergo-copy"]'), 'Errored turn must get Copy button');
   assert.ok(errTurn.querySelector('[data-testid="agy-ergo-edit-retry"]'), 'Errored turn must get Edit & Retry button');
   assert.ok(errTurn.querySelector('[data-testid="agy-ergo-new-branch"]'), 'Agent turn must get New Branch button');
+  const codeOnlyTurn = ergoCtx.document.createElement('div');
+  codeOnlyTurn.setAttribute('role', 'article');
+  codeOnlyTurn.setAttribute('aria-label', 'Agent response');
+  const okPara = ergoCtx.document.createElement('p');
+  okPara.textContent = 'All good';
+  const codeErr = ergoCtx.document.createElement('code');
+  codeErr.textContent = 'error: failed';
+  codeOnlyTurn.appendChild(okPara);
+  codeOnlyTurn.appendChild(codeErr);
+  assert.equal(ergoCtx.windowObj.__agChatErgonomics.isErrorTurn(codeOnlyTurn), false, 'isErrorTurn must ignore <code> text without cloneNode');
   const branchPrompt = ergoCtx.windowObj.__agChatErgonomics.buildBranchPrompt([
     { role: 'user', text: 'First question' },
     { role: 'assistant', text: 'First answer' }

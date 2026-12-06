@@ -252,6 +252,31 @@ public final class CoreProcessSupervisor {
         return false;
     }
 
+    public static boolean shouldFlushLogLineImmediately(String safeLine) {
+        if (safeLine == null || safeLine.isEmpty()) {
+            return false;
+        }
+        if (safeLine.contains("panic:")
+                || safeLine.contains("fatal")
+                || safeLine.contains("FATAL")
+                || safeLine.contains("SIGILL")
+                || safeLine.contains("SIGSEGV")
+                || safeLine.contains("SIGABRT")
+                || safeLine.contains("SIGBUS")) {
+            return true;
+        }
+        String body = safeLine;
+        final String glogPrefix = "ERROR: logging before google.Init:";
+        int idx = body.indexOf(glogPrefix);
+        if (idx >= 0) {
+            body = body.substring(idx + glogPrefix.length()).trim();
+            if (body.length() >= 2 && body.charAt(0) == 'E' && Character.isDigit(body.charAt(1))) {
+                return true;
+            }
+        }
+        return body.contains("ERROR");
+    }
+
     private void streamLog(Process proc, CoreLogWriter.RotatingWriter log) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(proc.getInputStream()))) {
@@ -264,11 +289,7 @@ public final class CoreProcessSupervisor {
                 if (logBuffer != null) {
                     logBuffer.appendLine(safeLine);
                 }
-                boolean flushNow = safeLine.contains("panic:")
-                        || safeLine.contains("fatal")
-                        || safeLine.contains("FATAL")
-                        || safeLine.contains("ERROR")
-                        || safeLine.contains("SIG");
+                boolean flushNow = shouldFlushLogLineImmediately(safeLine);
                 CoreLogWriter.writeRedactedLine(log, safeLine, flushNow);
                 openUrlWatcher.handleStreamLine(line);
                 if (coreEventWatcher != null) {

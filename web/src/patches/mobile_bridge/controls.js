@@ -94,7 +94,6 @@ function ensureBridgeStyles() {
     '  border-radius: 14px; padding: 14px;',
     '  border: 1px solid rgba(148,163,184,0.28);',
     '  background: rgba(15,23,42,0.97); color: #f1f5f9;',
-    '  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);',
     '  box-shadow: 0 18px 42px rgba(0,0,0,0.48);',
     '  font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;',
     '  display: none;',
@@ -191,6 +190,10 @@ function syncDrawerState() {
   if (swarmChipBtn) {
     var chipOn = !(global.__agSwarmPaneChip && typeof global.__agSwarmPaneChip.isEnabled === 'function' && !global.__agSwarmPaneChip.isEnabled());
     swarmChipBtn.setAttribute('aria-checked', chipOn ? 'true' : 'false');
+  }
+  var sidecarsBtn = doc.getElementById('ag-mb-toggle-sidecars');
+  if (sidecarsBtn && typeof getSidecarsEnabledState === 'function') {
+    sidecarsBtn.setAttribute('aria-checked', getSidecarsEnabledState() ? 'true' : 'false');
   }
   var langSelect = doc.getElementById('ag-mb-select-lang');
   if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
@@ -343,6 +346,18 @@ function buildAndroidToolsCard(onActionDone) {
         writeStorage('ag_swarm_chip_enabled', next ? 'true' : 'false');
       }
       showBridgeToast(next ? 'Swarm Quick Chip shown' : 'Swarm Quick Chip hidden');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-sidecars',
+    'Swarm Board Sidecar',
+    'Run background Node.js server for Swarm UI (restart core to apply)',
+    function (next) {
+      var saved = setSidecarsEnabledState(next);
+      showBridgeToast(saved
+        ? 'Swarm Board Sidecar enabled (restart core to apply)'
+        : 'Swarm Board Sidecar disabled (restart core to apply)');
     }
   ));
 

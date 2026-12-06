@@ -43,6 +43,8 @@ var I18N_DICT_RU = {
   'Use Enter for line break in Desktop Mode': 'Перенос строки по Enter в режиме рабочего стола',
   'Swarm Quick Chip': 'Кнопка Swarm в чате',
   'Show Swarm shortcut in chat toolbar': 'Показывать быструю кнопку Swarm на панели чата',
+  'Swarm Board Sidecar': 'Фоновый сервер Swarm (Node.js)',
+  'Run background Node.js server for Swarm UI (restart core to apply)': 'Запускать фоновый Node.js сервер для UI роя (нужен перезапуск ядра)',
   'UI Language': 'Язык интерфейса',
   'Interface chrome language (EN / RU / ZH)': 'Язык элементов интерфейса (EN / RU / ZH)',
   'Localhost Preview': 'Предпросмотр Localhost',

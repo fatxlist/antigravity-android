@@ -151,10 +151,15 @@ public class MainActivity extends Activity
         }
     };
 
+    public static boolean shouldKeepWebViewAliveForState(boolean voiceServiceActive,
+                                                         boolean pendingAudioPermission) {
+        return voiceServiceActive || pendingAudioPermission;
+    }
+
     private boolean shouldKeepWebViewAlive() {
-        return VoiceForegroundService.isActive()
-                || (webViewHost != null && webViewHost.hasPendingAudioPermissionRequest())
-                || NativeAgentStateObserver.hasActiveAgents();
+        return shouldKeepWebViewAliveForState(
+                VoiceForegroundService.isActive(),
+                webViewHost != null && webViewHost.hasPendingAudioPermissionRequest());
     }
 
     private final Runnable coreStateListener = new Runnable() {
@@ -846,6 +851,9 @@ public class MainActivity extends Activity
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (act.destroying || !act.activityResumed || act.webViewPaused) {
+                    return;
+                }
                 WebView wv = act.webViewHost != null ? act.webViewHost.getWebView() : null;
                 if (wv == null) {
                     return;
@@ -1132,7 +1140,6 @@ public class MainActivity extends Activity
     protected void onPause() {
         activityResumed = false;
         com.agy.core.CoreIdleController.getShared().setUiForeground(false);
-        com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", false);
         com.agy.core.WakeLockHolder.getShared()
                 .renewLease(this, com.agy.core.WakeLockHolder.PAUSE_GRACE_LEASE_MS);
         AgentNotifications.setForegroundState(false);
@@ -1163,6 +1170,9 @@ public class MainActivity extends Activity
         super.onStop();
         AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
+        if (!activityResumed && webViewPaused && webViewHost != null) {
+            webViewHost.freeMemory();
+        }
     }
 
     @Override
@@ -1171,7 +1181,6 @@ public class MainActivity extends Activity
         activityResumed = true;
         activeActivity = this;
         com.agy.core.CoreIdleController.getShared().setUiForeground(true);
-        com.agy.core.WakeLockHolder.getShared().setTagHeld(this, "ui_foreground", true);
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
         handler.removeCallbacks(idleBackgroundPauseTask);

@@ -879,6 +879,22 @@ public final class AndroidBridge {
         return saved;
     }
 
+    @JavascriptInterface
+    public boolean isSidecarsEnabled(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.core.CoreEnvironment.isSidecarsEnabled(appContext);
+    }
+
+    @JavascriptInterface
+    public boolean setSidecarsEnabled(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.core.CoreEnvironment.setSidecarsEnabled(appContext, enabled);
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;

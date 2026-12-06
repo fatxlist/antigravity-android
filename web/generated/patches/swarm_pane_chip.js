@@ -14,6 +14,8 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
   var STYLE_ID = 'agy-swarm-pane-chip-style';
   var PREF_KEY = 'ag_swarm_chip_enabled';
   var scanPending = false;
+  var scanTimer = 0;
+  var mountedChip = null;
   var openTimer = 0;
 
   function isEnabled() {
@@ -213,12 +215,14 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
 
   function syncChip() {
     scanPending = false;
+    scanTimer = 0;
     var doc = global.document;
     if (!doc || !doc.body) return;
     ensureStyles(doc);
-    var existing = doc.querySelector('[' + CHIP_ATTR + '="true"]');
+    var existing = (mountedChip && mountedChip.isConnected) ? mountedChip : doc.querySelector('[' + CHIP_ATTR + '="true"]');
     if (!isEnabled()) {
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      mountedChip = null;
       return;
     }
 
@@ -229,12 +233,16 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
     );
     if (!inConvo) {
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      mountedChip = null;
       return;
     }
 
     var mount = findChipMount(doc);
     if (!mount) return;
-    if (existing && existing.parentElement === mount.container) return;
+    if (existing && existing.parentElement === mount.container) {
+      mountedChip = existing;
+      return;
+    }
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
 
     var chip = buildChipElement(doc);
@@ -243,17 +251,23 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
     } else {
       mount.container.appendChild(chip);
     }
+    mountedChip = chip;
   }
 
-  function scheduleSync() {
-    if (scanPending) return;
+  function scheduleSync(mutations, meta) {
+    if (meta && meta.hasStructuralChange === false) return;
+    if (mountedChip && mountedChip.isConnected && isEnabled()) return;
+    if (scanPending || scanTimer) return;
     scanPending = true;
-    var raf = global.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
-    raf(syncChip);
+    if (typeof global.setTimeout === 'function') {
+      scanTimer = global.setTimeout(syncChip, 150);
+    } else {
+      syncChip();
+    }
   }
 
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-    global.__AG_DOM_HUB__.subscribe(scheduleSync);
+    global.__AG_DOM_HUB__.subscribe(scheduleSync, { structuralOnly: true });
   } else if (typeof global.MutationObserver === 'function' && global.document) {
     var obs = new global.MutationObserver(scheduleSync);
     var root = global.document.body || global.document.documentElement;

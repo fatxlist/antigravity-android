@@ -43,6 +43,8 @@ var I18N_DICT_ZH = {
   'Use Enter for line break in Desktop Mode': '桌面模式下按 Enter 换行',
   'Swarm Quick Chip': 'Swarm 快捷按钮',
   'Show Swarm shortcut in chat toolbar': '在聊天工具栏显示 Swarm 快捷入口',
+  'Swarm Board Sidecar': 'Swarm 面板后台服务',
+  'Run background Node.js server for Swarm UI (restart core to apply)': '为 Swarm UI 运行后台 Node.js 服务（重启核心生效）',
   'UI Language': '界面语言',
   'Interface chrome language (EN / RU / ZH)': '界面控件语言 (EN / RU / ZH)',
   'Localhost Preview': '本地预览',

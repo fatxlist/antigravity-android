@@ -35,6 +35,7 @@ from .triggers import (
 
 RESOLV_CONF_PATH = os.path.join(HOME, "etc", "resolv.conf")
 BRAIN_GLOB = os.path.join(HOME, ".gemini", "antigravity-app", "brain", "*", ".system_generated", "logs", "transcript.jsonl")
+ACTIVE_TRANSCRIPT_MAX_AGE_SECS = 86400.0
 
 
 def _post_gateway_notification(title, message, tag="agy_turn_done", channel="agy_alerts", cascade_id=None):
@@ -178,7 +179,17 @@ def _discover_transcript_paths(state, brain_glob=None):
     if state.get("brain_dir_sig") == dir_sig and (now - last_scan) < 30.0 and "brain_paths" in state:
         return state["brain_paths"]
 
-    paths = glob.glob(BRAIN_GLOB)
+    working = state.get("working_convos") or ()
+    paths = []
+    for p in glob.glob(BRAIN_GLOB):
+        if p in working:
+            paths.append(p)
+            continue
+        try:
+            if os.stat(p).st_mtime >= (now - ACTIVE_TRANSCRIPT_MAX_AGE_SECS):
+                paths.append(p)
+        except OSError:
+            pass
     state["brain_dir_sig"] = dir_sig
     state["brain_scan_ts"] = now
     state["brain_paths"] = paths

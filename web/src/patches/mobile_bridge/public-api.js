@@ -117,6 +117,8 @@ global.__agMobileBridge = {
   setEnterNewlineDesktop: setEnterNewlineDesktopState,
   getCoreIdleStopTimeoutMs: getCoreIdleStopTimeoutMs,
   setCoreIdleStopTimeoutMs: setCoreIdleStopTimeoutMs,
+  isSidecarsEnabled: getSidecarsEnabledState,
+  setSidecarsEnabled: setSidecarsEnabledState,
   toggleComposerExpand: toggleComposerExpand,
   isComposerExpanded: function () { return !!state.composerExpanded; },
   openLocalPreview: triggerLocalPreview,

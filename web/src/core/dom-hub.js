@@ -50,6 +50,7 @@
     var meta = { hasStructuralChange: hasStructuralAddition(batch) };
     var list = subscribers.slice();
     for (var i = 0; i < list.length; i++) {
+      if (list[i].structuralOnly && !meta.hasStructuralChange) continue;
       try {
         list[i].cb(batch, meta);
       } catch (_) {}
@@ -59,10 +60,8 @@
   function scheduleFlush() {
     if (flushScheduled) return;
     flushScheduled = true;
-    if (typeof global.requestAnimationFrame === 'function') {
-      global.requestAnimationFrame(flush);
-    } else if (typeof global.setTimeout === 'function') {
-      global.setTimeout(flush, 16);
+    if (typeof global.setTimeout === 'function') {
+      global.setTimeout(flush, 100);
     } else {
       flush();
     }
@@ -117,7 +116,11 @@
 
   function subscribe(cb, opts) {
     if (typeof cb !== 'function') return function () {};
-    var entry = { cb: cb, attributes: !!(opts && opts.attributes) };
+    var entry = {
+      cb: cb,
+      attributes: !!(opts && opts.attributes),
+      structuralOnly: !!(opts && opts.structuralOnly)
+    };
     subscribers.push(entry);
     syncObserver();
     return function unsubscribe() {
