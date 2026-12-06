@@ -36,6 +36,7 @@ var I18N_DICT_ZH = {
   'Updates': '更新',
   'Android Tools': 'Android 工具',
   'Desktop Mode': '桌面模式',
+  'Interface Scale': '界面缩放',
   'Use desktop viewport and user agent': '使用桌面视口与 User-Agent',
   'Extra-Keys Bar': '扩展按键栏',
   'ESC, TAB, CTRL, arrows & symbols above keyboard': '键盘上方的 ESC、TAB、CTRL、方向键与符号',

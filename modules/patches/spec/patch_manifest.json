@@ -18,8 +18,8 @@
     },
     {
       "name": "sigill",
-      "description": "Preserve LD_PRELOAD SIGILL handler in rt_sigaction",
-      "expected": 1
+      "description": "Preserve LD_PRELOAD SIGILL handler in Go rt_sigaction and Crashpad",
+      "expected": 2
     },
     {
       "name": "sigprocmask",

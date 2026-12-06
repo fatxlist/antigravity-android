@@ -165,8 +165,22 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void setDesktopMode(boolean enabled) {
-        ui.setDesktopMode(enabled);
+    public void setDesktopMode(String token, boolean enabled) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.setDesktopMode(enabled);
+        }
+    }
+
+    @JavascriptInterface
+    public int getTextZoom() {
+        return ui.getTextZoom();
+    }
+
+    @JavascriptInterface
+    public void setTextZoom(String token, int zoom) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.setTextZoom(zoom);
+        }
     }
 
     @JavascriptInterface

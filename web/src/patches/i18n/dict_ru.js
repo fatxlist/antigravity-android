@@ -36,6 +36,7 @@ var I18N_DICT_RU = {
   'Updates': 'Обновления',
   'Android Tools': 'Инструменты Android',
   'Desktop Mode': 'Режим рабочего стола',
+  'Interface Scale': 'Масштаб интерфейса',
   'Use desktop viewport and user agent': 'Использовать десктопный viewport и User-Agent',
   'Extra-Keys Bar': 'Панель доп. клавиш',
   'ESC, TAB, CTRL, arrows & symbols above keyboard': 'ESC, TAB, CTRL, стрелки и символы над клавиатурой',

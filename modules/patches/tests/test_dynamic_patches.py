@@ -13,10 +13,12 @@ PATCHES_ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(PATCHES_ROOT, "groups", "failfast"))
 sys.path.insert(0, os.path.join(PATCHES_ROOT, "groups", "syscalls"))
 sys.path.insert(0, os.path.join(PATCHES_ROOT, "groups", "resolv"))
+sys.path.insert(0, os.path.join(PATCHES_ROOT, "groups", "sigill"))
 
 import crash_suppressor  # noqa: E402
 import pidfd  # noqa: E402
 import resolv_redirect  # noqa: E402
+import sigill_handler  # noqa: E402
 
 
 def encode_adrp(rd: int, page_delta: int) -> int:
@@ -103,6 +105,29 @@ class TestDynamicPatches(unittest.TestCase):
         ok_v, info_v = resolv_redirect.apply(blob, verify=True, allow_missing=False)
         self.assertTrue(ok_v, info_v)
         self.assertEqual(info_v["status"], "verified")
+
+    def test_04_sigill_go_and_crashpad(self):
+        # Crashpad: mov w8,#134; mov w0,#4; str q0,[x19,#0xb0]; svc #0; cmn x0,#0x1000
+        cp_raw = bytes.fromhex("c810805280008052") + struct.pack("<III", 0x3D802E60, 0xD4000001, 0xB140041F)
+        buf = bytearray(b"\x00" * 256)
+        buf[0x10:0x10 + len(sigill_handler.TARGET_GO)] = sigill_handler.TARGET_GO
+        buf[0x80:0x80 + len(cp_raw)] = cp_raw
+
+        ok, info = sigill_handler.apply(buf, allow_missing=False)
+        self.assertTrue(ok, info)
+        self.assertEqual(info["status"], "patched")
+        self.assertEqual(buf[0x10:0x10 + len(sigill_handler.REPL_GO)], sigill_handler.REPL_GO)
+        self.assertEqual(struct.unpack_from("<I", buf, 0x84)[0], 0x52800000)
+        self.assertEqual(struct.unpack_from("<I", buf, 0x88)[0], 0x3D802E60)
+        self.assertEqual(struct.unpack_from("<I", buf, 0x8C)[0], 0xAA1F03E0)
+
+        ok_v, info_v = sigill_handler.apply(buf, verify=True, allow_missing=False)
+        self.assertTrue(ok_v, info_v)
+        self.assertEqual(info_v["status"], "verified")
+
+        ok_r, info_r = sigill_handler.apply(buf, allow_missing=False)
+        self.assertTrue(ok_r, info_r)
+        self.assertEqual(info_r["status"], "already_patched")
 
 
 if __name__ == "__main__":

@@ -67,4 +67,22 @@ public final class UiBridge {
             }
         });
     }
+
+    public int getTextZoom() {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        return host != null ? host.getTextZoom() : 100;
+    }
+
+    public void setTextZoom(final int zoom) {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        if (host == null) {
+            return;
+        }
+        host.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                host.setTextZoom(zoom);
+            }
+        });
+    }
 }

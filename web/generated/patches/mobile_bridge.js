@@ -102,7 +102,7 @@ function setDesktopModeState(enabled) {
   var android = getAndroid();
   try {
     if (android && typeof android.setDesktopMode === 'function') {
-      android.setDesktopMode(next);
+      android.setDesktopMode(getNativeToken(), next);
       return true;
     }
   } catch (e) {

@@ -160,9 +160,21 @@ public final class AgyWebViewClient extends WebViewClient {
 
     @Override
     public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
+        String rawUrl = (error != null) ? error.getUrl() : null;
+        if (rawUrl != null) {
+            try {
+                Uri uri = Uri.parse(rawUrl);
+                if (TrustedCoreOrigin.matches(uri, bridge.getEnginePort())
+                        && com.agy.core.CoreReadyProbe.matchesCert(context, error.getCertificate())) {
+                    handler.proceed();
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+        }
         Log.w(TAG, "rejecting TLS error in WebView: "
-                + SensitiveDataRedactor.safeUrl(error != null ? error.getUrl() : null));
-        // The embedded core certificate is trusted through network_security_config.
+                + SensitiveDataRedactor.safeUrl(rawUrl));
+        // The embedded core certificate is trusted through network_security_config (and pinned fallback).
         // Any remaining TLS error is unexpected and must fail closed.
         handler.cancel();
     }

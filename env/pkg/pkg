@@ -2,7 +2,7 @@
 # pkg -- self-written package manager for the tlx environment.
 set -uo pipefail
 
-PKG_SELF="$(cd "$(dirname "$0")" && pwd)"
+PKG_SELF="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PKG_LIB="$PKG_SELF/lib"
 
 . "$PKG_LIB/util.sh"
@@ -18,22 +18,30 @@ index_files() { ls "$PKG_INDEX"/repo.*.Packages 2>/dev/null; }
 # ---------------------------------------------------------------- update
 cmd_update() {
     ensure_dirs; load_conf
-    local i=0 url gz idx got=0
+    local i=0 url gz idx got=0 any_changed=0 before_sig="" after_sig=""
     for url in "${PKG_REPOS[@]}"; do
         i=$((i + 1))
         gz="$PKG_CACHE/repo.$i.Packages.gz"
         idx="$PKG_INDEX/repo.$i.Packages"
         local repo_url="$url/dists/$PKG_CHANNEL/$PKG_COMPONENT/binary-$PKG_ARCH/Packages.gz"
         printf 'Get:%s %s %s/%s %s Packages\n' "$i" "$url" "$PKG_CHANNEL" "$PKG_COMPONENT" "$PKG_ARCH"
+        before_sig=""
+        [ -s "$gz" ] && before_sig="$(stat -c '%Y:%s' "$gz" 2>/dev/null || wc -c < "$gz" 2>/dev/null || true)"
         local curl_args=(-# -fL --retry 2 --connect-timeout 10 --cacert "$PKG_CERT")
         [ -s "$gz" ] && [ -s "$idx" ] && curl_args+=(-z "$gz")
         if curl "${curl_args[@]}" -o "$gz" "$repo_url"; then
-            if gzip -dc "$gz" > "$idx"; then
+            after_sig="$(stat -c '%Y:%s' "$gz" 2>/dev/null || wc -c < "$gz" 2>/dev/null || true)"
+            if [ -s "$idx" ] && [ -n "$before_sig" ] && [ "$before_sig" = "$after_sig" ]; then
                 printf '%s\n' "$url" > "$PKG_INDEX/repo.$i.url"
                 got=$((got + 1))
                 break
+            elif gzip -dc "$gz" > "$idx.tmp" && mv -f "$idx.tmp" "$idx"; then
+                printf '%s\n' "$url" > "$PKG_INDEX/repo.$i.url"
+                got=$((got + 1))
+                any_changed=1
+                break
             else
-                rm -f "$idx"
+                rm -f "$idx.tmp" "$idx"
                 warn "gunzip failed: $url"
             fi
         else
@@ -44,7 +52,11 @@ cmd_update() {
         || die "update failed: no repository index fetched (repos: ${PKG_REPOS[*]})"
     printf 'Reading package lists... Done\n'
     printf 'Building dependency tree... Done\n'
-    index_rebuild_all
+    if [ "$any_changed" -eq 1 ]; then
+        PKG_FORCE_REBUILD=1 index_rebuild_all
+    else
+        index_rebuild_all
+    fi
     printf 'All packages are up to date.\n'
 }
 

@@ -815,6 +815,69 @@ static bool emulate_fcma(ucontext_t *uc, uint32_t insn) {
     return true;
 }
 
+static bool emulate_mrs(ucontext_t *uc, uint32_t insn) {
+    // MRS Xt, <system_register>: 1101 0101 0011 ...
+    if ((insn & 0xFFF00000) == 0xD5300000) {
+        unsigned rt = insn & 0x1F;
+        uint32_t sys = (insn >> 5) & 0x7FFF;
+        uint64_t val = 0;
+
+        switch (sys) {
+            case 0x4000: // MIDR_EL1: Cortex-A53 r0p4 baseline
+                val = 0x410FD034ULL;
+                break;
+            case 0x4040: // ID_AA64PFR0_EL1: FP=1, AdvSIMD=1
+                val = 0x00000011ULL;
+                break;
+            case 0x4060: // ID_AA64ISAR0_EL1
+            case 0x4061: // ID_AA64ISAR1_EL1
+            default:
+                val = 0ULL;
+                break;
+        }
+
+        if (rt != 31) {
+            set_reg(uc, rt, val, 3);
+        }
+        return true;
+    }
+    return false;
+}
+
+static inline uint32_t crc32_step(uint32_t crc, uint8_t byte, uint32_t poly) {
+    crc ^= byte;
+    for (int i = 0; i < 8; i++) {
+        crc = (crc >> 1) ^ (poly & -(crc & 1));
+    }
+    return crc;
+}
+
+static bool emulate_crc32(ucontext_t *uc, uint32_t insn) {
+    // ARMv8 CRC32 / CRC32C: bits 29..24 = 011010 (0x1A), bit 23 = 1, bits 15..13 = 010 (0x2)
+    if ((insn & 0x7FE0E000) == 0x1AC04000) {
+        unsigned sz = (insn >> 21) & 3;
+        bool is_c = ((insn >> 12) & 1) != 0;
+        unsigned rm = (insn >> 16) & 0x1F;
+        unsigned rn = (insn >> 5) & 0x1F;
+        unsigned rd = insn & 0x1F;
+
+        uint32_t poly = is_c ? 0x82F63B78U : 0xEDB88320U;
+        uint32_t crc = (uint32_t)get_reg(uc, rn, false);
+        uint64_t data = get_reg(uc, rm, false);
+
+        int bytes = 1 << sz;
+        for (int i = 0; i < bytes; i++) {
+            crc = crc32_step(crc, (uint8_t)(data >> (i * 8)), poly);
+        }
+
+        if (rd != 31) {
+            set_reg(uc, rd, (uint64_t)crc, 2);
+        }
+        return true;
+    }
+    return false;
+}
+
 static void raw_tgkill_sigill(void) {
     register long x0 __asm__("x0") = 0;
     register long x8_pid __asm__("x8") = 172; /* __NR_getpid */
@@ -846,7 +909,8 @@ static void sigill_handler(int sig, siginfo_t *info, void *ucontext) {
 
     if (is_sync_fault && pc != 0 && (pc & 3) == 0) {
         insn = *(uint32_t *)pc;
-        if (emulate_lse(uc, insn) || emulate_dotprod(uc, insn) || emulate_rdm(uc, insn) || emulate_fcma(uc, insn)) {
+        if (emulate_lse(uc, insn) || emulate_mrs(uc, insn) || emulate_crc32(uc, insn) ||
+            emulate_dotprod(uc, insn) || emulate_rdm(uc, insn) || emulate_fcma(uc, insn)) {
             uc->uc_mcontext.pc += 4;
             errno = saved_errno;
             return;
@@ -894,6 +958,37 @@ static void sigill_handler(int sig, siginfo_t *info, void *ucontext) {
     errno = saved_errno;
 }
 
+static long raw_rt_sigprocmask(int how, const void *set, void *oldset, size_t sigsetsize) {
+    register long x0 __asm__("x0") = how;
+    register long x1 __asm__("x1") = (long)set;
+    register long x2 __asm__("x2") = (long)oldset;
+    register long x3 __asm__("x3") = (long)sigsetsize;
+    register long x8 __asm__("x8") = 135; /* __NR_rt_sigprocmask */
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3), "r"(x8) : "memory");
+    return x0;
+}
+
+int sigprocmask(int how, const sigset_t *set, sigset_t *oldset) {
+    long ret;
+    if (set != NULL && how != SIG_UNBLOCK) {
+        sigset_t copy = *set;
+        sigdelset(&copy, SIGILL);
+        ret = raw_rt_sigprocmask(how, &copy, oldset, 8);
+    } else {
+        ret = raw_rt_sigprocmask(how, set, oldset, 8);
+    }
+    if (ret < 0) {
+        errno = (int)(-ret);
+        return -1;
+    }
+    return 0;
+}
+
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset) {
+    int rc = sigprocmask(how, set, oldset);
+    return rc < 0 ? errno : 0;
+}
+
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
     if (signum == SIGILL) {
         sigset_t prev_mask;
@@ -906,6 +1001,13 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
         }
         sigill_lock_release(&prev_mask);
         return 0; // Keep kernel handler point to sigill_handler
+    }
+
+    struct sigaction copy;
+    if (act != NULL) {
+        copy = *act;
+        sigdelset(&copy.sa_mask, SIGILL);
+        act = &copy;
     }
 
     typedef int (*sigaction_fn)(int, const struct sigaction *, struct sigaction *);
@@ -960,4 +1062,9 @@ __attribute__((constructor(101))) static void init_lse_compat(void) {
             log_raw("[lse_compat] SUCCESS: SIGILL handler active in Linux kernel\n");
         }
     }
+
+    sigset_t unblock_set;
+    sigemptyset(&unblock_set);
+    sigaddset(&unblock_set, SIGILL);
+    raw_rt_sigprocmask(SIG_UNBLOCK, &unblock_set, NULL, 8);
 }

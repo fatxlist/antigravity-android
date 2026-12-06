@@ -1010,6 +1010,18 @@ fn merge_stage_into_prefix(stage_dir: &Path, prefix: &Path, dir_modes: &HashMap<
     Ok(())
 }
 
+fn is_agy_fallback_shim(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 512 {
+        return false;
+    }
+    fs::read_to_string(path)
+        .map(|s| s.contains("# AGY fallback"))
+        .unwrap_or(false)
+}
+
 fn post_install_hooks(prefix: &Path, pkg_files: &[String]) {
     let jvm_tools = ["java", "javac", "jar", "jarsigner", "javap", "javadoc", "keytool", "jps"];
     let bin_dir = prefix.join("bin");
@@ -1045,7 +1057,7 @@ fn post_install_hooks(prefix: &Path, pkg_files: &[String]) {
             continue;
         }
         let bridge_path = runtime_bin.join(bname);
-        if bridge_path.exists() {
+        if bridge_path.exists() && !is_agy_fallback_shim(&bridge_path) {
             continue;
         }
         if has_native_agy && std::os::unix::fs::symlink("agy", &bridge_path).is_ok() {
