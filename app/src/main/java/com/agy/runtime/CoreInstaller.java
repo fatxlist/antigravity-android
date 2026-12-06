@@ -312,8 +312,8 @@ public final class CoreInstaller {
         if (!marker.isFile() || !core.isFile() || !loader.isFile() || !lseCompat.isFile()) {
             return false;
         }
-        try {
-            String actual = com.agy.util.IoUtil.readAll(new java.io.FileInputStream(marker), "UTF-8").trim();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(marker)) {
+            String actual = com.agy.util.IoUtil.readAll(in, "UTF-8").trim();
             return expectedHash.equals(actual);
         } catch (Exception e) {
             return false;

@@ -931,7 +931,7 @@ public final class AndroidBridge {
     @JavascriptInterface
     public boolean setOledBlack(String token, boolean enabled) {
         if (!matchesNativeBridgeToken(token)) {
-            return true;
+            return false;
         }
         return themeBridge != null ? themeBridge.setOledBlack(enabled) : enabled;
     }

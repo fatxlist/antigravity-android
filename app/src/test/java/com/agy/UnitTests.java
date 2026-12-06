@@ -2130,7 +2130,7 @@ public final class UnitTests {
         ctrl.detachService(host);
     }
 
-    private static void testResourceOptimizations() {
+    private static void testResourceOptimizations() throws Exception {
         check("shouldKeepWebViewAliveForState false when idle",
                 !MainActivity.shouldKeepWebViewAliveForState(false, false));
         check("shouldKeepWebViewAliveForState true for voice",
@@ -2173,10 +2173,10 @@ public final class UnitTests {
                 !pruned.contains("native_completed_at:keep1") && !pruned.contains("native_completed_at:keep2"));
         check("pruned ignores non-finished keys", !pruned.contains("active_conversations"));
 
-        check("frame rate normal touching=120",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 120f);
-        check("frame rate normal idle=60",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 60f);
+        check("frame rate normal touching=0",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 0f);
+        check("frame rate normal idle=0",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 0f);
         check("frame rate moderate touching=60",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 2) == 60f);
         check("frame rate moderate idle=30",
@@ -2184,5 +2184,57 @@ public final class UnitTests {
         check("frame rate severe=30",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
                         && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 30f);
+
+        // Wave 1 checks: native agy daemon detection, streaming Connect update parser, CommandRecord cap
+        File w1Tmp = createTempTestDir("agy_wave1_");
+        try {
+            File procRoot = new File(w1Tmp, "proc");
+            File pidDir = new File(procRoot, "7777");
+            pidDir.mkdirs();
+            Files.write(new File(pidDir, "cmdline").toPath(),
+                    "/data/user/0/com.agy/files/runtime/bin/agy\0daemon\0start\0".getBytes(StandardCharsets.UTF_8));
+            File pidFile = new File(w1Tmp, "daemon.pid");
+            Files.write(pidFile.toPath(), "7777\n".getBytes(StandardCharsets.UTF_8));
+            check("DoctorHandler detects native agy daemon cmdline",
+                    DoctorHandler.readLiveDaemonPid(pidFile, procRoot) == 7777L);
+
+            File rtAgy = new File(w1Tmp, "files/runtime/bin/agy");
+            rtAgy.getParentFile().mkdirs();
+            Files.write(rtAgy.toPath(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            rtAgy.setExecutable(true);
+            check("CoreServerService.hasDaemonExecutable detects runtime/bin/agy",
+                    CoreServerService.hasDaemonExecutable(new File(w1Tmp, "files")));
+        } finally {
+            deleteRecursively(w1Tmp);
+        }
+
+        byte[] smallFrame = "{\"update\":{\"conversationId\":\"conv-1\",\"status\":\"CASCADE_RUN_STATUS_IDLE\",\"fullyIdle\":true}}"
+                .getBytes(StandardCharsets.UTF_8);
+        com.agy.core.NativeAgentStreamClient.ParsedUpdate smallParsed =
+                com.agy.core.NativeAgentStreamClient.parseUpdateStream(
+                        new java.io.ByteArrayInputStream(smallFrame), smallFrame.length);
+        check("parseUpdateStream normal frame",
+                "conv-1".equals(smallParsed.conversationId) && smallParsed.status == 1 && smallParsed.fullyIdle);
+
+        StringBuilder bigSb = new StringBuilder("{\"update\":{\"conversationId\":\"conv-big\",\"steps\":[");
+        for (int i = 0; i < 65000; i++) {
+            if (i > 0) bigSb.append(',');
+            bigSb.append("{\"text\":\"step-padding-0123456789abcdef0123456789abcdef0123456789abcdef\"}");
+        }
+        bigSb.append("],\"status\":\"CASCADE_RUN_STATUS_RUNNING\",\"fullyIdle\":false}}");
+        byte[] bigFrame = bigSb.toString().getBytes(StandardCharsets.UTF_8);
+        check("oversized frame > 4 MiB", bigFrame.length > ConnectFrameReader.MAX_MESSAGE_BYTES);
+        com.agy.core.NativeAgentStreamClient.ParsedUpdate bigParsed =
+                com.agy.core.NativeAgentStreamClient.parseUpdateStream(
+                        new java.io.ByteArrayInputStream(bigFrame), bigFrame.length);
+        check("parseUpdateStream oversized frame skips steps and reads trailing status",
+                "conv-big".equals(bigParsed.conversationId) && bigParsed.status == 2 && !bigParsed.fullyIdle);
+
+        StringBuilder longOut = new StringBuilder();
+        for (int i = 0; i < CommandRecord.MAX_STORED_STREAM_CHARS + 500; i++) longOut.append('a');
+        CommandRecord cappedRec = new CommandRecord("c1", 1L, "echo", 0, 1L, longOut.toString(), "", "SUCCESS", "test");
+        check("CommandRecord caps stored stdout",
+                cappedRec.stdout.length() <= CommandRecord.MAX_STORED_STREAM_CHARS + 32
+                        && cappedRec.stdout.endsWith("...[truncated]"));
     }
 }

@@ -41,6 +41,7 @@ public final class CoreServerService extends Service {
     private volatile int lastStartId = -1;
     private volatile boolean idleStopping = false;
     private CoreIdleController.Host idleHost;
+    private volatile Thread daemonStarterThread;
 
     @Override
     public void onCreate() {
@@ -209,6 +210,24 @@ public final class CoreServerService extends Service {
         }
     }
 
+    /** Returns true if either native {@code agy} or legacy {@code agy-daemon} is present. */
+    public static boolean hasDaemonExecutable(File filesDir) {
+        if (filesDir == null) {
+            return false;
+        }
+        if (!"1".equals(System.getenv("AGY_DISABLE_NATIVE"))) {
+            File nativePrefixAgy = new File(filesDir, "usr/bin/agy");
+            if (nativePrefixAgy.isFile() && nativePrefixAgy.canExecute()) {
+                return true;
+            }
+            File nativeRuntimeAgy = new File(filesDir, "runtime/bin/agy");
+            if (nativeRuntimeAgy.isFile() && nativeRuntimeAgy.canExecute()) {
+                return true;
+            }
+        }
+        return new File(filesDir, "usr/bin/agy-daemon").isFile();
+    }
+
     /** Builds the argv array to invoke native {@code agy daemon}, falling back to {@code agy-daemon}. */
     public static String[] buildDaemonCommand(File filesDir, String action) {
         File prefixDir = new File(filesDir, "usr");
@@ -259,7 +278,7 @@ public final class CoreServerService extends Service {
     }
 
     private void startBackgroundDaemon() {
-        new Thread(() -> {
+        Thread t = new Thread(() -> {
             // Env install (phase 2) can take longer on first run; retry with backoff until the
             // native binary or python daemon appears or the service is destroyed.
             final int maxAttempts = 10;
@@ -321,18 +340,20 @@ public final class CoreServerService extends Service {
             if (CoreRuntimeState.serviceActive && !destroyed) {
                 Log.w(TAG, "agy-daemon not started: binary missing or failed after retries");
             }
-        }, "AgyDaemonStarter").start();
+        }, "AgyDaemonStarter");
+        t.setDaemon(true);
+        daemonStarterThread = t;
+        t.start();
     }
 
-    private void stopBackgroundDaemon() {
+    private static void stopBackgroundDaemon(File filesDir, String packageName, int gatewayPort) {
         try {
-            File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
-            if (daemonBin.isFile()) {
+            if (hasDaemonExecutable(filesDir)) {
                 Log.i(TAG, "Stopping autonomous background daemon...");
-                ProcessBuilder pb = new ProcessBuilder(buildDaemonCommand(getFilesDir(), "stop"));
-                pb.directory(getFilesDir());
+                ProcessBuilder pb = new ProcessBuilder(buildDaemonCommand(filesDir, "stop"));
+                pb.directory(filesDir);
                 pb.redirectErrorStream(true);
-                configureDaemonProcess(pb, getFilesDir(), getPackageName(), resolveGatewayPort());
+                configureDaemonProcess(pb, filesDir, packageName, gatewayPort);
                 Process p = pb.start();
                 if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
                     Log.w(TAG, "agy-daemon stop timed out after 1500ms; destroying forcibly");
@@ -446,16 +467,15 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.idleStopping = false;
         CoreIdleController.getShared().detachService(idleHost);
         CoreRuntimeState.serviceActive = false;
-        stopBackgroundDaemon();
+        Thread starter = daemonStarterThread;
+        daemonStarterThread = null;
+        if (starter != null) {
+            starter.interrupt();
+        }
         if (gatewayServer != null) {
             gatewayServer.stop();
         }
         mainHandler.removeCallbacksAndMessages(null);
-        // Intentional stop: the watchdog must not treat the exit as a crash.
-        if (supervisor != null) {
-            supervisor.stop();
-        }
-        CloudProxySupervisor.stop();
         if (openUrlWatcher != null) {
             openUrlWatcher.stop();
         }
@@ -473,7 +493,24 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.lastError = null;
         CoreRuntimeState.restarting = false;
         CoreRuntimeState.notifyStateChanged();
-        CoreProcessSupervisor.clearCoreStateFile(getFilesDir());
+        final File filesDir = getFilesDir();
+        final String pkgName = getPackageName();
+        final int gwPort = resolveGatewayPort();
+        CoreProcessSupervisor.clearCoreStateFile(filesDir);
+        final CoreProcessSupervisor oldSupervisor = supervisor;
+        Thread teardown = new Thread(() -> {
+            if (!CoreRuntimeState.serviceActive) {
+                stopBackgroundDaemon(filesDir, pkgName, gwPort);
+            }
+            if (oldSupervisor != null) {
+                oldSupervisor.stop();
+            }
+            if (!CoreRuntimeState.serviceActive) {
+                CloudProxySupervisor.stop();
+            }
+        }, "AgyServiceTeardown");
+        teardown.setDaemon(true);
+        teardown.start();
         super.onDestroy();
     }
 

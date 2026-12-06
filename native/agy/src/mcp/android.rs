@@ -1,6 +1,8 @@
 use crate::gateway::{resolve_prefix_and_home, GatewayClient, PrefixHome};
 use crate::mcp::{make_text_result, serve_stdio, truncate_utf8_bytes, McpServer};
 use serde_json::{json, Map, Value};
+use std::io::Read;
+use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,26 +66,111 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+fn set_nonblocking(fd: libc::c_int) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+    }
+}
+
+fn drain_nonblocking<R: Read>(reader: &mut R, buf: &mut Vec<u8>, eof: &mut bool, cap: usize) {
+    let mut tmp = [0u8; 4096];
+    loop {
+        match reader.read(&mut tmp) {
+            Ok(0) => {
+                *eof = true;
+                break;
+            }
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&tmp[..take]);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                *eof = true;
+                break;
+            }
+        }
+    }
+}
+
 fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(i32, String, String), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
-    let start = Instant::now();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    if let Some(ref s) = stdout {
+        set_nonblocking(s.as_raw_fd());
+    }
+    if let Some(ref s) = stderr {
+        set_nonblocking(s.as_raw_fd());
+    }
+
+    let cap = MAX_CMD_OUTPUT_BYTES + 1024;
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let mut out_eof = stdout.is_none();
+    let mut err_eof = stderr.is_none();
+    let deadline = Instant::now() + timeout;
+
+    while !out_eof || !err_eof {
+        if let Some(ref mut s) = stdout {
+            if !out_eof {
+                drain_nonblocking(s, &mut out_buf, &mut out_eof, cap);
+            }
+        }
+        if let Some(ref mut s) = stderr {
+            if !err_eof {
+                drain_nonblocking(s, &mut err_buf, &mut err_eof, cap);
+            }
+        }
+        if out_eof && err_eof {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timed out".to_string());
+        }
+        let rem_ms = (deadline - now).as_millis().clamp(1, 200) as libc::c_int;
+        let mut pfds = [
+            libc::pollfd {
+                fd: if !out_eof { stdout.as_ref().map(|s| s.as_raw_fd()).unwrap_or(-1) } else { -1 },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: if !err_eof { stderr.as_ref().map(|s| s.as_raw_fd()).unwrap_or(-1) } else { -1 },
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        unsafe {
+            libc::poll(pfds.as_mut_ptr(), 2, rem_ms);
+        }
+    }
+
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child.wait_with_output().map_err(|e| format!("wait failed: {e}"))?;
-                let code = output.status.code().unwrap_or(1);
-                let out = String::from_utf8_lossy(&output.stdout).into_owned();
-                let err = String::from_utf8_lossy(&output.stderr).into_owned();
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(1);
+                let out = String::from_utf8_lossy(&out_buf).into_owned();
+                let err = String::from_utf8_lossy(&err_buf).into_owned();
                 return Ok((code, out, err));
             }
             Ok(None) => {
-                if start.elapsed() >= timeout {
+                if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err("timed out".to_string());
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) => return Err(format!("wait error: {e}")),
         }
@@ -485,5 +572,15 @@ mod tests {
         let mut srv = AndroidMcp::new();
         let list = handle_message(&mut srv, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
+    }
+
+    #[test]
+    fn run_with_timeout_drains_over_64k_without_deadlock() {
+        let shell = if std::path::Path::new("/system/bin/sh").exists() { "/system/bin/sh" } else { "/bin/sh" };
+        let mut cmd = Command::new(shell);
+        cmd.args(["-c", "head -c 131072 /dev/zero | tr '\\0' 'x'"]);
+        let (code, out, _) = run_with_timeout(cmd, Duration::from_secs(3)).expect("must not deadlock");
+        assert_eq!(code, 0);
+        assert!(out.len() >= MAX_CMD_OUTPUT_BYTES);
     }
 }

@@ -613,6 +613,9 @@ public class MainActivity extends Activity
                 webViewHost.setListener(MainActivity.this);
                 WebView newWebView = webViewHost.getWebView();
                 newWebView.setFitsSystemWindows(false);
+                if (frameRateController != null) {
+                    frameRateController.setWebView(newWebView);
+                }
                 if (contentColumn != null) {
                     contentColumn.addView(newWebView, 0,
                             new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
@@ -1241,6 +1244,7 @@ public class MainActivity extends Activity
         requestNotificationPermissionIfNeeded();
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
+        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
         watchCore();
     }

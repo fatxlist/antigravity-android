@@ -8,12 +8,19 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHubCheckResult {
+    Fired,
+    Unchanged,
+    Error,
+}
+
+pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type: &str) -> GitHubCheckResult {
     let Some(repo) = trigger.get("repo").and_then(Value::as_str).map(str::to_string) else {
-        return false;
+        return GitHubCheckResult::Error;
     };
     if repo.is_empty() {
-        return false;
+        return GitHubCheckResult::Error;
     }
     let token = std::env::var("GITHUB_TOKEN")
         .ok()
@@ -36,13 +43,14 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
         Ok(resp) => {
             let txt = resp.into_string().unwrap_or_default();
             let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&txt) else {
-                return false;
+                return GitHubCheckResult::Error;
             };
             let key = format!("last_{endpoint_type}_count");
             let last_count = trigger.get(&key).and_then(Value::as_u64);
             let cur_count = items.len() as u64;
-            trigger[&key] = json!(cur_count);
-            trigger["last_check_ts"] = json!(crate::daemon::executor::now_secs());
+            if last_count != Some(cur_count) {
+                trigger[&key] = json!(cur_count);
+            }
             if let Some(prev) = last_count {
                 if cur_count > prev {
                     let title = items
@@ -51,15 +59,16 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
                         .and_then(Value::as_str)
                         .unwrap_or("New item");
                     log_line(paths, &format!("GitHub trigger fired for {repo} ({endpoint_type}): '{title}'"));
-                    return true;
+                    return GitHubCheckResult::Fired;
                 }
             }
+            GitHubCheckResult::Unchanged
         }
         Err(e) => {
             log_line(paths, &format!("GitHub check error for {repo}: {}", redact_secrets(&e.to_string(), &[&token])));
+            GitHubCheckResult::Error
         }
     }
-    false
 }
 
 pub fn check_file_watcher(paths: &DaemonPaths, trigger: &mut Value) -> bool {

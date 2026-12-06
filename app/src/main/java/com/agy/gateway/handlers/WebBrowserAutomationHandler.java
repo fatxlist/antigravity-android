@@ -651,29 +651,39 @@ public final class WebBrowserAutomationHandler {
         wv.layout(0, 0, width, height);
     }
 
+    private void destroyWebViewInline() {
+        try {
+            if (webView != null) {
+                webView.stopLoading();
+                webView.setWebChromeClient(null);
+                webView.setWebViewClient(new WebViewClient());
+                webView.loadUrl("about:blank");
+                webView.clearHistory();
+                webView.removeAllViews();
+                webView.destroy();
+                webView = null;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "WebView destroy error: " + t.getMessage());
+            webView = null;
+        }
+    }
+
     private void destroyWebViewOnMainThread() {
         if (webView == null) {
             return;
         }
         activeNavLatch = null;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            destroyWebViewInline();
+            return;
+        }
         final CountDownLatch latch = new CountDownLatch(1);
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 try {
-                    if (webView != null) {
-                        webView.stopLoading();
-                        webView.setWebChromeClient(null);
-                        webView.setWebViewClient(new WebViewClient());
-                        webView.loadUrl("about:blank");
-                        webView.clearHistory();
-                        webView.removeAllViews();
-                        webView.destroy();
-                        webView = null;
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "WebView destroy error: " + t.getMessage());
-                    webView = null;
+                    destroyWebViewInline();
                 } finally {
                     latch.countDown();
                 }

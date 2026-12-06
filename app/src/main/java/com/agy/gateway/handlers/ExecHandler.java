@@ -20,6 +20,8 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -27,8 +29,8 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -48,17 +50,18 @@ public final class ExecHandler {
     public static final long MAX_TIMEOUT_MS = 300_000L;
     private static final int MAX_OUTPUT_CHARS = 256 * 1024; // 256 KB per stream
     private static final long TASK_RETENTION_MS = 10 * 60 * 1000L;
-    private static final int MAX_RETAINED_TASKS = 128;
+    private static final int MAX_RETAINED_TASKS = 32;
+    private static final int MAX_RETAINED_OUTPUT_CHARS = 2 * 1024 * 1024;
 
     private final Context context;
     private final CommandHistory history;
     private final LogRingBuffer logBuffer;
     private final ConcurrentHashMap<String, ExecTask> tasks = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor taskExecutor = new ThreadPoolExecutor(
-            1, 4, 15L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+            4, 4, 15L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
             daemonFactory("ExecTask-"));
     private final ThreadPoolExecutor drainExecutor = new ThreadPoolExecutor(
-            2, 8, 15L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+            16, 16, 15L, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(),
             daemonFactory("ExecDrain-"));
 
     public ExecHandler(Context context, CommandHistory history, LogRingBuffer logBuffer) {
@@ -99,13 +102,23 @@ public final class ExecHandler {
     }
 
     public void shutdown() {
+        final List<ExecTask> running = new ArrayList<>();
         for (ExecTask t : tasks.values()) {
             if (!t.isTerminal()) {
-                t.cancel();
+                running.add(t);
             }
         }
         taskExecutor.shutdownNow();
         drainExecutor.shutdownNow();
+        if (!running.isEmpty()) {
+            Thread stopper = new Thread(() -> {
+                for (ExecTask t : running) {
+                    t.cancel();
+                }
+            }, "ExecShutdown");
+            stopper.setDaemon(true);
+            stopper.start();
+        }
     }
 
     /** Synchronous exec for backward compatibility; supports payload.async=true. */
@@ -236,18 +249,38 @@ public final class ExecHandler {
 
     private void cleanupTasks() {
         long now = System.currentTimeMillis();
-        if (tasks.size() > MAX_RETAINED_TASKS) {
-            Iterator<Map.Entry<String, ExecTask>> it = tasks.entrySet().iterator();
-            while (it.hasNext() && tasks.size() > MAX_RETAINED_TASKS) {
-                ExecTask t = it.next().getValue();
-                if (t.isTerminal() && (now - t.finishedAt) > 60_000L) it.remove();
-            }
-        }
+        List<Map.Entry<String, ExecTask>> terminal = new ArrayList<>();
+        int totalChars = 0;
         Iterator<Map.Entry<String, ExecTask>> it = tasks.entrySet().iterator();
         while (it.hasNext()) {
-            ExecTask t = it.next().getValue();
-            if (t.isTerminal() && t.finishedAt > 0 && (now - t.finishedAt) > TASK_RETENTION_MS) {
+            Map.Entry<String, ExecTask> entry = it.next();
+            ExecTask t = entry.getValue();
+            if (!t.isTerminal()) {
+                continue;
+            }
+            if (t.finishedAt > 0 && (now - t.finishedAt) > TASK_RETENTION_MS) {
                 it.remove();
+            } else {
+                totalChars += t.retainedChars();
+                terminal.add(entry);
+            }
+        }
+        if (terminal.size() > MAX_RETAINED_TASKS || totalChars > MAX_RETAINED_OUTPUT_CHARS) {
+            Collections.sort(terminal, new Comparator<Map.Entry<String, ExecTask>>() {
+                @Override
+                public int compare(Map.Entry<String, ExecTask> a, Map.Entry<String, ExecTask> b) {
+                    return Long.compare(a.getValue().finishedAt, b.getValue().finishedAt);
+                }
+            });
+            int remainingCount = terminal.size();
+            for (Map.Entry<String, ExecTask> entry : terminal) {
+                if (remainingCount <= MAX_RETAINED_TASKS && totalChars <= MAX_RETAINED_OUTPUT_CHARS) {
+                    break;
+                }
+                if (tasks.remove(entry.getKey(), entry.getValue())) {
+                    remainingCount--;
+                    totalChars -= entry.getValue().retainedChars();
+                }
             }
         }
     }
@@ -315,6 +348,11 @@ public final class ExecHandler {
         boolean isTerminal() { return !"RUNNING".equals(status) && !"CANCELLING".equals(status); }
         String cmdText() { return spec.cmd; }
         long durationMs() { return Math.max(0, (finishedAt > 0 ? finishedAt : System.currentTimeMillis()) - startTime); }
+        int retainedChars() {
+            synchronized (lock) {
+                return stdoutBuf.length() + stderrBuf.length();
+            }
+        }
 
         void runBlocking() {
             if (BuildConfig.DEBUG) {

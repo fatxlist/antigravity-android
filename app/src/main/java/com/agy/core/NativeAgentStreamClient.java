@@ -7,14 +7,16 @@ import com.agy.bridge.AgentTaskTracker;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.Reader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -28,14 +30,241 @@ public final class NativeAgentStreamClient {
 
     private static final String METHOD =
             "/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates";
+    private static final int MAX_END_STREAM_BYTES = 64 * 1024;
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
-    private static final Pattern CONV_PATTERN =
-            Pattern.compile("\"conversationId\"\\s*:\\s*\"([^\"]+)\"");
-    private static final Pattern STATUS_PATTERN =
-            Pattern.compile("\"status\"\\s*:\\s*(?:\"([^\"]+)\"|(\\d+))");
-    private static final Pattern FULLY_IDLE_PATTERN =
-            Pattern.compile("\"fullyIdle\"\\s*:\\s*(true|false)");
+
+    public static final class ParsedUpdate {
+        public final String conversationId;
+        public final int status;
+        public final boolean fullyIdle;
+
+        ParsedUpdate(String conversationId, int status, boolean fullyIdle) {
+            this.conversationId = conversationId;
+            this.status = status;
+            this.fullyIdle = fullyIdle;
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream delegate;
+        private long remaining;
+
+        BoundedInputStream(InputStream delegate, long limit) {
+            this.delegate = delegate;
+            this.remaining = limit;
+        }
+
+        long remaining() {
+            return remaining;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int b = delegate.read();
+            if (b == -1) throw new EOFException("Truncated Connect frame");
+            remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0) return -1;
+            int toRead = (int) Math.min(len, remaining);
+            int n = delegate.read(b, off, toRead);
+            if (n == -1) throw new EOFException("Truncated Connect frame");
+            remaining -= n;
+            return n;
+        }
+    }
+
+    private static final class JsonStreamScanner {
+        private final Reader reader;
+        private final char[] buf = new char[4096];
+        private int pos = 0;
+        private int len = 0;
+        private boolean hasPushback = false;
+        private int pushback = -1;
+
+        JsonStreamScanner(InputStream in) {
+            this.reader = new InputStreamReader(in, StandardCharsets.UTF_8);
+        }
+
+        private int nextChar() throws IOException {
+            if (hasPushback) {
+                hasPushback = false;
+                return pushback;
+            }
+            if (pos >= len) {
+                pos = 0;
+                len = reader.read(buf, 0, buf.length);
+                if (len <= 0) return -1;
+            }
+            return buf[pos++];
+        }
+
+        private void unread(int c) {
+            pushback = c;
+            hasPushback = true;
+        }
+
+        private int nextNonWs() throws IOException {
+            int c;
+            while ((c = nextChar()) != -1) {
+                if (c != ' ' && c != '\n' && c != '\r' && c != '\t') return c;
+            }
+            return -1;
+        }
+
+        private String readString(int maxKeep) throws IOException {
+            StringBuilder sb = maxKeep > 0 ? new StringBuilder() : null;
+            int c;
+            while ((c = nextChar()) != -1) {
+                if (c == '"') {
+                    return sb != null ? sb.toString() : "";
+                }
+                if (c == '\\') {
+                    int esc = nextChar();
+                    if (esc == -1) break;
+                    int out;
+                    switch (esc) {
+                        case '"': case '\\': case '/': out = esc; break;
+                        case 'b': out = '\b'; break;
+                        case 'f': out = '\f'; break;
+                        case 'n': out = '\n'; break;
+                        case 'r': out = '\r'; break;
+                        case 't': out = '\t'; break;
+                        case 'u':
+                            int code = 0;
+                            for (int i = 0; i < 4; i++) {
+                                int h = nextChar();
+                                if (h == -1) break;
+                                int d = Character.digit(h, 16);
+                                code = (code << 4) | (d >= 0 ? d : 0);
+                            }
+                            out = code;
+                            break;
+                        default: out = esc; break;
+                    }
+                    if (sb != null && sb.length() < maxKeep) sb.append((char) out);
+                } else if (sb != null && sb.length() < maxKeep) {
+                    sb.append((char) c);
+                }
+            }
+            return sb != null ? sb.toString() : "";
+        }
+
+        private String readPrimitive(int first) throws IOException {
+            StringBuilder sb = new StringBuilder();
+            sb.append((char) first);
+            int c;
+            while ((c = nextChar()) != -1) {
+                if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+                    unread(c);
+                    break;
+                }
+                if (sb.length() < 64) sb.append((char) c);
+            }
+            return sb.toString();
+        }
+
+        private void skipValue(int first) throws IOException {
+            if (first == '"') {
+                readString(0);
+                return;
+            }
+            if (first != '{' && first != '[') {
+                readPrimitive(first);
+                return;
+            }
+            int depth = 1;
+            boolean inStr = false;
+            int c;
+            while (depth > 0 && (c = nextChar()) != -1) {
+                if (inStr) {
+                    if (c == '\\') {
+                        nextChar();
+                    } else if (c == '"') {
+                        inStr = false;
+                    }
+                } else if (c == '"') {
+                    inStr = true;
+                } else if (c == '{' || c == '[') {
+                    depth++;
+                } else if (c == '}' || c == ']') {
+                    depth--;
+                }
+            }
+        }
+
+        ParsedUpdate parse() throws IOException {
+            int first = nextNonWs();
+            if (first != '{') return new ParsedUpdate("", 0, false);
+            String rootConv = "", updConv = "";
+            int rootStatus = 0, updStatus = 0;
+            boolean rootIdle = false, updIdle = false;
+            boolean hasUpdate = false;
+
+            while (true) {
+                int c = nextNonWs();
+                if (c == -1 || c == '}') break;
+                if (c == ',') continue;
+                if (c != '"') break;
+                String key = readString(64);
+                if (nextNonWs() != ':') break;
+                int valCh = nextNonWs();
+                if (valCh == -1) break;
+                if ("update".equals(key) && valCh == '{') {
+                    hasUpdate = true;
+                    while (true) {
+                        int uc = nextNonWs();
+                        if (uc == -1 || uc == '}') break;
+                        if (uc == ',') continue;
+                        if (uc != '"') break;
+                        String ukey = readString(64);
+                        if (nextNonWs() != ':') break;
+                        int uval = nextNonWs();
+                        if (uval == -1) break;
+                        if ("conversationId".equals(ukey) && uval == '"') {
+                            updConv = readString(128);
+                        } else if ("status".equals(ukey)) {
+                            updStatus = parseStatus(uval == '"' ? readString(64) : readPrimitive(uval));
+                        } else if ("fullyIdle".equals(ukey)) {
+                            String raw = uval == '"' ? readString(16) : readPrimitive(uval);
+                            updIdle = "true".equalsIgnoreCase(raw);
+                        } else {
+                            skipValue(uval);
+                        }
+                    }
+                } else if ("conversationId".equals(key) && valCh == '"') {
+                    rootConv = readString(128);
+                } else if ("status".equals(key)) {
+                    rootStatus = parseStatus(valCh == '"' ? readString(64) : readPrimitive(valCh));
+                } else if ("fullyIdle".equals(key)) {
+                    String raw = valCh == '"' ? readString(16) : readPrimitive(valCh);
+                    rootIdle = "true".equalsIgnoreCase(raw);
+                } else {
+                    skipValue(valCh);
+                }
+            }
+            return hasUpdate
+                    ? new ParsedUpdate(updConv, updStatus, updIdle)
+                    : new ParsedUpdate(rootConv, rootStatus, rootIdle);
+        }
+    }
+
+    /** Streams a Connect update payload without allocating a full-frame byte[]/String/JSONObject. */
+    public static ParsedUpdate parseUpdateStream(InputStream stream, long frameSize) throws IOException {
+        BoundedInputStream bounded = new BoundedInputStream(stream, frameSize);
+        try {
+            return new JsonStreamScanner(bounded).parse();
+        } finally {
+            if (bounded.remaining() > 0) {
+                ConnectFrameReader.drainFully(stream, bounded.remaining());
+            }
+        }
+    }
 
     public interface Listener {
         /** Return false to stop the subscription. */
@@ -128,10 +357,21 @@ public final class NativeAgentStreamClient {
             }
 
             try (InputStream in = new BufferedInputStream(conn.getInputStream())) {
-                ConnectFrameReader.Frame frame;
-                while ((frame = ConnectFrameReader.next(in)) != null) {
-                    String jsonText = new String(frame.payload, StandardCharsets.UTF_8);
-                    if (frame.isEndStream()) {
+                ConnectFrameReader.FrameHeader hdr;
+                while ((hdr = ConnectFrameReader.readNextHeader(in)) != null) {
+                    if (hdr.isEndStream()) {
+                        int keep = (int) Math.min(hdr.size, MAX_END_STREAM_BYTES);
+                        byte[] endBuf = new byte[keep];
+                        int off = 0;
+                        while (off < keep) {
+                            int n = in.read(endBuf, off, keep - off);
+                            if (n <= 0) break;
+                            off += n;
+                        }
+                        if (hdr.size > off) {
+                            ConnectFrameReader.drainFully(in, hdr.size - off);
+                        }
+                        String jsonText = new String(endBuf, 0, off, StandardCharsets.UTF_8);
                         JSONObject end = new JSONObject(jsonText);
                         JSONObject err = end.optJSONObject("error");
                         if (err != null) {
@@ -141,44 +381,14 @@ public final class NativeAgentStreamClient {
                         break;
                     }
 
-                    String targetConv = "";
-                    int status = 0;
-                    boolean fullyIdle = false;
-                    JSONObject update = null;
-                    if (!frame.truncated) {
-                        try {
-                            JSONObject root = new JSONObject(jsonText);
-                            update = root.has("update") ? root.optJSONObject("update") : root;
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    if (update != null) {
-                        targetConv = update.optString("conversationId", "");
-                        status = parseStatus(update.opt("status"));
-                        fullyIdle = update.optBoolean("fullyIdle", false);
-                    } else {
-                        Matcher mc = CONV_PATTERN.matcher(jsonText);
-                        if (mc.find()) {
-                            targetConv = mc.group(1);
-                        }
-                        Matcher ms = STATUS_PATTERN.matcher(jsonText);
-                        if (ms.find()) {
-                            String raw = ms.group(1) != null ? ms.group(1) : ms.group(2);
-                            status = parseStatus(raw);
-                        }
-                        Matcher mi = FULLY_IDLE_PATTERN.matcher(jsonText);
-                        if (mi.find()) {
-                            fullyIdle = "true".equalsIgnoreCase(mi.group(1));
-                        }
-                    }
-
-                    if (!conversationId.equals(targetConv)) {
+                    ParsedUpdate parsed = parseUpdateStream(in, hdr.size);
+                    if (!conversationId.equals(parsed.conversationId)) {
                         continue;
                     }
-                    if (status == 0) {
+                    if (parsed.status == 0) {
                         continue;
                     }
-                    if (listener != null && !listener.onState(status, fullyIdle)) {
+                    if (listener != null && !listener.onState(parsed.status, parsed.fullyIdle)) {
                         return;
                     }
                 }

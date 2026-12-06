@@ -24,7 +24,7 @@ public final class VoiceDictationController {
 
     private static final String TAG = "VoiceDictation";
 
-    public static final int REQUEST_VOICE_DICTATION = 2003;
+    public static final int REQUEST_VOICE_DICTATION = 2005;
     public static final int REQUEST_RECORD_AUDIO_DICTATION = 1004;
 
     public interface Listener {

@@ -53,7 +53,7 @@ public final class SystemGatewayServer {
     public static final String TOKEN_HEADER = "x-agy-gateway-token";
     public static final String AUTH_HEADER = "authorization";
     private static final int CLIENT_SOCKET_TIMEOUT_MS = 30_000;
-    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 5_000;
+    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_500;
     private static final int MAX_KEEPALIVE_REQS = 32;
     private static volatile int activePort = DEFAULT_PORT;
 
@@ -174,6 +174,9 @@ public final class SystemGatewayServer {
                         Socket client = serverSocket.accept();
                         client.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS);
                         try {
+                            client.setTcpNoDelay(true);
+                        } catch (Exception ignored) {}
+                        try {
                             executor.submit(() -> handleClient(client));
                         } catch (RejectedExecutionException rej) {
                             closeQuietly(client);
@@ -207,8 +210,8 @@ public final class SystemGatewayServer {
 
     private static ExecutorService createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                2,
-                8,
+                12,
+                12,
                 15L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(32),
@@ -294,7 +297,14 @@ public final class SystemGatewayServer {
                     String connHeader = headers.get("connection");
                     boolean closeRequested = connHeader != null
                             && connHeader.toLowerCase(Locale.US).contains("close");
-                    boolean keepAlive = !closeRequested && (reqIdx + 1 < MAX_KEEPALIVE_REQS) && running;
+                    String httpVer = parts.length >= 3 ? parts[2] : "HTTP/1.0";
+                    boolean isHttp11 = "HTTP/1.1".equalsIgnoreCase(httpVer);
+                    boolean keepAliveRequested = connHeader != null
+                            && connHeader.toLowerCase(Locale.US).contains("keep-alive");
+                    boolean keepAlive = !closeRequested
+                            && (isHttp11 || keepAliveRequested)
+                            && (reqIdx + 1 < MAX_KEEPALIVE_REQS)
+                            && running;
 
                     JSONObject responseJson = new JSONObject();
                     int statusCode = 200;

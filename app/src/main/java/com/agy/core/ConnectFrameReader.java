@@ -13,6 +13,20 @@ public final class ConnectFrameReader {
 
     public static final int MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 
+    public static final class FrameHeader {
+        public final int flags;
+        public final long size;
+
+        FrameHeader(int flags, long size) {
+            this.flags = flags;
+            this.size = size;
+        }
+
+        public boolean isEndStream() {
+            return (flags & 0x02) != 0;
+        }
+    }
+
     public static final class Frame {
         public final int flags;
         public final byte[] payload;
@@ -47,8 +61,8 @@ public final class ConnectFrameReader {
         output.flush();
     }
 
-    /** Returns null ONLY when no bytes are available at a clean EOF. */
-    public static Frame next(InputStream stream) throws IOException {
+    /** Reads the 5-byte Connect frame header, or returns null at clean EOF. */
+    public static FrameHeader readNextHeader(InputStream stream) throws IOException {
         int flags = stream.read();
         if (flags == -1) {
             return null;
@@ -65,6 +79,17 @@ public final class ConnectFrameReader {
         if (size > Integer.MAX_VALUE) {
             throw new IOException("Connect payload size overflow: " + size);
         }
+        return new FrameHeader(flags, size);
+    }
+
+    /** Returns null ONLY when no bytes are available at a clean EOF. */
+    public static Frame next(InputStream stream) throws IOException {
+        FrameHeader hdr = readNextHeader(stream);
+        if (hdr == null) {
+            return null;
+        }
+        int flags = hdr.flags;
+        long size = hdr.size;
         if (size <= MAX_MESSAGE_BYTES) {
             byte[] message = new byte[(int) size];
             readFully(stream, message);
@@ -78,7 +103,7 @@ public final class ConnectFrameReader {
         return new Frame(flags, head, true);
     }
 
-    private static void drainFully(InputStream stream, long count) throws IOException {
+    public static void drainFully(InputStream stream, long count) throws IOException {
         byte[] buf = new byte[8192];
         long remaining = count;
         while (remaining > 0) {
