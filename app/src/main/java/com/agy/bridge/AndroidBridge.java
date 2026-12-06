@@ -895,6 +895,22 @@ public final class AndroidBridge {
         return com.agy.core.CoreEnvironment.setSidecarsEnabled(appContext, enabled);
     }
 
+    @JavascriptInterface
+    public boolean isOledBlack(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return themeBridge != null && themeBridge.isOledBlack();
+    }
+
+    @JavascriptInterface
+    public boolean setOledBlack(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return themeBridge != null ? themeBridge.setOledBlack(enabled) : enabled;
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;

@@ -528,6 +528,11 @@ function createMockDom() {
   document.getElementById('ag-mb-toggle-desktop').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('ag-mb-toggle-extrakeys').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   document.getElementById('ag-mb-toggle-sidecars').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
+  const oledToggle = document.getElementById('ag-mb-toggle-oled-black');
+  assert.ok(oledToggle, 'AMOLED Pure Black toggle must exist in Android Tools');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black defaults off on main');
+  oledToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black toggle turns on');
   assert.deepEqual(calls.desktop, [true]);
   assert.deepEqual(calls.extraKeys, [true]);
   assert.deepEqual(calls.sidecars, [{ tok: 'tok-secret-123', v: true }]);
@@ -1511,8 +1516,21 @@ function createMockDom() {
   const timers = [];
   windowObj.setTimeout = (fn) => { timers.push(fn); return timers.length; };
 
+  const touchMoveListeners = new Set();
+  const origDocAdd = document.addEventListener.bind(document);
+  const origDocRemove = document.removeEventListener.bind(document);
+  document.addEventListener = (t, fn, opts) => {
+    if (t === 'touchmove') touchMoveListeners.add(fn);
+    return origDocAdd(t, fn, opts);
+  };
+  document.removeEventListener = (t, fn, opts) => {
+    if (t === 'touchmove') touchMoveListeners.delete(fn);
+    return origDocRemove(t, fn, opts);
+  };
+
   const webOptCode = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
   vm.runInContext(webOptCode, vm.createContext(windowObj));
+  assert.equal(touchMoveListeners.size, 0, 'terminal_scroll must not bind touchmove globally at boot');
 
   assert.ok(observers.length >= 1, 'terminal_scroll should install MutationObserver');
   const termObs = observers[observers.length - 1];
@@ -1533,6 +1551,9 @@ function createMockDom() {
   });
   document.dispatchEvent(touchEvt);
   assert.equal(termEl.hasAttribute('data-base-ui-swipe-ignore'), true, 'touchstart should mark terminal swipe-ignore');
+  assert.equal(touchMoveListeners.size, 1, 'terminal_scroll should bind touchmove while touching terminal');
+  document.dispatchEvent(Object.assign(new MockEvent('touchend', { cancelable: true }), { target: termEl }));
+  assert.equal(touchMoveListeners.size, 0, 'terminal_scroll should unbind touchmove on touchend');
 
   // 15b. agent-notifications deduplicates titles and defers non-running summaries
   const summaryCalls = [];
@@ -2292,6 +2313,7 @@ function createMockDom() {
   i18nCtx.windowObj.__agI18n.setLocale('zh');
   assert.equal(chromeBtn.textContent, '设置');
   i18nCtx.windowObj.__agI18n.setLocale('en');
+  assert.equal(chromeBtn.textContent, 'Settings');
   assert.equal(chromeBtn.textContent, 'Settings');
 
   // 4.4 paths.js skips source files & viewport.js adds foldable CSS

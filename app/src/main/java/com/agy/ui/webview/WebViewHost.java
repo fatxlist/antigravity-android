@@ -31,6 +31,7 @@ public final class WebViewHost {
     private final AndroidBridge bridge;
     private final WebView webView;
     private final AgyWebChromeClient chromeClient;
+    private final LocalAssetServer assetServer = new LocalAssetServer();
     private Listener listener;
 
     public WebViewHost(Context context, ThemeManager theme, OAuthManager oauth,
@@ -46,7 +47,7 @@ public final class WebViewHost {
                 fileChooserCallback, audioPermissionCallback);
         this.webView.setWebChromeClient(this.chromeClient);
         this.webView.setWebViewClient(new AgyWebViewClient(
-                context, oauth, new LocalAssetServer(), bridge, new Listener() {
+                context, oauth, assetServer, bridge, new Listener() {
             @Override
             public void onPageFinished(String url) {
                 if (WebViewHost.this.listener != null) {
@@ -103,6 +104,11 @@ public final class WebViewHost {
     /** Releases WebView renderer caches; safe to call repeatedly. */
     public void freeMemory() {
         WebViewLifecycle.freeMemory(webView);
+    }
+
+    /** Clears the in-memory static asset LRU cache. */
+    public void clearAssetCache() {
+        assetServer.clearCache();
     }
 
     public void setListener(Listener listener) {

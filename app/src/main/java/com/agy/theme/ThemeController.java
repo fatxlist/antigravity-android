@@ -16,12 +16,14 @@ public final class ThemeController {
     private final Context appContext;
     private Context currentContext;
     private int mode;
+    private boolean oledBlack;
     private ThemeChangeListener themeChangeListener;
 
     public ThemeController(Context context) {
         this.appContext = context.getApplicationContext();
         this.currentContext = context;
         this.mode = ThemePrefs.load(this.appContext);
+        this.oledBlack = ThemePrefs.loadOledBlack(this.appContext);
     }
 
     public void setThemeChangeListener(ThemeChangeListener listener) {
@@ -36,6 +38,20 @@ public final class ThemeController {
 
     public int mode() {
         return mode;
+    }
+
+    public boolean isOledBlack() {
+        return oledBlack;
+    }
+
+    public void setOledBlack(boolean enabled) {
+        this.oledBlack = enabled;
+        ThemePrefs.saveOledBlack(appContext, enabled);
+        applyThemeOnMainThread(isDark());
+    }
+
+    public int getDarkBackgroundColor() {
+        return oledBlack ? ThemeColors.COLOR_OLED_BLACK : ThemeColors.COLOR_DARK;
     }
 
     public void setMode(int newMode) {
@@ -96,7 +112,8 @@ public final class ThemeController {
             @Override
             public void run() {
                 if (activity != null) {
-                    ActivityPainter.apply(activity, dark);
+                    ActivityPainter.applySurfaceColor(activity,
+                            dark ? getDarkBackgroundColor() : ThemeColors.COLOR_LIGHT);
                 }
                 if (listener != null) {
                     listener.onThemeApplied(dark);
@@ -121,11 +138,14 @@ public final class ThemeController {
     }
 
     public int getBackgroundColor() {
-        return isDark() ? ThemeColors.COLOR_DARK : ThemeColors.COLOR_LIGHT;
+        return isDark() ? getDarkBackgroundColor() : ThemeColors.COLOR_LIGHT;
     }
 
     public String getBackgroundHex() {
-        return isDark() ? ThemeColors.BG_DARK_HEX : ThemeColors.BG_LIGHT_HEX;
+        if (!isDark()) {
+            return ThemeColors.BG_LIGHT_HEX;
+        }
+        return oledBlack ? ThemeColors.BG_OLED_BLACK_HEX : ThemeColors.BG_DARK_HEX;
     }
 
     public String getForegroundHex() {

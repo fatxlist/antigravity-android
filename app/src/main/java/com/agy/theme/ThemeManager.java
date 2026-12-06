@@ -53,6 +53,18 @@ public final class ThemeManager {
         return controller.isDark();
     }
 
+    public boolean isOledBlack() {
+        return controller.isOledBlack();
+    }
+
+    public void setOledBlack(boolean enabled) {
+        controller.setOledBlack(enabled);
+    }
+
+    public int getDarkBackgroundColor() {
+        return controller.getDarkBackgroundColor();
+    }
+
     public int getBackgroundColor() {
         return controller.getBackgroundColor();
     }
@@ -71,7 +83,7 @@ public final class ThemeManager {
 
     public void applyToActivity(Activity activity) {
         if (activity != null) {
-            ActivityPainter.apply(activity, controller.isDark());
+            ActivityPainter.applySurfaceColor(activity, controller.getBackgroundColor());
         }
     }
 

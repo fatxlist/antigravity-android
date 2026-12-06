@@ -19,6 +19,7 @@ var STORAGE_KEYS = {
   enterNewlineDesktop: 'ag_enter_newline_desktop',
   coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   sidecarsEnabled: 'ag_enable_sidecars',
+  oledBlack: 'ag_oled_black',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -144,6 +145,36 @@ function setEnterNewlineDesktopState(enabled) {
   return next;
 }
 
+function getOledBlackState() {
+  var stored = readStorage(STORAGE_KEYS.oledBlack);
+  if (stored === 'false') return false;
+  if (stored === 'true') return true;
+  var android = getAndroid();
+  try {
+    if (android && typeof android.isOledBlack === 'function') {
+      return android.isOledBlack(getNativeToken()) === true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function setOledBlackState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.oledBlack, next ? 'true' : 'false');
+  if (typeof global.__agSetOledBlack === 'function') {
+    global.__agSetOledBlack(next);
+  }
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setOledBlack === 'function') {
+      return !!android.setOledBlack(getNativeToken(), next);
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
 function getCoreIdleStopTimeoutMs() {
   var android = getAndroid();
   try {
@@ -201,6 +232,36 @@ function setSidecarsEnabledState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getOledBlackState() {
+  var stored = readStorage(STORAGE_KEYS.oledBlack);
+  if (stored === 'false') return false;
+  if (stored === 'true') return true;
+  var android = getAndroid();
+  try {
+    if (android && typeof android.isOledBlack === 'function') {
+      return android.isOledBlack(getNativeToken()) === true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function setOledBlackState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.oledBlack, next ? 'true' : 'false');
+  if (typeof global.__agSetOledBlack === 'function') {
+    global.__agSetOledBlack(next);
+  }
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setOledBlack === 'function') {
+      return !!android.setOledBlack(getNativeToken(), next);
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
   }
   return next;
 }

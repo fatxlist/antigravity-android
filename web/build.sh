@@ -25,9 +25,6 @@ die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
 
 [ -f "$MANIFEST" ] || die "manifest not found: $MANIFEST"
 
-rm -rf "$GEN_DIR"
-mkdir -p "$GEN_DIR"
-
 if [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] && [ -w "$TMPDIR" ]; then
     TMP_DIR="$TMPDIR"
 elif [ -n "${HOME:-}" ] && [ -d "$HOME" ] && [ -w "$HOME" ]; then
@@ -36,8 +33,28 @@ else
     TMP_DIR="/tmp"
 fi
 mkdir -p "$TMP_DIR" 2>/dev/null || TMP_DIR="."
+
+REUSED_MAIN_DIR=""
+if [ "${AGY_REUSE_MAIN_CHUNKS:-0}" = "1" ] && [ -d "$GEN_DIR/main" ]; then
+    ALL_CHUNKS_OK=1
+    for ci in $(seq -w 0 11); do
+        if [ ! -s "$GEN_DIR/main/main-${ci}.js" ]; then
+            ALL_CHUNKS_OK=0
+            break
+        fi
+    done
+    if [ "$ALL_CHUNKS_OK" = "1" ]; then
+        REUSED_MAIN_DIR="$(mktemp -d "$TMP_DIR/agy-reused-main.XXXXXX")"
+        mv "$GEN_DIR/main" "$REUSED_MAIN_DIR/main"
+        echo "web: reusing cached generated/main/ (AGY_REUSE_MAIN_CHUNKS=1)"
+    fi
+fi
+
+rm -rf "$GEN_DIR"
+mkdir -p "$GEN_DIR"
+
 bundle_tmp="$(mktemp "$TMP_DIR/agy-web-bundle.XXXXXX")"
-trap 'rm -f "$bundle_tmp"' EXIT
+trap 'rm -f "$bundle_tmp"; [ -n "$REUSED_MAIN_DIR" ] && rm -rf "$REUSED_MAIN_DIR"' EXIT
 
 current_out=""
 current_iife=0
@@ -152,36 +169,40 @@ emit_bundle
 
 [ "${#bundle_names[@]}" -gt 0 ] || die "no bundles emitted"
 
-# Patch only a staged copy: never dirty the checked-in upstream main.js.
-[ -f "$SCRIPT_DIR/main.js" ] || die "main.js not found"
-[ -f "$SCRIPT_DIR/patch_main.py" ] || die "patch_main.py not found"
-cp -f "$SCRIPT_DIR/main.js" "$GEN_DIR/main.js"
-PYTHON_BIN=""
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-    PYTHON_BIN="python"
-else
-    die "python3 not found"
-fi
-"$PYTHON_BIN" "$SCRIPT_DIR/patch_main.py" "$GEN_DIR/main.js" \
-    || die "web/patch_main.py failed"
-
 MAIN_CHUNKS=12
 MAIN_SPLIT_DIR="$GEN_DIR/main"
-if command -v node >/dev/null 2>&1; then
-    [ -f "$SCRIPT_DIR/tools/split_main.cjs" ] || die "split_main.cjs not found"
-    node "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
-        || die "split_main failed"
+if [ -n "$REUSED_MAIN_DIR" ] && [ -d "$REUSED_MAIN_DIR/main" ]; then
+    mv "$REUSED_MAIN_DIR/main" "$MAIN_SPLIT_DIR"
 else
-    printf 'build.sh: WARNING: node not found; writing unsplit main-00.js fallback\n' >&2
-    mkdir -p "$MAIN_SPLIT_DIR"
-    cp -f "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR/main-00.js"
-    i=1
-    while [ "$i" -lt "$MAIN_CHUNKS" ]; do
-        printf "'use strict';\n" > "$MAIN_SPLIT_DIR/$(printf 'main-%02d.js' "$i")"
-        i=$((i + 1))
-    done
+    # Patch only a staged copy: never dirty the checked-in upstream main.js.
+    [ -f "$SCRIPT_DIR/main.js" ] || die "main.js not found"
+    [ -f "$SCRIPT_DIR/patch_main.py" ] || die "patch_main.py not found"
+    cp -f "$SCRIPT_DIR/main.js" "$GEN_DIR/main.js"
+    PYTHON_BIN=""
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+        PYTHON_BIN="python3"
+    elif command -v python >/dev/null 2>&1 && python -c 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+        PYTHON_BIN="python"
+    else
+        die "python3 not found"
+    fi
+    "$PYTHON_BIN" "$SCRIPT_DIR/patch_main.py" "$GEN_DIR/main.js" \
+        || die "web/patch_main.py failed"
+
+    if command -v node >/dev/null 2>&1; then
+        [ -f "$SCRIPT_DIR/tools/split_main.cjs" ] || die "split_main.cjs not found"
+        node "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
+            || die "split_main failed"
+    else
+        printf 'build.sh: WARNING: node not found; writing unsplit main-00.js fallback\n' >&2
+        mkdir -p "$MAIN_SPLIT_DIR"
+        cp -f "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR/main-00.js"
+        i=1
+        while [ "$i" -lt "$MAIN_CHUNKS" ]; do
+            printf "'use strict';\n" > "$MAIN_SPLIT_DIR/$(printf 'main-%02d.js' "$i")"
+            i=$((i + 1))
+        done
+    fi
 fi
 
 printf 'web: generated %d bundle(s) from %d fragment(s)\n' \
@@ -204,15 +225,17 @@ if command -v node >/dev/null 2>&1; then
         fi
         i=$((i + 1))
     done
-    node --check "$GEN_DIR/main.js" || die "node --check failed: generated/main.js"
-    for chunk in "$MAIN_SPLIT_DIR"/main-*.js; do
-        [ -f "$chunk" ] || die "missing main chunk: $chunk"
-        if node --check "$chunk"; then
-            printf '  ok   main/%s\n' "$(basename "$chunk")"
-        else
-            die "node --check failed: $chunk"
-        fi
-    done
+    if [ -z "$REUSED_MAIN_DIR" ]; then
+        node --check "$GEN_DIR/main.js" || die "node --check failed: generated/main.js"
+        for chunk in "$MAIN_SPLIT_DIR"/main-*.js; do
+            [ -f "$chunk" ] || die "missing main chunk: $chunk"
+            if node --check "$chunk"; then
+                printf '  ok   main/%s\n' "$(basename "$chunk")"
+            else
+                die "node --check failed: $chunk"
+            fi
+        done
+    fi
 else
     printf 'node not found; skipped node --check\n'
 fi

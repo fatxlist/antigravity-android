@@ -36,6 +36,7 @@ def main():
     env = parse_env(env_file)
 
     is_dev = os.environ.get("DEV_MODE") == "1"
+    release_opt = os.environ.get("RELEASE_OPT") == "1"
 
     pkg_base = env.get("PKG", "com.agy")
     app_id = env.get("PKG_DEV", "com.agy.dev") if is_dev else pkg_base
@@ -50,7 +51,7 @@ def main():
     app_name = env.get("APP_NAME_DEV", "Antigravity Dev") if is_dev else env.get("APP_NAME", "Antigravity")
     min_api = env.get("MIN_API", "24")
     target_sdk = env.get("TARGET_SDK", "28")
-    is_debug = "true" if is_dev else "false"
+    is_debug = "true" if (is_dev and not release_opt) else "false"
 
     pkg_dir = os.path.join(build_dir, "gen", *pkg_base.split("."))
     res_values_dir = os.path.join(build_dir, "res", "values")
@@ -103,8 +104,11 @@ def main():
     if is_dev:
         content = content.replace('package="com.agy"', 'package="com.agy.dev"')
         content = content.replace('com.agy.permission.INTERNAL_BROADCAST', 'com.agy.dev.permission.INTERNAL_BROADCAST')
-        content = content.replace('<application', '<application android:debuggable="true"')
-        print(f"[*] Configured DEV manifest: package=com.agy.dev, debuggable=true")
+        if not release_opt:
+            content = content.replace('<application', '<application android:debuggable="true"')
+            print(f"[*] Configured DEV manifest: package=com.agy.dev, debuggable=true")
+        else:
+            print(f"[*] Configured DEV manifest: package=com.agy.dev, debuggable=false (release-opt)")
 
     with open(target_manifest, "w", encoding="utf-8") as f:
         f.write(content)

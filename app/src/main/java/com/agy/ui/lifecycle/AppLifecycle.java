@@ -37,7 +37,7 @@ public final class AppLifecycle {
         if (host == null) {
             return;
         }
-        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
         if (!shouldFree) {
@@ -51,6 +51,7 @@ public final class AppLifecycle {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                host.clearAssetCache();
                 host.freeMemory();
             }
         });

@@ -290,6 +290,10 @@ public final class UnitTests {
         check("#0b0e17 is dark", ThemeColors.isDarkColor(0xFF0B0E17));
         check("#ffffff is light", !ThemeColors.isDarkColor(0xFFFFFFFF));
         check("#f3f4f6 is light", !ThemeColors.isDarkColor(0xFFF3F4F6));
+        check("oled black constant is pure black",
+                ThemeColors.COLOR_OLED_BLACK == 0xFF000000
+                        && "#000000".equals(ThemeColors.BG_OLED_BLACK_HEX)
+                        && ThemeColors.isDarkColor(ThemeColors.COLOR_OLED_BLACK));
     }
 
     private static File createTempTestDir(String prefix) throws Exception {
@@ -2104,5 +2108,17 @@ public final class UnitTests {
         check("pruned retains keep1 and keep2",
                 !pruned.contains("native_completed_at:keep1") && !pruned.contains("native_completed_at:keep2"));
         check("pruned ignores non-finished keys", !pruned.contains("active_conversations"));
+
+        check("frame rate normal touching=120",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 120f);
+        check("frame rate normal idle=60",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 60f);
+        check("frame rate moderate touching=60",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 2) == 60f);
+        check("frame rate moderate idle=30",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 2) == 30f);
+        check("frame rate severe=30",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
+                        && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 30f);
     }
 }

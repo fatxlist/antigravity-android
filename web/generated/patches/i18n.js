@@ -46,6 +46,8 @@ var I18N_DICT_RU = {
   'Show Swarm shortcut in chat toolbar': 'Показывать быструю кнопку Swarm на панели чата',
   'Swarm Board Sidecar': 'Фоновый сервер Swarm (Node.js)',
   'Run background Node.js server for Swarm UI (restart core to apply)': 'Запускать фоновый Node.js сервер для UI роя (нужен перезапуск ядра)',
+  'AMOLED Pure Black': 'Чистый чёрный AMOLED',
+  'Use pure #000000 dark background to save OLED battery': 'Использовать чисто чёрный фон #000000 для экономии OLED-экрана',
   'UI Language': 'Язык интерфейса',
   'Interface chrome language (EN / RU / ZH)': 'Язык элементов интерфейса (EN / RU / ZH)',
   'Localhost Preview': 'Предпросмотр Localhost',
@@ -163,6 +165,8 @@ var I18N_DICT_ZH = {
   'Show Swarm shortcut in chat toolbar': '在聊天工具栏显示 Swarm 快捷入口',
   'Swarm Board Sidecar': 'Swarm 面板后台服务',
   'Run background Node.js server for Swarm UI (restart core to apply)': '为 Swarm UI 运行后台 Node.js 服务（重启核心生效）',
+  'AMOLED Pure Black': 'AMOLED 纯黑背景',
+  'Use pure #000000 dark background to save OLED battery': '使用纯黑 #000000 深色背景以节省 OLED 电量',
   'UI Language': '界面语言',
   'Interface chrome language (EN / RU / ZH)': '界面控件语言 (EN / RU / ZH)',
   'Localhost Preview': '本地预览',
@@ -426,37 +430,44 @@ if (!global.__AG_I18N_INSTALLED__) {
   }
 
   var pendingRoots = [];
+  var pendingRootSet = typeof Set === 'function' ? new Set() : null;
   var observerUnsub = null;
+
+  function enqueuePendingRoot(node) {
+    if (!node) return;
+    if (pendingRootSet) {
+      if (pendingRootSet.has(node)) return;
+      pendingRootSet.add(node);
+    }
+    pendingRoots.push(node);
+  }
 
   function onMutations(mutations) {
     if (currentLocale === 'en') return;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
-      if (!m || isSkippedNode(m.target)) continue;
+      if (!m || !m.addedNodes || !m.addedNodes.length) continue;
+      if (isSkippedNode(m.target)) continue;
       var added = m.addedNodes;
-      if (added && added.length) {
-        for (var j = 0; j < added.length; j++) {
-          var n = added[j];
-          if (n && (n.nodeType === 1 || n.nodeType === 3)) {
-            pendingRoots.push(n);
-          }
-        }
-      } else if (m.target && m.target.nodeType === 1) {
-        pendingRoots.push(m.target);
+      for (var j = 0; j < added.length; j++) {
+        var n = added[j];
+        if (!n || (n.nodeType !== 1 && n.nodeType !== 3)) continue;
+        if (n.nodeType === 1 && isSkippedElementSelf(n)) continue;
+        enqueuePendingRoot(n);
       }
     }
     if (!pendingRoots.length || scanTimer) return;
     scanTimer = setTimeout(function () {
       scanTimer = 0;
-      var batch = pendingRoots.slice();
-      pendingRoots.length = 0;
-      if (batch.length > 64) {
-        var doc = global.document;
-        if (doc && doc.body) applyTranslations(doc.body);
-        return;
+      var batch = pendingRoots.splice(0, 128);
+      if (pendingRootSet) {
+        for (var r = 0; r < batch.length; r++) pendingRootSet.delete(batch[r]);
       }
       for (var k = 0; k < batch.length; k++) {
         walkAndTranslate(batch[k], currentLocale, false);
+      }
+      if (pendingRoots.length > 0) {
+        onMutations([]);
       }
     }, 120);
   }
@@ -477,7 +488,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     }
     if (observer || observerUnsub || !doc) return;
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      observerUnsub = global.__AG_DOM_HUB__.subscribe(onMutations);
+      observerUnsub = global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true });
       return;
     }
     if (typeof global.MutationObserver !== 'function') return;

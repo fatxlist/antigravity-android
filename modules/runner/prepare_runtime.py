@@ -38,6 +38,14 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> b
     target_sha = TARGET_SHA
     cache_tag = f"language_server_patched_{target_sha[:8]}"
     cached_patched = os.path.join(cache_dir, cache_tag)
+    try:
+        for entry in os.listdir(cache_dir):
+            if entry.startswith("language_server_patched_") and entry != cache_tag:
+                stale_path = os.path.join(cache_dir, entry)
+                if os.path.isfile(stale_path):
+                    os.remove(stale_path)
+    except OSError:
+        pass
 
     try:
         staged_bin = os.path.join(tmp_dir, "language_server")

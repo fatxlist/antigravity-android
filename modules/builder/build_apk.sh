@@ -23,6 +23,9 @@ export FAST_BUILD=0
 export DEV_MODE=0
 export ALLOW_DEBUG_SIGN="${ALLOW_DEBUG_SIGN:-0}"
 export REQUIRE_NATIVE="${REQUIRE_NATIVE:-0}"
+export NATIVE_CPU="${NATIVE_CPU:-0}"
+export TARGET_CPU="${TARGET_CPU:-}"
+export RELEASE_OPT="${RELEASE_OPT:-0}"
 export CUSTOM_PREFIX=""
 export CUSTOM_OUT=""
 
@@ -42,6 +45,18 @@ while [ $# -gt 0 ]; do
             ;;
         --require-native)
             export REQUIRE_NATIVE=1
+            shift
+            ;;
+        --native-cpu)
+            export NATIVE_CPU=1
+            shift
+            ;;
+        --target-cpu)
+            export TARGET_CPU="$2"
+            shift 2
+            ;;
+        --release-opt)
+            export RELEASE_OPT=1
             shift
             ;;
         --prefix)
@@ -154,7 +169,16 @@ bash "$SCRIPT_DIR/04_dex.sh" "$BUILD_DIR/dex" "$BUILD_DIR/obj" "$TOOLS_DIR/r8.ja
 
 # Phase 04b: Build Native Rust Helper (optional unless --require-native)
 echo -e "\n>>> [4b/8] Building Native Rust Helper..."
-bash "$SCRIPT_DIR/04b_build_native.sh"
+if [ -n "${TARGET_CPU:-}" ]; then
+    export AGY_NATIVE_BIN="$BUILD_DIR/native/agy"
+    bash "$SCRIPT_DIR/04b_build_native.sh" --target-cpu "$TARGET_CPU" --out "$AGY_NATIVE_BIN"
+elif [ "${NATIVE_CPU:-0}" = "1" ]; then
+    export AGY_NATIVE_BIN="$BUILD_DIR/native/agy"
+    bash "$SCRIPT_DIR/04b_build_native.sh" --native-cpu --out "$AGY_NATIVE_BIN"
+else
+    unset AGY_NATIVE_BIN || true
+    bash "$SCRIPT_DIR/04b_build_native.sh"
+fi
 
 # Phase 05: Stage Assets
 echo -e "\n>>> [5/8] Staging Runtime and Web Assets..."

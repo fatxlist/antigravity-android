@@ -195,6 +195,10 @@ function syncDrawerState() {
   if (sidecarsBtn && typeof getSidecarsEnabledState === 'function') {
     sidecarsBtn.setAttribute('aria-checked', getSidecarsEnabledState() ? 'true' : 'false');
   }
+  var oledBtn = doc.getElementById('ag-mb-toggle-oled-black');
+  if (oledBtn && typeof getOledBlackState === 'function') {
+    oledBtn.setAttribute('aria-checked', getOledBlackState() ? 'true' : 'false');
+  }
   var langSelect = doc.getElementById('ag-mb-select-lang');
   if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
     langSelect.value = global.__agI18n.getLocale();
@@ -358,6 +362,16 @@ function buildAndroidToolsCard(onActionDone) {
       showBridgeToast(saved
         ? 'Swarm Board Sidecar enabled (restart core to apply)'
         : 'Swarm Board Sidecar disabled (restart core to apply)');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-oled-black',
+    'AMOLED Pure Black',
+    'Use pure #000000 dark background to save OLED battery',
+    function (next) {
+      var saved = setOledBlackState(next);
+      showBridgeToast(saved ? 'AMOLED Pure Black enabled' : 'AMOLED Pure Black disabled');
     }
   ));
 
@@ -841,7 +855,7 @@ function mountQuickControls() {
   // Watch for Settings (Appearance / Application) to inject the native Android Tools card.
   tryInjectSettingsSection();
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-    settingsObserver = global.__AG_DOM_HUB__.subscribe(scheduleSettingsScan);
+    settingsObserver = global.__AG_DOM_HUB__.subscribe(scheduleSettingsScan, { structuralOnly: true });
   } else if (typeof global.MutationObserver === 'function') {
     var root = doc.getElementById('root') || doc.body;
     if (root) {

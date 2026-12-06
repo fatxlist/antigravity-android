@@ -3,6 +3,7 @@
 05_stage_assets.py - Stages runtime, web assets, and manifests into build/staging/assets.
 Supports incremental reuse when FAST_BUILD=1 (or --fast).
 """
+import concurrent.futures
 import json
 import os
 import shutil
@@ -65,6 +66,8 @@ def _latest_mtime(path, skip_files=(), skip_paths=()):
 
 
 def can_reuse_staged_runtime(runtime_dst, project_root=PROJECT_ROOT):
+    if os.environ.get("AGY_NATIVE_BIN"):
+        return False
     manifest_path = os.path.join(runtime_dst, "manifest.json")
     if not os.path.isfile(manifest_path):
         return False
@@ -146,45 +149,67 @@ def stage_assets(staging_dir, fast_build=False):
     web_dst = os.path.join(assets_dir, "web")
     os.makedirs(assets_dir, exist_ok=True)
 
-    if fast_build and can_reuse_staged_runtime(runtime_dst, PROJECT_ROOT):
-        print(f"[FAST] Reusing verified staged runtime assets -> {runtime_dst}")
-    else:
-        print(f"[*] Staging fully patched runtime assets -> {runtime_dst}...")
-        native_agy = os.path.join(PROJECT_ROOT, "env", "overlay", "bin", "agy")
-        ok = prepare_runtime.prepare(dest_runtime_dir=runtime_dst, native_agy_bin=native_agy)
-        if not ok:
-            raise RuntimeError("Failed to prepare and stage runtime assets!")
+    def _stage_runtime():
+        if fast_build and can_reuse_staged_runtime(runtime_dst, PROJECT_ROOT):
+            print(f"[FAST] Reusing verified staged runtime assets -> {runtime_dst}")
+        else:
+            print(f"[*] Staging fully patched runtime assets -> {runtime_dst}...")
+            native_agy = os.environ.get("AGY_NATIVE_BIN") or os.path.join(PROJECT_ROOT, "env", "overlay", "bin", "agy")
+            ok = prepare_runtime.prepare(dest_runtime_dir=runtime_dst, native_agy_bin=native_agy)
+            if not ok:
+                raise RuntimeError("Failed to prepare and stage runtime assets!")
 
-    web_src = os.path.join(PROJECT_ROOT, "web")
-    if os.path.isdir(web_src):
-        web_build_script = os.path.join(web_src, "build.sh")
-        if os.path.isfile(web_build_script):
-            if fast_build and not web_generated_needs_rebuild(web_src):
-                print(f"[FAST] Reusing up-to-date web bundles -> {os.path.join(web_src, 'generated')}")
-            else:
-                print(f"[*] Building web bundles via {web_build_script}...")
-                subprocess.check_call(["bash", web_build_script], cwd=PROJECT_ROOT)
+    def _stage_web():
+        web_src = os.path.join(PROJECT_ROOT, "web")
+        if os.path.isdir(web_src):
+            web_build_script = os.path.join(web_src, "build.sh")
+            if os.path.isfile(web_build_script):
+                if fast_build and not web_generated_needs_rebuild(web_src):
+                    print(f"[FAST] Reusing up-to-date web bundles -> {os.path.join(web_src, 'generated')}")
+                else:
+                    print(f"[*] Building web bundles via {web_build_script}...")
+                    subprocess.check_call(["bash", web_build_script], cwd=PROJECT_ROOT)
 
-        print(f"[*] Staging web assets from {web_src} -> {web_dst}...")
-        if os.path.exists(web_dst):
-            shutil.rmtree(web_dst)
+            print(f"[*] Staging web assets from {web_src} -> {web_dst}...")
+            if os.path.exists(web_dst):
+                shutil.rmtree(web_dst)
 
-        shutil.copytree(web_src, web_dst, ignore=lambda d, f: _web_ignore_names(d, f, web_src))
-        print(f"[OK] Staged web assets.")
+            shutil.copytree(web_src, web_dst, ignore=lambda d, f: _web_ignore_names(d, f, web_src))
+            print(f"[OK] Staged web assets.")
 
-    env_src = os.path.join(PROJECT_ROOT, "env", "dist", "env")
-    env_dst = os.path.join(assets_dir, "env")
-    if env_assets_need_rebuild(PROJECT_ROOT):
-        print(f"[*] env manifest missing or stale, rebuilding env assets...")
-        subprocess.check_call(["bash", os.path.join(PROJECT_ROOT, "env", "build.sh"), "assets"])
-    if fast_build and can_reuse_staged_env(env_src, env_dst):
-        print(f"[FAST] Reusing verified staged env assets -> {env_dst}")
-    else:
-        print(f"[*] Staging env assets from {env_src} -> {env_dst}...")
-        if os.path.exists(env_dst):
-            shutil.rmtree(env_dst)
-        shutil.copytree(env_src, env_dst)
-        print(f"[OK] Staged env assets.")
+    def _stage_env():
+        env_src = os.path.join(PROJECT_ROOT, "env", "dist", "env")
+        env_dst = os.path.join(assets_dir, "env")
+        override_native_agy = os.environ.get("AGY_NATIVE_BIN", "")
+        if env_assets_need_rebuild(PROJECT_ROOT):
+            print(f"[*] env manifest missing or stale, rebuilding env assets...")
+            subprocess.check_call(["bash", os.path.join(PROJECT_ROOT, "env", "build.sh"), "assets"])
+        if fast_build and not override_native_agy and can_reuse_staged_env(env_src, env_dst):
+            print(f"[FAST] Reusing verified staged env assets -> {env_dst}")
+        else:
+            print(f"[*] Staging env assets from {env_src} -> {env_dst}...")
+            if os.path.exists(env_dst):
+                shutil.rmtree(env_dst)
+            shutil.copytree(env_src, env_dst)
+            if override_native_agy and os.path.isfile(override_native_agy):
+                dst_agy = os.path.join(env_dst, "overlay", "bin", "agy")
+                os.makedirs(os.path.dirname(dst_agy), exist_ok=True)
+                shutil.copy2(override_native_agy, dst_agy)
+                os.chmod(dst_agy, 0o755)
+                subprocess.check_call(
+                    [sys.executable, "-B", os.path.join(PROJECT_ROOT, "env", "scripts", "make_manifest.py"), env_dst]
+                )
+                print(f"[OK] Injected custom native agy into staged env assets and updated manifest.")
+            print(f"[OK] Staged env assets.")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(_stage_runtime),
+            pool.submit(_stage_web),
+            pool.submit(_stage_env),
+        ]
+        for fut in futures:
+            fut.result()
 
     plugins_src = os.path.join(PROJECT_ROOT, "plugins")
     plugins_dst = os.path.join(assets_dir, "plugins")

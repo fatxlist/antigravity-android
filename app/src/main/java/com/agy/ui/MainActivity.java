@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -30,6 +31,7 @@ import java.util.List;
 
 import com.agy.bridge.AgentNotifications;
 import com.agy.bridge.AndroidBridge;
+import com.agy.core.CoreProcessSupervisor;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
 import com.agy.core.NativeAgentStateObserver;
@@ -95,6 +97,7 @@ public class MainActivity extends Activity
     private LocalPreviewDialog localPreviewDialog;
     private VoiceDictationController voiceDictation;
     private VoiceForegroundService.StateListener voiceServiceStateListener;
+    private AdaptiveFrameRateController frameRateController;
 
     private Integer liveSurfaceColor;
     private int appliedImeBottomPadding = 0;
@@ -273,8 +276,11 @@ public class MainActivity extends Activity
                 liveSurfaceColor = null;
                 if (rootLayout != null) {
                     rootLayout.setBackgroundColor(dark
-                            ? com.agy.theme.ThemeColors.COLOR_DARK
+                            ? themeManager.getDarkBackgroundColor()
                             : com.agy.theme.ThemeColors.COLOR_LIGHT);
+                }
+                if (webViewHost != null) {
+                    themeManager.applyToWebView(webViewHost.getWebView());
                 }
                 if (extraKeysBar != null) {
                     extraKeysBar.applyTheme(dark);
@@ -291,6 +297,7 @@ public class MainActivity extends Activity
         androidBridge.setActivity(this);
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this, this);
         webViewHost.setListener(this);
+        frameRateController = new AdaptiveFrameRateController(this, webViewHost.getWebView(), handler);
         logStartup("webViewCreated");
 
         rootLayout = new FrameLayout(this);
@@ -1051,6 +1058,9 @@ public class MainActivity extends Activity
         voiceServiceStateListener = null;
         PredictiveBackHelper.unregister(this, backInvokedHandle);
         backInvokedHandle = null;
+        if (frameRateController != null) {
+            frameRateController.stop();
+        }
         AppLifecycle.destroy(handler);
         if (themeManager != null) {
             themeManager.setThemeChangeListener(null);
@@ -1137,8 +1147,22 @@ public class MainActivity extends Activity
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (frameRateController != null && ev != null) {
+            int action = ev.getActionMasked();
+            frameRateController.onUserInteraction(
+                    action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL);
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
     protected void onPause() {
         activityResumed = false;
+        if (frameRateController != null) {
+            frameRateController.stop();
+        }
+        CoreProcessSupervisor.setCoreBackgroundPriority(true);
         com.agy.core.CoreIdleController.getShared().setUiForeground(false);
         com.agy.core.WakeLockHolder.getShared()
                 .renewLease(this, com.agy.core.WakeLockHolder.PAUSE_GRACE_LEASE_MS);
@@ -1171,6 +1195,7 @@ public class MainActivity extends Activity
         AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
         if (!activityResumed && webViewPaused && webViewHost != null) {
+            webViewHost.clearAssetCache();
             webViewHost.freeMemory();
         }
     }
@@ -1180,6 +1205,10 @@ public class MainActivity extends Activity
         super.onResume();
         activityResumed = true;
         activeActivity = this;
+        CoreProcessSupervisor.setCoreBackgroundPriority(false);
+        if (frameRateController != null) {
+            frameRateController.start();
+        }
         com.agy.core.CoreIdleController.getShared().setUiForeground(true);
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;

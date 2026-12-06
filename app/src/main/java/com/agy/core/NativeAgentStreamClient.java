@@ -98,7 +98,7 @@ public final class NativeAgentStreamClient {
         CoreReadyProbe.configurePinnedLoopbackTls(context, conn);
         conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(4000);
-        conn.setReadTimeout(30000);
+        conn.setReadTimeout(180000);
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Content-Type", "application/connect+json");
         conn.setRequestProperty("Accept", "application/connect+json");

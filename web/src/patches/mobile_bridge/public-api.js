@@ -119,6 +119,8 @@ global.__agMobileBridge = {
   setCoreIdleStopTimeoutMs: setCoreIdleStopTimeoutMs,
   isSidecarsEnabled: getSidecarsEnabledState,
   setSidecarsEnabled: setSidecarsEnabledState,
+  isOledBlack: getOledBlackState,
+  setOledBlack: setOledBlackState,
   toggleComposerExpand: toggleComposerExpand,
   isComposerExpanded: function () { return !!state.composerExpanded; },
   openLocalPreview: triggerLocalPreview,

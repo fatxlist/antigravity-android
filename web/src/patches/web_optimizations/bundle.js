@@ -338,6 +338,32 @@ function installStyles(documentRef) {
       }
     } catch (_) {}
 
+    function applyOledBlack(enabled) {
+      try {
+        var root = documentRef.documentElement;
+        if (!root || !root.classList) return;
+        if (enabled) root.classList.add('agy-oled-black');
+        else root.classList.remove('agy-oled-black');
+      } catch (_) {}
+    }
+
+    var oledEnabled = false;
+    try {
+      var oledPref = global.localStorage ? global.localStorage.getItem('ag_oled_black') : null;
+      if (oledPref === 'true') {
+        oledEnabled = true;
+      } else if (oledPref !== 'false'
+          && global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+          && typeof global.Android.isOledBlack === 'function'
+          && global.Android.isOledBlack(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) === true) {
+        oledEnabled = true;
+      }
+    } catch (_) {}
+    applyOledBlack(oledEnabled);
+    global.__agSetOledBlack = function (enabled) {
+      applyOledBlack(!!enabled);
+    };
+
     var style = documentRef.createElement('style');
     style.setAttribute('data-agy', 'web-optimizations');
     style.textContent = [
@@ -544,6 +570,19 @@ function installStyles(documentRef) {
       'html.no-animations .animate-spin {',
       '  animation-timing-function: steps(8, end) !important;',
       '  animation-duration: 1.6s !important;',
+      '}',
+      'html.agy-oled-black:not(.light),',
+      'html.dark.agy-oled-black {',
+      '  --bg-main: #000000;',
+      '  --sdk-color-canvas: #000000;',
+      '  --sdk-background-viewport: #000000;',
+      '  --background: 0 0% 0%;',
+      '}',
+      'html.agy-oled-black:not(.light) body,',
+      'html.agy-oled-black:not(.light) #root,',
+      'html.dark.agy-oled-black body,',
+      'html.dark.agy-oled-black #root {',
+      '  background-color: #000000 !important;',
       '}'
     ].join('\n');
 

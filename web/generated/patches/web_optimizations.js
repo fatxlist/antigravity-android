@@ -339,6 +339,32 @@ function installStyles(documentRef) {
       }
     } catch (_) {}
 
+    function applyOledBlack(enabled) {
+      try {
+        var root = documentRef.documentElement;
+        if (!root || !root.classList) return;
+        if (enabled) root.classList.add('agy-oled-black');
+        else root.classList.remove('agy-oled-black');
+      } catch (_) {}
+    }
+
+    var oledEnabled = false;
+    try {
+      var oledPref = global.localStorage ? global.localStorage.getItem('ag_oled_black') : null;
+      if (oledPref === 'true') {
+        oledEnabled = true;
+      } else if (oledPref !== 'false'
+          && global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+          && typeof global.Android.isOledBlack === 'function'
+          && global.Android.isOledBlack(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) === true) {
+        oledEnabled = true;
+      }
+    } catch (_) {}
+    applyOledBlack(oledEnabled);
+    global.__agSetOledBlack = function (enabled) {
+      applyOledBlack(!!enabled);
+    };
+
     var style = documentRef.createElement('style');
     style.setAttribute('data-agy', 'web-optimizations');
     style.textContent = [
@@ -545,6 +571,19 @@ function installStyles(documentRef) {
       'html.no-animations .animate-spin {',
       '  animation-timing-function: steps(8, end) !important;',
       '  animation-duration: 1.6s !important;',
+      '}',
+      'html.agy-oled-black:not(.light),',
+      'html.dark.agy-oled-black {',
+      '  --bg-main: #000000;',
+      '  --sdk-color-canvas: #000000;',
+      '  --sdk-background-viewport: #000000;',
+      '  --background: 0 0% 0%;',
+      '}',
+      'html.agy-oled-black:not(.light) body,',
+      'html.agy-oled-black:not(.light) #root,',
+      'html.dark.agy-oled-black body,',
+      'html.dark.agy-oled-black #root {',
+      '  background-color: #000000 !important;',
       '}'
     ].join('\n');
 
@@ -956,7 +995,7 @@ function installTerminalTouchScroll(global, doc) {
     }
 
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onTermMutations);
+      global.__AG_DOM_HUB__.subscribe(onTermMutations, { structuralOnly: true });
     } else if (typeof global.MutationObserver === 'function') {
       var observer = new global.MutationObserver(onTermMutations);
       var obsRoot = doc.body || doc.documentElement;
@@ -965,34 +1004,9 @@ function installTerminalTouchScroll(global, doc) {
       }
     }
 
-    doc.addEventListener('touchstart', function (e) {
-      cancelMomentum();
-      velocityY = 0;
-      if (!e.touches || e.touches.length !== 1) {
-        activeTerm = null;
-        scrollTarget = null;
-        return;
-      }
-      var target = e.target;
-      var term = target && target.closest ? target.closest(TERM_SELECTOR) : null;
-      if (!term) {
-        activeTerm = null;
-        scrollTarget = null;
-        return;
-      }
-      markElement(term);
-      activeTerm = term;
-      startY = lastY = e.touches[0].clientY;
-      startX = e.touches[0].clientX;
-      lastTimestamp = e.timeStamp || Date.now();
-      isScrolling = false;
-      scrollTarget = (target && target.closest ? target.closest('.xterm-scrollable-element') : null)
-        || term.querySelector('.xterm-scrollable-element')
-        || term.querySelector('.xterm-screen')
-        || term;
-    }, { passive: true, capture: true });
+    var touchMoveBound = false;
 
-    doc.addEventListener('touchmove', function (e) {
+    function onTermTouchMove(e) {
       if (!activeTerm || !e.touches || e.touches.length !== 1) return;
       var cy = e.touches[0].clientY;
       var cx = e.touches[0].clientX;
@@ -1015,9 +1029,54 @@ function installTerminalTouchScroll(global, doc) {
       }
       lastY = cy;
       lastTimestamp = nowTs;
-    }, { passive: false, capture: true });
+    }
+
+    function bindTouchMove() {
+      if (touchMoveBound || typeof doc.addEventListener !== 'function') return;
+      doc.addEventListener('touchmove', onTermTouchMove, { passive: false, capture: true });
+      touchMoveBound = true;
+    }
+
+    function unbindTouchMove() {
+      if (!touchMoveBound) return;
+      touchMoveBound = false;
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('touchmove', onTermTouchMove, true);
+      }
+    }
+
+    doc.addEventListener('touchstart', function (e) {
+      cancelMomentum();
+      velocityY = 0;
+      if (!e.touches || e.touches.length !== 1) {
+        activeTerm = null;
+        scrollTarget = null;
+        unbindTouchMove();
+        return;
+      }
+      var target = e.target;
+      var term = target && target.closest ? target.closest(TERM_SELECTOR) : null;
+      if (!term) {
+        activeTerm = null;
+        scrollTarget = null;
+        unbindTouchMove();
+        return;
+      }
+      markElement(term);
+      activeTerm = term;
+      startY = lastY = e.touches[0].clientY;
+      startX = e.touches[0].clientX;
+      lastTimestamp = e.timeStamp || Date.now();
+      isScrolling = false;
+      scrollTarget = (target && target.closest ? target.closest('.xterm-scrollable-element') : null)
+        || term.querySelector('.xterm-scrollable-element')
+        || term.querySelector('.xterm-screen')
+        || term;
+      bindTouchMove();
+    }, { passive: true, capture: true });
 
     function onTouchFinish() {
+      unbindTouchMove();
       if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
         animFrameId = global.requestAnimationFrame(runMomentum);
       }
@@ -1027,6 +1086,7 @@ function installTerminalTouchScroll(global, doc) {
 
     doc.addEventListener('touchend', onTouchFinish, { passive: true, capture: true });
     doc.addEventListener('touchcancel', function () {
+      unbindTouchMove();
       cancelMomentum();
       activeTerm = null;
       scrollTarget = null;

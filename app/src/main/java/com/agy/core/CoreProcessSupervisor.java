@@ -78,6 +78,7 @@ public final class CoreProcessSupervisor {
 
     public void stop() {
         stopping = true;
+        CoreRuntimeState.corePid = -1;
         clearCoreStateFile(appContext.getFilesDir());
         destroy(process);
         if (worker != null) {
@@ -112,6 +113,8 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.notifyStateChanged();
                 Process proc = CoreLauncher.launch(runtime, appContext.getFilesDir());
                 process = proc;
+                long launchedPid = extractPid(proc);
+                CoreRuntimeState.corePid = launchedPid > 0L ? (int) launchedPid : -1;
 
                 final CoreLogWriter.RotatingWriter streamWriter = log;
                 Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
@@ -152,6 +155,7 @@ public final class CoreProcessSupervisor {
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
+                CoreRuntimeState.corePid = -1;
                 clearCoreStateFile(appContext.getFilesDir());
                 if (stopping) {
                     break;
@@ -234,13 +238,15 @@ public final class CoreProcessSupervisor {
             }
             if (CoreReadyProbe.probeOnce(appContext, port)) {
                 long readyAt = System.currentTimeMillis();
+                long pid = extractPid(proc);
+                CoreRuntimeState.corePid = pid > 0L ? (int) pid : -1;
                 CoreRuntimeState.serverUrl = CoreUrl.startUrl(port, csrf);
                 CoreRuntimeState.lastError = null;
                 CoreRuntimeState.restarting = false;
                 CoreRuntimeState.readyGeneration++;
                 CoreRuntimeState.notifyStateChanged();
                 writeCoreStateFile(appContext.getFilesDir(), port, csrf,
-                        SystemGatewayServer.getActivePort(), extractPid(proc), readyAt);
+                        SystemGatewayServer.getActivePort(), pid, readyAt);
                 String readyStatus = "core ready on 127.0.0.1:" + port;
                 Log.i(TAG, readyStatus);
                 CoreLogWriter.writeLine(log, readyStatus);
@@ -348,6 +354,35 @@ public final class CoreProcessSupervisor {
         if (target.exists() && !target.delete()) {
             Log.w(TAG, "failed to remove stale core.state.json");
         }
+    }
+
+    /** Adjusts Linux nice priority of the core process threads (0 foreground, +10 background). */
+    public static void setCoreBackgroundPriority(final boolean background) {
+        final int pid = CoreRuntimeState.corePid;
+        if (pid <= 0) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File taskDir = new File("/proc/" + pid + "/task");
+                String[] tids = taskDir.list();
+                if (tids == null) {
+                    return;
+                }
+                int targetNice = background ? 10 : 0;
+                int limit = Math.min(tids.length, 128);
+                for (int i = 0; i < limit; i++) {
+                    try {
+                        int tid = Integer.parseInt(tids[i]);
+                        android.os.Process.setThreadPriority(tid, targetNice);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, "CorePriorityAdjust");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static long extractPid(Process proc) {

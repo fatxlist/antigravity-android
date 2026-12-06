@@ -33,4 +33,16 @@ public final class ThemeBridge {
     public String getTheme() {
         return theme != null ? theme.getTheme() : "dark";
     }
+
+    public boolean isOledBlack() {
+        return theme != null && theme.isOledBlack();
+    }
+
+    public boolean setOledBlack(boolean enabled) {
+        if (theme != null) {
+            theme.setOledBlack(enabled);
+            return theme.isOledBlack();
+        }
+        return enabled;
+    }
 }

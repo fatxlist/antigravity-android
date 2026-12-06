@@ -45,6 +45,8 @@ var I18N_DICT_RU = {
   'Show Swarm shortcut in chat toolbar': 'Показывать быструю кнопку Swarm на панели чата',
   'Swarm Board Sidecar': 'Фоновый сервер Swarm (Node.js)',
   'Run background Node.js server for Swarm UI (restart core to apply)': 'Запускать фоновый Node.js сервер для UI роя (нужен перезапуск ядра)',
+  'AMOLED Pure Black': 'Чистый чёрный AMOLED',
+  'Use pure #000000 dark background to save OLED battery': 'Использовать чисто чёрный фон #000000 для экономии OLED-экрана',
   'UI Language': 'Язык интерфейса',
   'Interface chrome language (EN / RU / ZH)': 'Язык элементов интерфейса (EN / RU / ZH)',
   'Localhost Preview': 'Предпросмотр Localhost',

@@ -21,6 +21,7 @@ web/generated/main/
 web.old_backup/
 env/dist/
 native/agy/target/
+native/agy/target-native/
 env/overlay/bin/agy
 
 # Python cache

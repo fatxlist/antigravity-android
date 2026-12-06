@@ -471,11 +471,11 @@ if (!global.__AG_BACK_NAVIGATION_INSTALLED__) {
   }
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('pointerdown', onMobileBackPressStart, true);
-    document.addEventListener('touchstart', onMobileBackPressStart, true);
+    document.addEventListener('pointerdown', onMobileBackPressStart, { capture: true, passive: true });
+    document.addEventListener('touchstart', onMobileBackPressStart, { capture: true, passive: true });
     document.addEventListener('mousedown', onMobileBackPressStart, true);
-    document.addEventListener('pointercancel', onMobileBackPressCancel, true);
-    document.addEventListener('touchcancel', onMobileBackPressCancel, true);
+    document.addEventListener('pointercancel', onMobileBackPressCancel, { capture: true, passive: true });
+    document.addEventListener('touchcancel', onMobileBackPressCancel, { capture: true, passive: true });
     document.addEventListener('click', onMobileBackClickCapture, true);
   }
 

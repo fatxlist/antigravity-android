@@ -18,6 +18,7 @@ public final class CoreRuntimeState {
     public static volatile String serverUrl = null;
     public static volatile int httpsPort = RuntimeConfig.DEFAULT_HTTPS_PORT;
     public static volatile String csrfToken = null;
+    public static volatile int corePid = -1;
 
     /** Returns the active session CSRF token, generating one atomically if unset. */
     public static String getOrCreateCsrfToken() {

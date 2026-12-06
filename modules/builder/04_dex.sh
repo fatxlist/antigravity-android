@@ -24,7 +24,7 @@ D8_ARGS=(
     --lib "$ANDROID_JAR"
     --min-api "$MIN_API"
 )
-if [ "${DEV_MODE:-0}" != "1" ]; then
+if [ "${DEV_MODE:-0}" != "1" ] || [ "${RELEASE_OPT:-0}" = "1" ]; then
     D8_ARGS+=(--release)
 fi
 

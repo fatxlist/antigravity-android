@@ -3,6 +3,7 @@
 pub mod base64;
 pub mod bridge;
 pub mod cloud_proxy;
+pub mod cpu_tune;
 pub mod daemon;
 pub mod fix_paths;
 pub mod gateway;
@@ -33,9 +34,18 @@ where
         "agy-plugin-env" => plugin_env::run(&collected[1..]),
         "agy-git-credential" => plugin_env::cmd_git_credential(&collected[1..]),
         "agy-bridge" => bridge::run(&collected[1..]),
-        "agy-mcp-android" => maybe_py_fallback("agy-mcp-android", &collected[1..], || mcp::android::run(&collected[1..])),
-        "agy-mcp-browser" => maybe_py_fallback("agy-mcp-browser", &collected[1..], || mcp::browser::run(&collected[1..])),
-        "agy-mcp-github" => maybe_py_fallback("agy-mcp-github", &collected[1..], || mcp::github::run(&collected[1..])),
+        "agy-mcp-android" => {
+            cpu_tune::apply_background_priority(10, true);
+            maybe_py_fallback("agy-mcp-android", &collected[1..], || mcp::android::run(&collected[1..]))
+        }
+        "agy-mcp-browser" => {
+            cpu_tune::apply_background_priority(10, true);
+            maybe_py_fallback("agy-mcp-browser", &collected[1..], || mcp::browser::run(&collected[1..]))
+        }
+        "agy-mcp-github" => {
+            cpu_tune::apply_background_priority(10, true);
+            maybe_py_fallback("agy-mcp-github", &collected[1..], || mcp::github::run(&collected[1..]))
+        }
         "agy-daemon" => maybe_py_fallback("agy-daemon", &collected[1..], || daemon::run(&collected[1..])),
         "agy" => {
             if collected.len() < 2 {
@@ -53,9 +63,18 @@ where
                 "plugin-env" => plugin_env::run(&collected[2..]),
                 "git-credential" => plugin_env::cmd_git_credential(&collected[2..]),
                 "bridge" => bridge::run(&collected[2..]),
-                "mcp-android" => mcp::android::run(&collected[2..]),
-                "mcp-browser" => mcp::browser::run(&collected[2..]),
-                "mcp-github" => mcp::github::run(&collected[2..]),
+                "mcp-android" => {
+                    cpu_tune::apply_background_priority(10, true);
+                    mcp::android::run(&collected[2..])
+                }
+                "mcp-browser" => {
+                    cpu_tune::apply_background_priority(10, true);
+                    mcp::browser::run(&collected[2..])
+                }
+                "mcp-github" => {
+                    cpu_tune::apply_background_priority(10, true);
+                    mcp::github::run(&collected[2..])
+                }
                 "daemon" => daemon::run(&collected[2..]),
                 "pkg-core" => pkg_core::run(&collected[2..]),
                 "help" | "-h" | "--help" => {

@@ -90,6 +90,7 @@ fn cmd_start(paths: &DaemonPaths, foreground: bool) -> i32 {
         println!("[agy-daemon] Running in foreground (PID: {}). Press Ctrl+C to exit.", std::process::id());
         write_pid_file(paths);
         install_signal_handlers();
+        crate::cpu_tune::apply_background_priority(10, true);
         daemon_loop(paths);
         let _ = fs::remove_file(&paths.pid_file);
         return 0;
@@ -132,6 +133,7 @@ fn cmd_start(paths: &DaemonPaths, foreground: bool) -> i32 {
         }
     }
     install_signal_handlers();
+    crate::cpu_tune::apply_background_priority(10, true);
     daemon_loop(paths);
     0
 }

@@ -7,11 +7,29 @@ PROJECT_ROOT="${PROJECT_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 MANIFEST_PATH="$PROJECT_ROOT/native/agy/Cargo.toml"
 OUT_BIN="$PROJECT_ROOT/env/overlay/bin/agy"
 REQUIRE_NATIVE="${REQUIRE_NATIVE:-0}"
+NATIVE_CPU="${NATIVE_CPU:-0}"
+TARGET_CPU="${TARGET_CPU:-}"
 
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --require-native)
             REQUIRE_NATIVE=1
+            shift
+            ;;
+        --native-cpu)
+            NATIVE_CPU=1
+            shift
+            ;;
+        --target-cpu)
+            TARGET_CPU="$2"
+            shift 2
+            ;;
+        --out)
+            OUT_BIN="$2"
+            shift 2
+            ;;
+        *)
+            shift
             ;;
     esac
 done
@@ -80,11 +98,29 @@ else
     echo "[*] Cross-compiling native agy ($HOST_TRIPLE -> $TARGET, linker=$NDK_CLANG)..."
 fi
 
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
-
-cargo build --release --manifest-path "$MANIFEST_PATH" --target "$TARGET"
-
+RUSTFLAGS_VAL="-C link-arg=-Wl,-z,max-page-size=16384"
+CARGO_TARGET_DIR_ARGS=()
 BUILT_BIN="$PROJECT_ROOT/native/agy/target/$TARGET/release/agy"
+if [ "$NATIVE_CPU" = "1" ] && [ -z "$TARGET_CPU" ]; then
+    if [ "$HOST_TRIPLE" = "$TARGET" ]; then
+        TARGET_CPU="native"
+    else
+        echo "[ERROR] --native-cpu cannot be used when cross-compiling ($HOST_TRIPLE -> $TARGET); pass --target-cpu <cpu>." >&2
+        exit 1
+    fi
+fi
+if [ -n "$TARGET_CPU" ]; then
+    RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-cpu=$TARGET_CPU"
+    if [ "${GITHUB_ACTIONS:-false}" != "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ]; then
+        NATIVE_TARGET_DIR="$PROJECT_ROOT/native/agy/target-native"
+        CARGO_TARGET_DIR_ARGS=(--target-dir "$NATIVE_TARGET_DIR")
+        BUILT_BIN="$NATIVE_TARGET_DIR/$TARGET/release/agy"
+    fi
+    echo "[*] Enabling device-specific optimization (-C target-cpu=$TARGET_CPU)..."
+fi
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$RUSTFLAGS_VAL"
+
+cargo build --release --manifest-path "$MANIFEST_PATH" --target "$TARGET" "${CARGO_TARGET_DIR_ARGS[@]}"
 if [ ! -f "$BUILT_BIN" ]; then
     fail_or_warn "Expected compiled binary missing: $BUILT_BIN"
 fi

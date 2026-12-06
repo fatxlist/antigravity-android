@@ -21,6 +21,19 @@ on:
       vendor_url:
         description: 'Optional direct URL to download vendor inputs archive (core, glibc, certs, seed, shims)'
         required: false
+      target_cpu:
+        description: 'Optional ARM64 target CPU for native Rust helper (e.g. cortex-a520 for Pixel 10)'
+        required: false
+        default: ''
+      output_name:
+        description: 'Optional output APK filename under dist/ (default: antigravity.apk)'
+        required: false
+        default: ''
+      retention_days:
+        description: 'Artifact retention days (workflow_dispatch only)'
+        type: number
+        required: false
+        default: 7
 
 permissions:
   contents: write
@@ -33,7 +46,7 @@ jobs:
   build:
     name: Build Antigravity APK
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Source Code
@@ -59,20 +72,49 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: native/agy
+          shared-key: "agy-${{ inputs.target_cpu || 'generic' }}"
 
-      - name: Install Android Build Tools & System Utilities
+      - name: Cache Web Main Chunks
+        id: cache-web-main
+        uses: actions/cache@v4
+        with:
+          path: web/generated/main
+          key: web-main-v1-${{ hashFiles('web/main.js', 'web/patch_main.py', 'web/tools/split_main.cjs') }}
+
+      - name: Cache Env Bootstrap Archive
+        uses: actions/cache@v4
+        with:
+          path: env/bootstrap/bootstrap.tar.gz
+          key: env-bootstrap-v1-${{ hashFiles('env/bootstrap/bootstrap-aarch64.zip', 'env/scripts/pack_bootstrap.py') }}
+
+      - name: Locate Android Build Tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends aapt zipalign apksigner
+          FOUND_BT=""
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/build-tools" ]; then
+            for d in $(ls -1d "$ANDROID_HOME/build-tools/"* 2>/dev/null | sort -rV); do
+              if [ -x "$d/aapt" ] && [ -x "$d/apksigner" ] && [ -x "$d/zipalign" ]; then
+                FOUND_BT="$d"
+                break
+              fi
+            done
+          fi
+          if [ -n "$FOUND_BT" ]; then
+            echo "[CI] Using preinstalled Android build-tools: $FOUND_BT"
+            echo "$FOUND_BT" >> "$GITHUB_PATH"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends aapt zipalign apksigner
+          fi
 
       - name: Prepare Vendor Inputs & Debug Keystore
         env:
           VENDOR_URL: ${{ inputs.vendor_url || secrets.VENDOR_DOWNLOAD_URL }}
+          HAS_RELEASE_KS: ${{ secrets.AGY_RELEASE_KEYSTORE_B64 != '' }}
         run: |
           mkdir -p tools
           
-          # 1. Generate debug keystore if absent (used by --dev and CI --allow-debug-sign builds)
-          if [ ! -f "tools/debug.keystore" ]; then
+          # 1. Generate debug keystore only when release keystore is not configured
+          if [ "$HAS_RELEASE_KS" != "true" ] && [ ! -f "tools/debug.keystore" ]; then
             echo "[CI] Generating debug keystore..."
             keytool -genkey -v -keystore tools/debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
@@ -108,23 +150,42 @@ jobs:
           AGY_RELEASE_KEY_ALIAS: ${{ secrets.AGY_RELEASE_KEY_ALIAS }}
           AGY_RELEASE_KEY_PASS: ${{ secrets.AGY_RELEASE_KEY_PASS }}
           AGY_RELEASE_STORE_PASS: ${{ secrets.AGY_RELEASE_STORE_PASS }}
+          AGY_REUSE_MAIN_CHUNKS: ${{ steps.cache-web-main.outputs.cache-hit == 'true' && '1' || '0' }}
+          INPUT_TARGET_CPU: ${{ inputs.target_cpu }}
+          INPUT_OUTPUT_NAME: ${{ inputs.output_name }}
         run: |
+          OUT_NAME="${INPUT_OUTPUT_NAME:-antigravity.apk}"
+          if ! [[ "$OUT_NAME" =~ ^[A-Za-z0-9._-]+\.apk$ ]]; then
+            echo "[ERROR] Invalid output_name: $OUT_NAME" >&2
+            exit 1
+          fi
+          echo "OUT_NAME=$OUT_NAME" >> "$GITHUB_ENV"
+
+          BUILD_ARGS=(--require-native --out "dist/$OUT_NAME")
+          if [ -n "$INPUT_TARGET_CPU" ]; then
+            if ! [[ "$INPUT_TARGET_CPU" =~ ^[a-z0-9-]+$ ]]; then
+              echo "[ERROR] Invalid target_cpu: $INPUT_TARGET_CPU" >&2
+              exit 1
+            fi
+            BUILD_ARGS+=(--target-cpu "$INPUT_TARGET_CPU")
+          fi
+
           if [ -n "$AGY_RELEASE_KEYSTORE_B64" ]; then
             echo "$AGY_RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
             export AGY_RELEASE_KEYSTORE="$RUNNER_TEMP/release.keystore"
-            bash build.sh --require-native
+            bash build.sh "${BUILD_ARGS[@]}"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             echo "[ERROR] Tagged release builds require AGY_RELEASE_KEYSTORE_B64, AGY_RELEASE_KEY_ALIAS, AGY_RELEASE_KEY_PASS, and AGY_RELEASE_STORE_PASS secrets." >&2
             exit 1
           else
             echo "[CI] No AGY_RELEASE_* secrets configured; building verification APK with --allow-debug-sign."
-            bash build.sh --allow-debug-sign --require-native
+            bash build.sh --allow-debug-sign "${BUILD_ARGS[@]}"
           fi
 
       - name: Compute Cryptographic Checksums
         run: |
           cd dist
-          sha256sum antigravity.apk > SHA256SUMS.txt
+          sha256sum "$OUT_NAME" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload Build Artifacts
@@ -132,9 +193,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: antigravity-apk-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 7
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days || 7 }}
           path: |
-            dist/antigravity.apk
+            dist/${{ env.OUT_NAME }}
             dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
