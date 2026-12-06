@@ -1242,6 +1242,7 @@ public class MainActivity extends Activity
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
+        com.agy.oauth.QuotaResetNotifier.checkAndNotify(this);
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);

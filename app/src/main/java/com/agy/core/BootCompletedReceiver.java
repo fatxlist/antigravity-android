@@ -33,6 +33,7 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
             return;
         }
         Context appCtx = context.getApplicationContext();
+        com.agy.oauth.QuotaResetNotifier.scheduleNext(appCtx);
         if (!DaemonAlarmReceiver.isBootAutostartEnabled(appCtx)) {
             return;
         }

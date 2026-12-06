@@ -943,8 +943,13 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
   assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility');
   assert.ok(!injectedStyle.textContent.includes('content-visibility: auto'), 'content-visibility:auto must not be applied (breaks scroll anchoring)');
-  assert.ok(document.documentElement.classList.contains('no-animations'), 'no-animations class must be enabled by default on mobile');
-  assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'no-animations shimmer override must be present');
+  assert.equal(document.documentElement.classList.contains('no-animations'), false, 'no-animations class must be opt-in (off by default)');
+  winProxy.__agSetReduceAnimations(true);
+  assert.equal(document.documentElement.classList.contains('no-animations'), true, '__agSetReduceAnimations(true) must enable no-animations');
+  winProxy.__agSetReduceAnimations(false);
+  assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
+  assert.ok(!injectedStyle.textContent.includes('overflow: visible !important'), 'shimmer text must never force overflow:visible (prevents timer overlap)');
+  assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'shimmer override must be present');
   assert.ok(!injectedStyle.textContent.includes('will-change: transform'), 'permanent will-change: transform must be removed');
   assert.ok(injectedStyle.textContent.includes('[data-testid="autoscroll-viewport"],'), 'Autoscroll viewport must suppress its mask-image');
 
@@ -2393,6 +2398,71 @@ function createMockDom() {
   windowObj.__agQuotaDetected({ code: 'http_429', autoDelayMs: 10 });
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(switches.length, 1, 'Cooldown guard must prevent rapid oscillation');
+
+  // Trajectory quota error triggers auto-failover on live turn and dedupes repeats
+  windowObj.__agAccountSwitcher.resetFailoverGuardForTests();
+  let cacheCleared = 0;
+  windowObj.__agClearBootAuthCache = () => { cacheCleared += 1; };
+  windowObj.__agMarkActiveTrajectory('traj-live-1');
+  const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+  windowObj.__agOnTrajectoryQuotaError({
+    kind: 'longTermQuotaExceeded',
+    trajectoryId: 'traj-live-1',
+    stepIndex: 5,
+    modelName: 'MODEL_PLACEHOLDER',
+    resetTimestamp: futureIso,
+    quotaRefilled: false,
+    email: 'a1@example.com'
+  });
+  const trajBanner = document.getElementById('ag-quota-banner');
+  assert.ok(trajBanner && trajBanner.getAttribute('data-auto-failover') === 'true', 'Live trajectory quota error must trigger auto-failover');
+  trajBanner.querySelector('[data-action="switch-now"]').onclick();
+  assert.equal(switches.length, 2, 'Switch now must execute account switch');
+  assert.ok(cacheCleared >= 1, 'Account switch must clear boot auth cache');
+
+  // Duplicate trajectory error with same key is ignored
+  windowObj.__agOnTrajectoryQuotaError({
+    kind: 'longTermQuotaExceeded',
+    trajectoryId: 'traj-live-1',
+    stepIndex: 5,
+    modelName: 'MODEL_PLACEHOLDER',
+    resetTimestamp: futureIso,
+    quotaRefilled: false,
+    email: 'a1@example.com'
+  });
+  assert.equal(switches.length, 2, 'Duplicate trajectory error must be ignored');
+
+  // extractQuotaSnapshot skips disabled buckets and formats group + window labels
+  const snap = windowObj.__agAccountSwitcher.extractQuotaSnapshot({
+    groups: [{
+      displayName: 'Gemini',
+      buckets: [
+        { window: '5h', remainingFraction: 0.4, disabled: false },
+        { window: '7d', remainingFraction: 0.0, disabled: true }
+      ]
+    }]
+  }, 'summary');
+  assert.equal(snap.buckets.length, 1);
+  assert.equal(snap.buckets[0].label, 'Gemini · 5h limit');
+
+  // fetch-rewrite inspects resp.ok === true RetrieveUserQuotaSummary JSON responses
+  const reportedQuotas = [];
+  const { windowObj: qWin } = createMockDom();
+  qWin.location = { search: '?port=45123', href: 'https://127.0.0.1:45123/?port=45123' };
+  qWin.__agReportModelQuota = (data, source) => reportedQuotas.push({ data, source });
+  qWin.Headers = globalThis.Headers;
+  qWin.fetch = async () => ({
+    status: 200,
+    ok: true,
+    headers: new globalThis.Headers({ 'content-type': 'application/json' }),
+    clone() { return this; },
+    async json() { return { groups: [{ displayName: 'Pro', buckets: [{ window: '5h', remainingFraction: 0.8 }] }] }; }
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), qWin);
+  await qWin.fetch('https://127.0.0.1:45123/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reportedQuotas.length, 1, 'resp.ok JSON RetrieveUserQuotaSummary must be inspected');
+  assert.equal(reportedQuotas[0].source, 'summary');
 
   // fetch-rewrite detects HTTP 429 Retry-After and JSON resource_exhausted
   const detected = [];

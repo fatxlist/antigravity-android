@@ -108,6 +108,7 @@ function installFetchRewrite() {
       ) {
         return;
       }
+      var sourceHint = lower.indexOf('quotasummary') !== -1 ? 'summary' : 'models';
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
       var ctLower = ct.toLowerCase();
       if (ct && ctLower.indexOf('json') === -1) return;
@@ -116,18 +117,43 @@ function installFetchRewrite() {
           if (!bytes) return;
           var parsed = parseRpcPayload(bytes, ct);
           if (parsed && parsed.json && typeof global.__agReportModelQuota === 'function') {
-            global.__agReportModelQuota(parsed.json);
+            global.__agReportModelQuota(parsed.json, sourceHint);
           }
         }).catch(function () {});
         return;
       }
-      if (resp.ok) return;
       resp.clone().json().then(function (data) {
         if (data && typeof global.__agReportModelQuota === 'function') {
-          global.__agReportModelQuota(data);
+          global.__agReportModelQuota(data, sourceHint);
         }
       }).catch(function () {});
     } catch (_) {}
+  }
+
+  function extractQuotaErrorDetails(data) {
+    var out = { resetAtMs: 0, retryAfterMs: 0, modelName: '' };
+    try {
+      var details = (data && Array.isArray(data.details)) ? data.details : [];
+      for (var i = 0; i < details.length; i++) {
+        var d = details[i];
+        if (!d || typeof d !== 'object') continue;
+        var meta = d.metadata && typeof d.metadata === 'object' ? d.metadata : null;
+        if (meta) {
+          if (!out.modelName && meta.model) out.modelName = String(meta.model);
+          var rawTs = meta.quotaResetTimeStamp || meta.quotaResetUTCTimestamp || meta.resetTimestamp;
+          if (rawTs && !out.resetAtMs) {
+            var ts = Date.parse(String(rawTs));
+            if (isFinite(ts) && ts > Date.now()) out.resetAtMs = ts;
+          }
+          var rawDelay = meta.quotaResetDelay || d.retryDelay;
+          if (rawDelay && !out.retryAfterMs) {
+            var dm = String(rawDelay).match(/^(\d+(?:\.\d+)?)s$/i);
+            if (dm) out.retryAfterMs = Math.round(parseFloat(dm[1]) * 1000);
+          }
+        }
+      }
+    } catch (_) {}
+    return out;
   }
 
   function maybeInspectQuotaErrorResponse(resp, isStream) {
@@ -163,10 +189,13 @@ function installFetchRewrite() {
             if (data && typeof data === 'object') {
               var code = String(data.code || data.error || data.status || '').toLowerCase();
               if (code === 'resource_exhausted' || code === 'quota_exceeded' || code === 'rate_limit_exceeded') {
+                var extraG = extractQuotaErrorDetails(data);
                 global.__agQuotaDetected({
                   code: code,
                   message: String(data.message || 'Quota exceeded'),
-                  retryAfterMs: parseRetryAfterMs(resp)
+                  modelName: extraG.modelName,
+                  resetAtMs: extraG.resetAtMs,
+                  retryAfterMs: extraG.retryAfterMs || parseRetryAfterMs(resp)
                 });
               }
             }
@@ -180,10 +209,13 @@ function installFetchRewrite() {
           var code = String(data.code || data.error || data.status || '').toLowerCase();
           if (code === 'resource_exhausted' || code === 'quota_exceeded' || code === 'rate_limit_exceeded') {
             if (typeof global.__agQuotaDetected === 'function') {
+              var extraJ = extractQuotaErrorDetails(data);
               global.__agQuotaDetected({
                 code: code,
                 message: String(data.message || 'Quota exceeded'),
-                retryAfterMs: parseRetryAfterMs(resp)
+                modelName: extraJ.modelName,
+                resetAtMs: extraJ.resetAtMs,
+                retryAfterMs: extraJ.retryAfterMs || parseRetryAfterMs(resp)
               });
             }
           }

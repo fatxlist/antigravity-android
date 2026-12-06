@@ -3,6 +3,7 @@ package com.agy.core;
 import android.content.Context;
 import android.util.Log;
 
+import com.agy.bridge.AgentNotifications;
 import com.agy.gateway.handlers.NotificationHandler;
 import com.agy.util.SensitiveDataRedactor;
 
@@ -29,9 +30,9 @@ public final class CoreEventWatcher {
 
     private static final String TAG = "CoreEventWatcher";
 
-    private static final long DEFAULT_COOLDOWN_MS = 10_000L;
-    private static final long APPROVAL_COOLDOWN_MS = 5_000L;
-    private static final long SUBAGENT_PROGRESS_COOLDOWN_MS = 1_500L;
+    private static final long DEFAULT_COOLDOWN_MS = 60_000L;
+    private static final long APPROVAL_COOLDOWN_MS = 15_000L;
+    private static final long SUBAGENT_PROGRESS_COOLDOWN_MS = 30_000L;
     private static final long MAX_EVENTS_FILE_BYTES = 2L * 1024L * 1024L;
     private static final int MAX_MESSAGE_CHARS = 240;
 
@@ -173,6 +174,9 @@ public final class CoreEventWatcher {
         }
         appendEventLine(appContext.getFilesDir(), "system.error", "language_server:stderr", data);
 
+        if (AgentNotifications.isAppInForeground()) {
+            return;
+        }
         if (!allowNotification("fatal_error", DEFAULT_COOLDOWN_MS)) {
             return;
         }
@@ -203,6 +207,9 @@ public final class CoreEventWatcher {
         }
         appendEventLine(appContext.getFilesDir(), "agent.approval.requested", "language_server:stdout", data);
 
+        if (AgentNotifications.isConversationVisible(cascadeId)) {
+            return;
+        }
         boolean sameId = requestId.equals(lastApprovalId);
         if (sameId && !allowNotification("approval_" + requestId, APPROVAL_COOLDOWN_MS)) {
             return;
@@ -305,6 +312,9 @@ public final class CoreEventWatcher {
                 && !allowNotification("subagent_prog_" + subagentId, SUBAGENT_PROGRESS_COOLDOWN_MS)) {
             return;
         }
+        if (!"done".equals(phase) && !"cancel".equals(phase) && AgentNotifications.isAppInForeground()) {
+            return;
+        }
 
         String summary = stripMarker(safeLine, new String[]{
                 "[subagent:start]", "[subagent:progress]", "[subagent:done]", "[subagent:cancel]",
@@ -324,18 +334,15 @@ public final class CoreEventWatcher {
             if (!role.isEmpty()) {
                 payload.put("role", role);
             }
-            if ("cancel".equals(phase)) {
+            if ("cancel".equals(phase) || "done".equals(phase)) {
+                // Dismiss ongoing progress notification on done/cancel instead of posting a separate card.
                 payload.put("action", "cancel");
-            } else if ("done".equals(phase)) {
-                payload.put("action", "done");
-                payload.put("message", summary.isEmpty() ? "Subagent completed" : truncate(summary, MAX_MESSAGE_CHARS));
-                payload.put("cancellable", false);
-                payload.put("ongoing", false);
             } else {
                 payload.put("action", "post");
                 payload.put("message", summary.isEmpty() ? "Running..." : truncate(summary, MAX_MESSAGE_CHARS));
                 payload.put("cancellable", true);
                 payload.put("ongoing", true);
+                payload.put("only_alert_once", true);
                 if (progress >= 0) {
                     payload.put("progress", progress);
                     payload.put("max", max);

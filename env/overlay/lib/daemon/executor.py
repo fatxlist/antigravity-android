@@ -460,7 +460,6 @@ def _run_task_worker(task):
         RUNNING_JOBS.add(task_id)
 
     log(f"Worker started for task [{name}] (ID: {task_id})")
-    notify("Antigravity Daemon", f"Running task: {name}", tag=f"task_{task_id}")
 
     start_t = time.time()
     success = False
@@ -522,11 +521,12 @@ def _run_task_worker(task):
     status_str = "Completed successfully" if success else "Failed"
     log(f"Task [{name}] {status_str} in {duration}s. Output summary: {output[:200]}")
 
-    notify(
-        f"Task {status_str}: {name}",
-        f"Finished in {duration}s. {output[:120]}",
-        tag=f"task_done_{task_id}"
-    )
+    if not dispatched_cascade_id or not success:
+        notify(
+            f"Task {status_str}: {name}",
+            f"Finished in {duration}s. {output[:120]}",
+            tag=f"task_done_{task_id}"
+        )
 
     if wake_app:
         wake_antigravity_app()

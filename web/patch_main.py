@@ -1315,6 +1315,93 @@ def _patch_voice_left_home_race(content):
     return patched, True
 
 
+def _inject_quota_telemetry(content):
+    """Hook RetrieveUserQuotaSummary (Ucb), WebSocket onRpcError, and trajectory quota error cards."""
+    if "__agQuotaTelemetry" in content:
+        print("[web-patch] Quota telemetry hooks already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    # 1. Hook Ucb(a) which normalizes RetrieveUserQuotaSummary responses (works over both WS & HTTP)
+    ucb_re = re.compile(
+        rf"function\s+({IDENT_RE})\(({IDENT_RE})\)\{{return\{{groups:\2\?\.groups\?\?\[\],"
+        rf"bankedResets:\2\?\.bankedResets\?\?\[\],description:\2\?\.description,"
+        rf"modelAvailabilities:\2\?\.modelAvailabilities\?\?\{{\}},isInitialized:!0\}}\}}"
+    )
+    ucb_matches = _find_in_windows(patched, "modelAvailabilities:", ucb_re, 200, 120)
+    if len(ucb_matches) == 1:
+        m = ucb_matches[0]
+        fn, arg = m.group(1), m.group(2)
+        repl = (
+            f'function {fn}({arg}){{void "__agQuotaTelemetry";'
+            f'var _r={{groups:{arg}?.groups??[],bankedResets:{arg}?.bankedResets??[],'
+            f'description:{arg}?.description,modelAvailabilities:{arg}?.modelAvailabilities??{{}},isInitialized:!0}};'
+            f'try{{{arg}&&window.__agReportModelQuota&&window.__agReportModelQuota(_r,"summary")}}catch(_){{}}'
+            f'return _r}}'
+        )
+        patched = patched[: m.start()] + repl + patched[m.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Ucb quota summary hook matched {len(ucb_matches)} times; skipping.", file=sys.stderr)
+
+    # 2. Hook ConnectRPC WebSocket onRpcError (ene) for code === 8 (RESOURCE_EXHAUSTED)
+    ws_re = re.compile(
+        rf"({IDENT_RE})=({IDENT_RE})=>\{{\2 instanceof ({IDENT_RE})&&\(({IDENT_RE})\(\2\),({IDENT_RE})\(\2\)\)\}}"
+    )
+    ws_matches = _find_in_windows(patched, "/connect-websocket", ws_re, 1000, 100)
+    if len(ws_matches) == 1:
+        m = ws_matches[0]
+        var_f, err_p, err_cls, fn_d, fn_cne = m.groups()
+        repl = (
+            f'{var_f}={err_p}=>{{if({err_p} instanceof {err_cls}){{'
+            f'if({err_p}.code===8){{try{{window.__agQuotaDetected&&window.__agQuotaDetected({{'
+            f'code:"resource_exhausted",message:String({err_p}.message||"Quota exceeded")}})}}catch(_){{}}}}'
+            f'{fn_d}({err_p});{fn_cne}({err_p})}}}}'
+        )
+        patched = patched[: m.start()] + repl + patched[m.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: WS onRpcError hook matched {len(ws_matches)} times; skipping.", file=sys.stderr)
+
+    # 3. Hook trajectory error card useEffect near cortex_error-
+    jlc_re = re.compile(
+        rf"({IDENT_RE})=({IDENT_RE})\?jLc\(\{{errorDetails:\2,userStatus:({IDENT_RE}),.*?"
+        rf"({IDENT_RE})\.useEffect\(\(\)=>\{{\1\?\.kind===\"tosViolation\"&&({IDENT_RE})\?\.checkCurrentAuthStatus\?\.\(\)\}},"
+        rf"\[\1\?\.kind,\5,({IDENT_RE}),({IDENT_RE})\]\)",
+        re.DOTALL,
+    )
+    jlc_matches = _find_in_windows(patched, "cortex_error-", jlc_re, 900, 40)
+    if len(jlc_matches) == 1:
+        m = jlc_matches[0]
+        y_v, k_v, p_v, react_v, b_v, g_v, l_v = m.groups()
+        orig_eff = (
+            f'{react_v}.useEffect(()=>{{{y_v}?.kind==="tosViolation"&&{b_v}?.checkCurrentAuthStatus?.()}},'
+            f'[{y_v}?.kind,{b_v},{g_v},{l_v}])'
+        )
+        new_eff = (
+            f'{react_v}.useEffect(()=>{{{y_v}?.kind==="tosViolation"&&{b_v}?.checkCurrentAuthStatus?.();'
+            f'if({y_v}&&({y_v}.kind==="longTermQuotaExceeded"||{y_v}.kind==="insufficientCredits"||{y_v}.kind==="prepaidBalanceExhausted")'
+            f'&&typeof window.__agOnTrajectoryQuotaError==="function"){{try{{window.__agOnTrajectoryQuotaError({{'
+            f'kind:{y_v}.kind,trajectoryId:{g_v},stepIndex:{l_v},'
+            f'modelName:{y_v}.quotaLimitMessage?.modelName||"",'
+            f'resetTimestamp:{y_v}.quotaLimitMessage?.resetTimestamp||"",'
+            f'quotaRefilled:!!{y_v}.quotaLimitMessage?.quotaRefilled,'
+            f'errorCode:{k_v}?.errorCode||429,email:{p_v}?.email||""}})}}catch(_){{}}}}}},'
+            f'[{y_v}?.kind,{b_v},{g_v},{l_v}])'
+        )
+        if orig_eff in patched[m.start() : m.end()]:
+            patched = patched[: m.start()] + m.group(0).replace(orig_eff, new_eff, 1) + patched[m.end() :]
+            changed = True
+    else:
+        print(f"[web-patch] WARNING: trajectory quota error hook matched {len(jlc_matches)} times; skipping.", file=sys.stderr)
+
+    if changed:
+        print("[web-patch] Patched Quota Telemetry & Exhaustion hooks in main.js")
+    return patched, changed
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1345,6 +1432,7 @@ def patch_main(file_path):
         _patch_voice_audio_worklet_blob,
         _patch_voice_abort_error_message,
         _patch_voice_left_home_race,
+        _inject_quota_telemetry,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

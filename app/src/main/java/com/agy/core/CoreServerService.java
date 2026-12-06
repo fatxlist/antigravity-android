@@ -82,6 +82,7 @@ public final class CoreServerService extends Service {
         supervisor.start();
 
         Thread observerInit = new Thread(() -> {
+            com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this);
             if (destroyed) {
                 return;
             }

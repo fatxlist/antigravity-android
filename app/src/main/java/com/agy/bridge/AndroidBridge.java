@@ -354,6 +354,9 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return false;
         }
+        if (AgentNotifications.isAppInForeground()) {
+            return true;
+        }
         String cleanTitle = title != null ? title.trim() : "";
         if (cleanTitle.isEmpty()) {
             cleanTitle = "Antigravity";
@@ -368,11 +371,17 @@ public final class AndroidBridge {
         String dedupeKey = cleanTitle + "\n" + cleanBody;
         long now = System.currentTimeMillis();
         synchronized (notifyLock) {
-            if (dedupeKey.equals(lastWebNotifyKey) && (now - lastWebNotifyAtMs) < 2000L) {
+            if (dedupeKey.equals(lastWebNotifyKey) && (now - lastWebNotifyAtMs) < 15_000L) {
                 return true;
             }
             lastWebNotifyKey = dedupeKey;
             lastWebNotifyAtMs = now;
+        }
+        if (!isActionableWebAlert(cleanTitle, cleanBody, safeTag)) {
+            String convId = extractUuidFromText(tag);
+            if (!AgentNotifications.tryClaimCompletionSlot(convId, now)) {
+                return true;
+            }
         }
         try {
             JSONObject payload = new JSONObject();
@@ -383,12 +392,35 @@ public final class AndroidBridge {
             payload.put("channel", silent
                     ? NotificationHandler.CHANNEL_SUBAGENTS
                     : NotificationHandler.CHANNEL_ALERTS);
-            payload.put("only_alert_once", silent);
+            payload.put("only_alert_once", true);
             JSONObject resp = getNotificationHandler().handle(payload);
             return resp != null && resp.optBoolean("ok", false);
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    private static boolean isActionableWebAlert(String title, String body, String tag) {
+        String joined = (title + " " + body + " " + tag).toLowerCase(java.util.Locale.US);
+        return joined.contains("approval")
+                || joined.contains("permission")
+                || joined.contains("input")
+                || joined.contains("question")
+                || joined.contains("waiting")
+                || joined.contains("attention")
+                || joined.contains("error")
+                || joined.contains("failed")
+                || joined.contains("quota");
+    }
+
+    private static String extractUuidFromText(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+                .matcher(raw);
+        return m.find() ? m.group(1) : "";
     }
 
     private NotificationHandler getNotificationHandler() {
@@ -518,12 +550,35 @@ public final class AndroidBridge {
     /** Marks the active or specified saved account as temporarily quota-limited. */
     @JavascriptInterface
     public String markAccountQuotaLimited(String token, String accountId, long cooldownMs, String errorCode) {
+        return markAccountQuotaLimitedWithLabel(token, accountId, cooldownMs, errorCode, "");
+    }
+
+    /** Marks the active or specified saved account as temporarily quota-limited with an optional model label. */
+    @JavascriptInterface
+    public String markAccountQuotaLimitedWithLabel(String token, String accountId, long cooldownMs,
+                                                   String errorCode, String label) {
         if (!matchesNativeBridgeToken(token)) {
             return "[]";
         }
-        long clamped = Math.max(0L, Math.min(24L * 60L * 60L * 1000L, cooldownMs));
+        long clamped = Math.max(0L, Math.min(AccountVaultStore.MAX_COOLDOWN_MS, cooldownMs));
         return AccountVaultStore.markAccountQuotaStatus(
-                appContext, accountId, System.currentTimeMillis() + clamped, errorCode);
+                appContext, accountId, System.currentTimeMillis() + clamped, errorCode, label);
+    }
+
+    @JavascriptInterface
+    public boolean isQuotaResetNotifyEnabled(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return true;
+        }
+        return com.agy.oauth.QuotaResetNotifier.isEnabled(appContext);
+    }
+
+    @JavascriptInterface
+    public boolean setQuotaResetNotifyEnabled(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.oauth.QuotaResetNotifier.setEnabled(appContext, enabled);
     }
 
     /** Returns JSON of the best healthy non-active saved account, or "{}". */

@@ -21,6 +21,7 @@ var STORAGE_KEYS = {
   coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   sidecarsEnabled: 'ag_enable_sidecars',
   oledBlack: 'ag_oled_black',
+  reduceAnimations: 'ag_reduce_animations',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -156,6 +157,19 @@ function setEnterNewlineDesktopState(enabled) {
   return next;
 }
 
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
+  }
+  return next;
+}
+
 function getOledBlackState() {
   var stored = readStorage(STORAGE_KEYS.oledBlack);
   if (stored === 'false') return false;
@@ -182,6 +196,19 @@ function setOledBlackState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
   }
   return next;
 }
@@ -243,6 +270,19 @@ function setSidecarsEnabledState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
   }
   return next;
 }
@@ -2154,6 +2194,10 @@ function syncDrawerState() {
   if (oledBtn && typeof getOledBlackState === 'function') {
     oledBtn.setAttribute('aria-checked', getOledBlackState() ? 'true' : 'false');
   }
+  var reduceAnimBtn = doc.getElementById('ag-mb-toggle-reduce-anim');
+  if (reduceAnimBtn && typeof getReduceAnimationsState === 'function') {
+    reduceAnimBtn.setAttribute('aria-checked', getReduceAnimationsState() ? 'true' : 'false');
+  }
   var langSelect = doc.getElementById('ag-mb-select-lang');
   if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
     langSelect.value = global.__agI18n.getLocale();
@@ -2327,6 +2371,16 @@ function buildAndroidToolsCard(onActionDone) {
     function (next) {
       var saved = setOledBlackState(next);
       showBridgeToast(saved ? 'AMOLED Pure Black enabled' : 'AMOLED Pure Black disabled');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-reduce-anim',
+    'Reduce Animations',
+    'Disable shimmer, pulse, and spinner animations to save battery',
+    function (next) {
+      var saved = setReduceAnimationsState(next);
+      showBridgeToast(saved ? 'Animations reduced' : 'Animations enabled');
     }
   ));
 

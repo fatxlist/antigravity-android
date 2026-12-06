@@ -199,11 +199,11 @@ class TestDaemonExecutor(unittest.TestCase):
             [{"text": "Check 'single' and \"double\" quotes + `backticks`"}],
         )
 
-        # Verify persisted task state
+        # Verify persisted task state (successful ConnectRPC dispatch skips redundant daemon start/done notifications)
         saved = executor.load_tasks()
         self.assertEqual(saved[0]["last_run_status"], "success")
         self.assertEqual(saved[0]["last_cascade_id"], "cascade-test-999")
-        self.assertGreaterEqual(mock_notify.call_count, 2)
+        self.assertEqual(mock_notify.call_count, 0)
 
     def test_connectrpc_reuses_existing_conversation_id(self):
         self._write_core_state(ready=True, csrf="csrf-existing")
@@ -248,7 +248,7 @@ class TestDaemonExecutor(unittest.TestCase):
 
         # Must never create pwn_marker and must never invoke shell=True for prompt tasks
         self.assertFalse(os.path.exists(pwn_marker))
-        self.assertGreaterEqual(len(subprocess_calls), 3)
+        self.assertGreaterEqual(len(subprocess_calls), 2)
         for cmd, kwargs in subprocess_calls:
             self.assertIsInstance(cmd, list, "Fallback notification must use safe argv list, not shell string")
             self.assertFalse(kwargs.get("shell", False), "Prompt fallback must never use shell=True")

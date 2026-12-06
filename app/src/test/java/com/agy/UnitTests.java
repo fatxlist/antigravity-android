@@ -890,6 +890,15 @@ public final class UnitTests {
         check("visible chat suppresses headsUp", posted.size() == 1 && "chat-open:false".equals(posted.get(0)));
         q.enqueue(new AgentCompletionQueue.Entry("chat-bg", 2000L, true));
         check("background chat posts headsUp", posted.size() == 2 && "chat-bg:true".equals(posted.get(1)));
+
+        // 4. Cross-source completion deduplication
+        com.agy.bridge.AgentNotifications.resetCompletionDedupeForTest();
+        check("first completion claim succeeds",
+                com.agy.bridge.AgentNotifications.tryClaimCompletionSlot("conv-dedupe-1", 50_000L));
+        check("duplicate completion within 45s suppressed",
+                !com.agy.bridge.AgentNotifications.tryClaimCompletionSlot("conv-dedupe-1", 60_000L));
+        check("completion after 45s window allowed",
+                com.agy.bridge.AgentNotifications.tryClaimCompletionSlot("conv-dedupe-1", 100_000L));
     }
 
     private static void testPhase5MultiAccountAndBackup() throws Exception {
@@ -1467,6 +1476,30 @@ public final class UnitTests {
                             .put("resetAtMs", now - 1000L))));
             check("expired resetAtMs recovers computeEffectiveRemaining to 1.0",
                     Math.abs(AccountVaultStore.computeEffectiveRemaining(fakeItem, now) - 1.0) < 1e-6);
+
+            // Fresh "summary" snapshot must not be overwritten by "models" snapshot
+            File qTok = new File(tmpDir, "q_tok.json");
+            File qVault = new File(tmpDir, "q_vault.json");
+            Files.write(qTok.toPath(), "{\"token\":{\"refresh_token\":\"rt-q\"}}".getBytes(StandardCharsets.UTF_8));
+            AccountVaultStore.syncCurrentAccount(qTok, qVault, "{\"email\":\"q@example.com\",\"name\":\"Q\"}");
+            JSONObject sumSnap = new JSONObject().put("source", "summary").put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "5h limit").put("remainingFraction", 0.0)
+                            .put("resetAtMs", now + 60_000L)));
+            check("summary snapshot saved",
+                    AccountVaultStore.updateQuotaSnapshot(qTok, qVault, "", sumSnap.toString()));
+            JSONObject modSnap = new JSONObject().put("source", "models").put("buckets", new JSONArray()
+                    .put(new JSONObject().put("label", "Models quota").put("remainingFraction", 0.5)
+                            .put("resetAtMs", now + 60_000L)));
+            check("models snapshot does not overwrite fresh summary",
+                    !AccountVaultStore.updateQuotaSnapshot(qTok, qVault, "", modSnap.toString()));
+            check("findNextQuotaResetAtMs returns armed reset",
+                    AccountVaultStore.findNextQuotaResetAtMs(qVault, now) == now + 60_000L);
+            java.util.List<AccountVaultStore.ResetDue> due1 =
+                    AccountVaultStore.collectDueQuotaResets(qVault, now + 65_000L);
+            check("collectDueQuotaResets emits once", due1.size() == 1 && "q@example.com".equals(due1.get(0).email));
+            java.util.List<AccountVaultStore.ResetDue> due2 =
+                    AccountVaultStore.collectDueQuotaResets(qVault, now + 70_000L);
+            check("collectDueQuotaResets deduplicates", due2.isEmpty());
 
             // 2. ProjectFolderDeleter allowlist/denylist + no-follow symlink safety
             File filesDir = new File(tmpDir, "app_files");

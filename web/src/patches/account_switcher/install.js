@@ -9,11 +9,15 @@ var global = typeof window !== 'undefined' ? window : this;
 
 if (!global.__agAccountSwitcher) {
   var lastSyncedSignature = '';
+  var lastOutgoingProfile = null;
   var lastQuotaSignature = '';
   var lastQuotaSentAtMs = 0;
+  var lastSummarySentAtMs = 0;
+  var SUMMARY_FRESH_MS = 10 * 60 * 1000;
   var ACCOUNTS_EVENT = 'ag:accounts-updated';
   var AUTO_FAILOVER_KEY = 'ag_auto_account_failover';
   var AUTO_FAILOVER_HIST_KEY = 'ag_auto_failover_history';
+  var HANDLED_QUOTA_ERR_KEY = 'ag_handled_quota_errors';
   var AUTO_FAILOVER_COOLDOWN_MS = 45 * 1000;
   var AUTO_FAILOVER_WINDOW_MS = 5 * 60 * 1000;
   var AUTO_FAILOVER_MAX_PER_WINDOW = 3;
@@ -22,6 +26,24 @@ if (!global.__agAccountSwitcher) {
   var autoFailoverInFlight = false;
   var autoFailoverTimer = 0;
   var memFailoverHistory = [];
+  var memHandledErrors = [];
+  var activeTrajectories = typeof Map === 'function' ? new Map() : null;
+  var lastUserTurnAtMs = 0;
+
+  try {
+    if (global.document && typeof global.document.addEventListener === 'function') {
+      global.document.addEventListener('keydown', function (ev) {
+        if (ev && ev.key === 'Enter' && !ev.shiftKey) lastUserTurnAtMs = Date.now();
+      }, true);
+      global.document.addEventListener('click', function (ev) {
+        var t = ev && ev.target;
+        var btn = t && t.closest ? t.closest('button') : null;
+        if (btn && btn.closest && btn.closest('[data-agent-composer-root], [data-testid="agent-input-box"]')) {
+          lastUserTurnAtMs = Date.now();
+        }
+      }, true);
+    }
+  } catch (_) {}
 
   function isAutoFailoverEnabled() {
     try {
@@ -117,11 +139,34 @@ if (!global.__agAccountSwitcher) {
       var parsed = Date.parse(trimmed);
       return isFinite(parsed) && parsed > 0 ? parsed : 0;
     }
-    if (typeof rawReset === 'object' && rawReset.seconds !== undefined) {
-      var secs = Number(rawReset.seconds);
-      if (isFinite(secs) && secs > 0) return Math.floor(secs * 1000);
+    if (typeof rawReset === 'object') {
+      if (typeof rawReset.getTime === 'function') {
+        var dt = rawReset.getTime();
+        return isFinite(dt) && dt > 0 ? Math.floor(dt) : 0;
+      }
+      if (rawReset.seconds !== undefined) {
+        var secs = Number(rawReset.seconds);
+        if (isFinite(secs) && secs > 0) return Math.floor(secs * 1000);
+      }
     }
     return 0;
+  }
+
+  function formatWindowLabel(win, groupName) {
+    var w = String(win || '').trim();
+    var g = String(groupName || '').trim();
+    var wPretty = '';
+    if (w) {
+      var m = w.match(/^(\d+)([a-zA-Z]+)$/);
+      if (m) wPretty = m[1] + m[2].toLowerCase() + ' limit';
+      else if (/^daily$/i.test(w)) wPretty = 'Daily limit';
+      else if (/^weekly$/i.test(w)) wPretty = 'Weekly limit';
+      else wPretty = w;
+    }
+    if (g && wPretty && g.toLowerCase() !== wPretty.toLowerCase()) {
+      return g + ' · ' + wPretty;
+    }
+    return g || wPretty || 'Quota';
   }
 
   function readBucketFraction(bucket) {
@@ -136,7 +181,7 @@ if (!global.__agAccountSwitcher) {
     return -1;
   }
 
-  function extractQuotaSnapshot(payload) {
+  function extractQuotaSnapshot(payload, sourceHint) {
     if (!payload || typeof payload !== 'object') return null;
     var root = payload.response || payload.userStatus || payload;
     if (!root || typeof root !== 'object') return null;
@@ -145,21 +190,26 @@ if (!global.__agAccountSwitcher) {
     var nowMs = Date.now();
     var minFrac = 2;
     var earliestReset = 0;
+    var detectedSource = sourceHint ? String(sourceHint) : '';
 
     if (Array.isArray(root.groups)) {
-      for (var i = 0; i < root.groups.length && buckets.length < 6; i++) {
+      if (!detectedSource) detectedSource = 'summary';
+      for (var i = 0; i < root.groups.length && buckets.length < 8; i++) {
         var grp = root.groups[i];
         if (!grp || typeof grp !== 'object') continue;
         var grpBuckets = Array.isArray(grp.buckets) ? grp.buckets : [];
-        for (var j = 0; j < grpBuckets.length && buckets.length < 6; j++) {
+        for (var j = 0; j < grpBuckets.length && buckets.length < 8; j++) {
           var b = grpBuckets[j];
+          if (!b || b.disabled === true) continue;
           var rem = readBucketFraction(b);
           if (rem < 0) continue;
           var win = b.window ? String(b.window).trim() : '';
-          var lbl = String(b.displayName || grp.displayName || win || 'Quota').trim();
+          var lbl = b.displayName
+            ? (grp.displayName && grp.displayName !== b.displayName ? (grp.displayName + ' · ' + b.displayName) : String(b.displayName))
+            : formatWindowLabel(win, grp.displayName);
           var rAt = parseResetAtMs(b.resetTime || b.resetAtMs);
           buckets.push({
-            label: lbl.slice(0, 64),
+            label: String(lbl || 'Quota').trim().slice(0, 64),
             window: win.slice(0, 32),
             remainingFraction: rem,
             resetAtMs: rAt
@@ -175,28 +225,27 @@ if (!global.__agAccountSwitcher) {
         ? root.cascadeModelConfigData.clientModelConfigs
         : (Array.isArray(root.clientModelConfigs) ? root.clientModelConfigs : null);
       if (mConfigs && mConfigs.length > 0) {
-        var cfgMin = 2;
-        var cfgReset = 0;
-        var foundCfg = false;
-        for (var k = 0; k < mConfigs.length; k++) {
+        if (!detectedSource) detectedSource = 'models';
+        var seenKey = {};
+        for (var k = 0; k < mConfigs.length && buckets.length < 4; k++) {
           var cfg = mConfigs[k];
-          var qi = cfg && cfg.quotaInfo;
+          if (!cfg || cfg.disabled === true) continue;
+          var qi = cfg.quotaInfo;
           if (!qi || typeof qi.remainingFraction !== 'number' || !isFinite(qi.remainingFraction)) continue;
           var frac = Math.max(0, Math.min(1, qi.remainingFraction));
           var rt = parseResetAtMs(qi.resetTime);
-          foundCfg = true;
-          if (frac < cfgMin) cfgMin = frac;
-          if (rt > nowMs && (cfgReset === 0 || rt < cfgReset)) cfgReset = rt;
-        }
-        if (foundCfg) {
+          var dedupeKey = Math.round(frac * 100) + ':' + rt;
+          if (seenKey[dedupeKey]) continue;
+          seenKey[dedupeKey] = true;
+          var mLabel = String(cfg.label || 'Models quota').trim();
           buckets.push({
-            label: 'Models quota',
+            label: mLabel.slice(0, 64),
             window: '',
-            remainingFraction: cfgMin,
-            resetAtMs: cfgReset
+            remainingFraction: frac,
+            resetAtMs: rt
           });
-          minFrac = cfgMin;
-          earliestReset = cfgReset;
+          if (frac < minFrac) minFrac = frac;
+          if (rt > nowMs && (earliestReset === 0 || rt < earliestReset)) earliestReset = rt;
         }
       }
     }
@@ -206,6 +255,7 @@ if (!global.__agAccountSwitcher) {
       updatedAtMs: nowMs,
       minRemainingFraction: minFrac > 1 ? 1 : minFrac,
       earliestResetAtMs: earliestReset,
+      source: detectedSource,
       buckets: buckets
     };
   }
@@ -227,23 +277,26 @@ if (!global.__agAccountSwitcher) {
     return '#f87171';
   }
 
-  function reportModelQuota(payload) {
+  function reportModelQuota(payload, sourceHint) {
     try {
-      var snap = extractQuotaSnapshot(payload);
+      var snap = extractQuotaSnapshot(payload, sourceHint);
       if (!snap) return false;
-      var coreSig = JSON.stringify({ b: snap.buckets, m: snap.minRemainingFraction, r: snap.earliestResetAtMs });
       var now = Date.now();
-      if (coreSig === lastQuotaSignature && (now - lastQuotaSentAtMs) < 5000) {
+      if (snap.source === 'models' && lastSummarySentAtMs > 0
+          && (now - lastSummarySentAtMs) < SUMMARY_FRESH_MS
+          && snap.minRemainingFraction > 0.001) {
         return false;
       }
-      if (coreSig !== lastQuotaSignature && (now - lastQuotaSentAtMs) < 1200 && lastQuotaSentAtMs > 0) {
-        // Still allow updated values after 1.2s without flooding JNI
+      var coreSig = JSON.stringify({ b: snap.buckets, m: snap.minRemainingFraction, r: snap.earliestResetAtMs, s: snap.source });
+      if (coreSig === lastQuotaSignature && (now - lastQuotaSentAtMs) < 5000) {
+        return false;
       }
       var bridge = getBridge();
       var tok = getBridgeToken();
       if (!bridge || !tok || typeof bridge.saveAccountQuotaSnapshot !== 'function') return false;
       lastQuotaSignature = coreSig;
       lastQuotaSentAtMs = now;
+      if (snap.source === 'summary') lastSummarySentAtMs = now;
       if (bridge.saveAccountQuotaSnapshot(tok, JSON.stringify(snap))) {
         emitAccountsUpdated();
         return true;
@@ -311,13 +364,15 @@ if (!global.__agAccountSwitcher) {
     var bridge = getBridge();
     if (!bridge || typeof bridge.syncCurrentAccount !== 'function') return [];
     var payload = buildProfilePayload(userStatus, authContext);
+    lastOutgoingProfile = payload;
     var sig = JSON.stringify(payload);
     if (sig === lastSyncedSignature) {
+      reportModelQuota(userStatus, 'models');
       return readSavedAccounts();
     }
     lastSyncedSignature = sig;
     var updated = parseJsonArray(bridge.syncCurrentAccount(getBridgeToken(), sig));
-    reportModelQuota(userStatus);
+    reportModelQuota(userStatus, 'models');
     emitAccountsUpdated();
     return updated;
   }
@@ -448,6 +503,17 @@ if (!global.__agAccountSwitcher) {
     var autoFailover = _afState[0];
     var setAutoFailover = _afState[1];
 
+    var _qrState = useState(function () {
+      var bridge = getBridge();
+      var tok = getBridgeToken();
+      if (bridge && tok && typeof bridge.isQuotaResetNotifyEnabled === 'function') {
+        try { return bridge.isQuotaResetNotifyEnabled(tok) !== false; } catch (_) {}
+      }
+      return true;
+    });
+    var quotaResetNotify = _qrState[0];
+    var setQuotaResetNotify = _qrState[1];
+
     useEffect(function () {
       if (deps.userStatus && deps.userStatus.email) {
         var authCtx = deps.authState && deps.authState.context ? deps.authState.context : null;
@@ -459,14 +525,21 @@ if (!global.__agAccountSwitcher) {
         setAccounts(readSavedAccounts());
         setAutoFailover(isAutoFailoverEnabled());
       }
+      var timerId = typeof global.setInterval === 'function'
+        ? global.setInterval(function () { setAccounts(readSavedAccounts()); }, 60000)
+        : 0;
       if (typeof global.addEventListener === 'function') {
         global.addEventListener(ACCOUNTS_EVENT, onUpdated);
         return function () {
+          if (timerId && typeof global.clearInterval === 'function') global.clearInterval(timerId);
           if (typeof global.removeEventListener === 'function') {
             global.removeEventListener(ACCOUNTS_EVENT, onUpdated);
           }
         };
       }
+      return function () {
+        if (timerId && typeof global.clearInterval === 'function') global.clearInterval(timerId);
+      };
     }, [deps.userStatus && deps.userStatus.email, deps.userStatus && deps.userStatus.userTier && deps.userStatus.userTier.description]);
 
     var isRc = Boolean(deps.isRemoteControl);
@@ -507,6 +580,7 @@ if (!global.__agAccountSwitcher) {
           }, 'Best available'));
         }
         if (acc.healthy === false) {
+          var cdTxt = formatResetCountdown(acc.quotaLimitedUntilMs || (acc.quotaSnapshot && acc.quotaSnapshot.earliestResetAtMs) || 0);
           actions.push(React.createElement('span', {
             key: 'quota-badge',
             style: {
@@ -517,7 +591,7 @@ if (!global.__agAccountSwitcher) {
               background: 'rgba(245,158,11,0.18)',
               color: '#fbbf24'
             }
-          }, 'Cooldown'));
+          }, cdTxt ? ('Cooldown · ' + cdTxt) : 'Cooldown'));
         }
         actions.push(React.createElement(BI, {
           key: 'switch-btn',
@@ -546,7 +620,7 @@ if (!global.__agAccountSwitcher) {
       if (qSnap && ((Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0) ||
           (typeof qSnap.effectiveRemaining === 'number' && qSnap.effectiveRemaining >= 0))) {
         var bucketList = (Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0)
-          ? qSnap.buckets.slice(0, 3)
+          ? qSnap.buckets.slice(0, 4)
           : [{ label: 'Quota', remainingFraction: qSnap.effectiveRemaining, resetAtMs: qSnap.earliestResetAtMs || 0 }];
         var barNodes = bucketList.map(function (b, idx) {
           var pct = Math.round(Math.max(0, Math.min(1, b.remainingFraction || 0)) * 100);
@@ -644,6 +718,26 @@ if (!global.__agAccountSwitcher) {
       }, autoFailover ? 'On' : 'Off')
     }));
 
+    rows.push(React.createElement(OU, {
+      key: 'quota-reset-notify-toggle',
+      label: 'Quota reset notifications',
+      description: 'Notify when an exhausted account’s quota refreshes.',
+      rightElement: React.createElement(BI, {
+        variant: quotaResetNotify ? 'primary' : 'secondary',
+        size: 'sm',
+        disabled: isRc,
+        onClick: function () {
+          var next = !quotaResetNotify;
+          var bridge = getBridge();
+          var tok = getBridgeToken();
+          if (bridge && tok && typeof bridge.setQuotaResetNotifyEnabled === 'function') {
+            try { bridge.setQuotaResetNotifyEnabled(tok, next); } catch (_) {}
+          }
+          setQuotaResetNotify(next);
+        }
+      }, quotaResetNotify ? 'On' : 'Off')
+    }));
+
     return React.createElement(PU, { title: props.sectionTitle || 'Saved Accounts' },
       React.createElement(NU, null, rows)
     );
@@ -686,9 +780,15 @@ if (!global.__agAccountSwitcher) {
       btn.onclick = function () {
         btn.disabled = true;
         btn.textContent = 'Switching...';
+        if (typeof global.__agClearBootAuthCache === 'function') {
+          try { global.__agClearBootAuthCache(); } catch (_) {}
+        }
+        lastSyncedSignature = '';
+        lastQuotaSignature = '';
         var bridge = getBridge();
         if (bridge && typeof bridge.switchSavedAccount === 'function') {
-          var res = JSON.parse(String(bridge.switchSavedAccount(getBridgeToken(), alt.id, '{}') || '{}'));
+          var res = JSON.parse(String(bridge.switchSavedAccount(
+            getBridgeToken(), alt.id, JSON.stringify(lastOutgoingProfile || {})) || '{}'));
           if (res && res.ok && typeof bridge.restartCoreForAccountSwitch === 'function') {
             bridge.restartCoreForAccountSwitch(getBridgeToken());
           }
@@ -740,10 +840,16 @@ if (!global.__agAccountSwitcher) {
         }
         if (banner.parentNode) banner.parentNode.removeChild(banner);
         recordAutoFailover(Date.now());
+        if (typeof global.__agClearBootAuthCache === 'function') {
+          try { global.__agClearBootAuthCache(); } catch (_) {}
+        }
+        lastSyncedSignature = '';
+        lastQuotaSignature = '';
         try {
           var bridge = getBridge();
           if (bridge && typeof bridge.switchSavedAccount === 'function') {
-            var res = JSON.parse(String(bridge.switchSavedAccount(getBridgeToken(), alt.id, '{}') || '{}'));
+            var res = JSON.parse(String(bridge.switchSavedAccount(
+              getBridgeToken(), alt.id, JSON.stringify(lastOutgoingProfile || {})) || '{}'));
             if (res && res.ok && typeof bridge.restartCoreForAccountSwitch === 'function') {
               bridge.restartCoreForAccountSwitch(getBridgeToken());
             }
@@ -788,16 +894,138 @@ if (!global.__agAccountSwitcher) {
     }
   }
 
+  function showQuotaExhaustedNotice(resetAtMs, modelName) {
+    try {
+      var doc = global.document;
+      if (!doc || !doc.body) return;
+      var existing = doc.getElementById('ag-quota-banner');
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      var banner = doc.createElement('div');
+      banner.id = 'ag-quota-banner';
+      banner.style.cssText =
+        'position:fixed;top:max(14px, var(--agy-inset-top, 14px));left:50%;transform:translateX(-50%);' +
+        'z-index:2147483006;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;' +
+        'background:rgba(24,24,27,0.95);color:#f8fafc;border:1px solid rgba(248,113,113,0.45);' +
+        'box-shadow:0 8px 24px rgba(0,0,0,0.4);font:500 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:92vw;';
+      var cd = formatResetCountdown(resetAtMs);
+      var lbl = doc.createElement('span');
+      lbl.textContent = (modelName ? (modelName + ': ') : '') + 'Quota exhausted' + (cd ? (' · ' + cd) : '') + ' · No other healthy account';
+      lbl.style.color = '#fca5a5';
+      var closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '×';
+      closeBtn.style.cssText = 'border:0;background:transparent;color:#94a3b8;font-size:15px;cursor:pointer;padding:0 4px;';
+      closeBtn.onclick = function () {
+        if (banner.parentNode) banner.parentNode.removeChild(banner);
+      };
+      banner.appendChild(lbl);
+      banner.appendChild(closeBtn);
+      doc.body.appendChild(banner);
+    } catch (_) {}
+  }
+
+  function hasHandledQuotaError(key) {
+    var list = memHandledErrors;
+    try {
+      if (global.localStorage) {
+        var raw = global.localStorage.getItem(HANDLED_QUOTA_ERR_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) list = parsed;
+        }
+      }
+    } catch (_) {}
+    memHandledErrors = list;
+    return list.indexOf(key) !== -1;
+  }
+
+  function markHandledQuotaError(key) {
+    var list = memHandledErrors.slice();
+    if (list.indexOf(key) !== -1) return;
+    list.push(key);
+    if (list.length > 32) list = list.slice(list.length - 32);
+    memHandledErrors = list;
+    try {
+      if (global.localStorage) {
+        global.localStorage.setItem(HANDLED_QUOTA_ERR_KEY, JSON.stringify(list));
+      }
+    } catch (_) {}
+  }
+
+  global.__agMarkActiveTrajectory = function (trajectoryId) {
+    if (!trajectoryId || !activeTrajectories) return;
+    activeTrajectories.set(String(trajectoryId), Date.now());
+    if (activeTrajectories.size > 64) {
+      activeTrajectories.delete(activeTrajectories.keys().next().value);
+    }
+  };
+
+  global.__agOnTrajectoryQuotaError = function (info) {
+    try {
+      if (!info || info.quotaRefilled) return;
+      var now = Date.now();
+      var resetAtMs = parseResetAtMs(info.resetTimestamp);
+      if (resetAtMs > 0 && resetAtMs <= now) return;
+      var key = [
+        String(info.email || '').toLowerCase(),
+        String(info.trajectoryId || ''),
+        String(info.stepIndex || ''),
+        String(resetAtMs || info.kind || '')
+      ].join('|');
+      if (hasHandledQuotaError(key)) return;
+      markHandledQuotaError(key);
+
+      var retryAfterMs = resetAtMs > now ? (resetAtMs - now) : 0;
+      var tid = info.trajectoryId ? String(info.trajectoryId) : '';
+      var isLive = Boolean((tid && activeTrajectories && activeTrajectories.has(tid))
+        || (lastUserTurnAtMs > 0 && (now - lastUserTurnAtMs) < 15 * 60 * 1000));
+
+      if (isLive) {
+        global.__agQuotaDetected({
+          code: info.kind || 'resource_exhausted',
+          modelName: info.modelName || '',
+          resetAtMs: resetAtMs,
+          retryAfterMs: retryAfterMs
+        });
+        return;
+      }
+
+      var bridge = getBridge();
+      var tok = getBridgeToken();
+      if (!bridge || !tok) return;
+      var cooldownMs = retryAfterMs > 0 ? retryAfterMs : (15 * 60 * 1000);
+      if (typeof bridge.markAccountQuotaLimitedWithLabel === 'function') {
+        bridge.markAccountQuotaLimitedWithLabel(tok, '', cooldownMs, String(info.kind || 'quota_exceeded'), String(info.modelName || ''));
+        emitAccountsUpdated();
+      } else if (typeof bridge.markAccountQuotaLimited === 'function') {
+        bridge.markAccountQuotaLimited(tok, '', cooldownMs, String(info.kind || 'quota_exceeded'));
+        emitAccountsUpdated();
+      }
+      if (typeof bridge.getRecommendedSwitchAccount === 'function') {
+        var alt = JSON.parse(String(bridge.getRecommendedSwitchAccount(tok) || '{}'));
+        if (alt && alt.id) showQuotaSwitchBanner(alt);
+      }
+    } catch (_) {}
+  };
+
   global.__agQuotaDetected = function (info) {
     try {
       var bridge = getBridge();
       var tok = getBridgeToken();
       if (!bridge || !tok) return;
+      var now = Date.now();
       var code = info && info.code ? String(info.code) : 'resource_exhausted';
-      var cooldownMs = (info && typeof info.retryAfterMs === 'number' && info.retryAfterMs > 0)
-        ? info.retryAfterMs
-        : (15 * 60 * 1000);
-      if (typeof bridge.markAccountQuotaLimited === 'function') {
+      var modelName = info && info.modelName ? String(info.modelName) : '';
+      var resetAtMs = info && typeof info.resetAtMs === 'number' && info.resetAtMs > now ? info.resetAtMs : 0;
+      var cooldownMs = resetAtMs > now
+        ? (resetAtMs - now)
+        : ((info && typeof info.retryAfterMs === 'number' && info.retryAfterMs > 0)
+          ? info.retryAfterMs
+          : (15 * 60 * 1000));
+      if (typeof bridge.markAccountQuotaLimitedWithLabel === 'function') {
+        bridge.markAccountQuotaLimitedWithLabel(tok, '', cooldownMs, code, modelName);
+        emitAccountsUpdated();
+      } else if (typeof bridge.markAccountQuotaLimited === 'function') {
         bridge.markAccountQuotaLimited(tok, '', cooldownMs, code);
         emitAccountsUpdated();
       }
@@ -814,6 +1042,8 @@ if (!global.__agAccountSwitcher) {
           } else {
             showQuotaSwitchBanner(alt);
           }
+        } else {
+          showQuotaExhaustedNotice(resetAtMs || (now + cooldownMs), modelName);
         }
       }
     } catch (_) {}

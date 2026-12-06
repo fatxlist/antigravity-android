@@ -10,11 +10,17 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Log;
 
+import com.agy.bridge.AgentNotifications;
 import com.agy.core.ApprovalActionReceiver;
 import com.agy.util.HostActivityResolver;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Handles native Android notifications (title, message, progress, channels, cancel),
@@ -29,6 +35,9 @@ public final class NotificationHandler {
     public static final String CHANNEL_SUBAGENTS = "agy_subagents";
 
     private static final String DEFAULT_REPLY_LABEL = "Reason / feedback...";
+    private static final long POST_DEDUPE_MS = 15_000L;
+    private static final int MAX_RECENT_POSTS = 64;
+    private static final Map<String, Long> RECENT_POSTS = new LinkedHashMap<>();
 
     private final Context context;
     private final NotificationManager manager;
@@ -242,12 +251,38 @@ public final class NotificationHandler {
             if (!isKnownChannel(channel)) {
                 channel = defaultChannel;
             }
-            boolean onlyAlertOnce = payload.optBoolean("only_alert_once", false);
+            boolean onlyAlertOnce = payload.optBoolean("only_alert_once", !isToolApproval);
             String requestId = payload.optString("request_id", "").trim();
             String callbackUrl = payload.optString("callback_url", "").trim();
             String cascadeId = payload.optString("cascade_id", "").trim();
             String interactionId = payload.optString("interaction_id", "").trim();
             String subagentId = payload.optString("subagent_id", "").trim();
+
+            if (tag.startsWith("agy_turn_")) {
+                String lowerTitle = title.toLowerCase(Locale.US);
+                boolean isInputNeeded = lowerTitle.contains("input")
+                        || lowerTitle.contains("question")
+                        || lowerTitle.contains("approval");
+                if (AgentNotifications.isAppInForeground()) {
+                    resp.put("ok", true);
+                    resp.put("suppressed", true);
+                    resp.put("reason", "foreground");
+                    return resp;
+                }
+                if (!isInputNeeded && !AgentNotifications.tryClaimCompletionSlot(cascadeId, System.currentTimeMillis())) {
+                    resp.put("ok", true);
+                    resp.put("suppressed", true);
+                    resp.put("reason", "duplicate_completion");
+                    return resp;
+                }
+            }
+
+            if (!isToolApproval && !allowRecentPost(tag + "\n" + title + "\n" + message, System.currentTimeMillis())) {
+                resp.put("ok", true);
+                resp.put("suppressed", true);
+                resp.put("reason", "deduped");
+                return resp;
+            }
 
             if (manager == null) {
                 resp.put("ok", false);
@@ -410,6 +445,28 @@ public final class NotificationHandler {
         } catch (Exception ignored) {
         }
         return actions;
+    }
+
+    private static boolean allowRecentPost(String key, long nowMs) {
+        synchronized (RECENT_POSTS) {
+            Iterator<Map.Entry<String, Long>> it = RECENT_POSTS.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Long> e = it.next();
+                long ts = e.getValue() != null ? e.getValue() : 0L;
+                if (nowMs - ts > POST_DEDUPE_MS || ts > nowMs + 60_000L) {
+                    it.remove();
+                }
+            }
+            Long prev = RECENT_POSTS.get(key);
+            if (prev != null && (nowMs - prev) < POST_DEDUPE_MS) {
+                return false;
+            }
+            RECENT_POSTS.put(key, nowMs);
+            while (RECENT_POSTS.size() > MAX_RECENT_POSTS) {
+                RECENT_POSTS.remove(RECENT_POSTS.keySet().iterator().next());
+            }
+            return true;
+        }
     }
 
     private static boolean isKnownChannel(String channel) {

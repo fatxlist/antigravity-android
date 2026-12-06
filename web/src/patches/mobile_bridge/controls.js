@@ -199,6 +199,10 @@ function syncDrawerState() {
   if (oledBtn && typeof getOledBlackState === 'function') {
     oledBtn.setAttribute('aria-checked', getOledBlackState() ? 'true' : 'false');
   }
+  var reduceAnimBtn = doc.getElementById('ag-mb-toggle-reduce-anim');
+  if (reduceAnimBtn && typeof getReduceAnimationsState === 'function') {
+    reduceAnimBtn.setAttribute('aria-checked', getReduceAnimationsState() ? 'true' : 'false');
+  }
   var langSelect = doc.getElementById('ag-mb-select-lang');
   if (langSelect && global.__agI18n && typeof global.__agI18n.getLocale === 'function') {
     langSelect.value = global.__agI18n.getLocale();
@@ -372,6 +376,16 @@ function buildAndroidToolsCard(onActionDone) {
     function (next) {
       var saved = setOledBlackState(next);
       showBridgeToast(saved ? 'AMOLED Pure Black enabled' : 'AMOLED Pure Black disabled');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-reduce-anim',
+    'Reduce Animations',
+    'Disable shimmer, pulse, and spinner animations to save battery',
+    function (next) {
+      var saved = setReduceAnimationsState(next);
+      showBridgeToast(saved ? 'Animations reduced' : 'Animations enabled');
     }
   ));
 

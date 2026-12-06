@@ -67,6 +67,7 @@ public final class ForegroundNotification {
                 .setSmallIcon(icon)
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
                 .build();
     }
 }
