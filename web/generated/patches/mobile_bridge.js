@@ -153,10 +153,10 @@ function getOledBlackState() {
   var android = getAndroid();
   try {
     if (android && typeof android.isOledBlack === 'function') {
-      return android.isOledBlack(getNativeToken()) === true;
+      return android.isOledBlack(getNativeToken()) !== false;
     }
   } catch (_) {}
-  return false;
+  return true;
 }
 
 function setOledBlackState(enabled) {
@@ -244,10 +244,10 @@ function getOledBlackState() {
   var android = getAndroid();
   try {
     if (android && typeof android.isOledBlack === 'function') {
-      return android.isOledBlack(getNativeToken()) === true;
+      return android.isOledBlack(getNativeToken()) !== false;
     }
   } catch (_) {}
-  return false;
+  return true;
 }
 
 function setOledBlackState(enabled) {

@@ -24,7 +24,7 @@ public final class ThemePrefs {
 
     public static boolean loadOledBlack(Context appContext) {
         return appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_OLED_BLACK, false);
+                .getBoolean(KEY_OLED_BLACK, true);
     }
 
     public static void saveOledBlack(Context appContext, boolean enabled) {

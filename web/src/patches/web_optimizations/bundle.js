@@ -347,16 +347,15 @@ function installStyles(documentRef) {
       } catch (_) {}
     }
 
-    var oledEnabled = false;
+    var oledEnabled = true;
     try {
       var oledPref = global.localStorage ? global.localStorage.getItem('ag_oled_black') : null;
-      if (oledPref === 'true') {
-        oledEnabled = true;
-      } else if (oledPref !== 'false'
-          && global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+      if (oledPref === 'false') {
+        oledEnabled = false;
+      } else if (global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
           && typeof global.Android.isOledBlack === 'function'
-          && global.Android.isOledBlack(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) === true) {
-        oledEnabled = true;
+          && global.Android.isOledBlack(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) === false) {
+        oledEnabled = false;
       }
     } catch (_) {}
     applyOledBlack(oledEnabled);

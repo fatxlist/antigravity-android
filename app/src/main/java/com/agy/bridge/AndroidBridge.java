@@ -898,15 +898,15 @@ public final class AndroidBridge {
     @JavascriptInterface
     public boolean isOledBlack(String token) {
         if (!matchesNativeBridgeToken(token)) {
-            return false;
+            return true;
         }
-        return themeBridge != null && themeBridge.isOledBlack();
+        return themeBridge == null || themeBridge.isOledBlack();
     }
 
     @JavascriptInterface
     public boolean setOledBlack(String token, boolean enabled) {
         if (!matchesNativeBridgeToken(token)) {
-            return false;
+            return true;
         }
         return themeBridge != null ? themeBridge.setOledBlack(enabled) : enabled;
     }

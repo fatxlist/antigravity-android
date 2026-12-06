@@ -530,9 +530,9 @@ function createMockDom() {
   document.getElementById('ag-mb-toggle-sidecars').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   const oledToggle = document.getElementById('ag-mb-toggle-oled-black');
   assert.ok(oledToggle, 'AMOLED Pure Black toggle must exist in Android Tools');
-  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black defaults off on main');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black defaults on on pixel10');
   oledToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
-  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black toggle turns on');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black toggle turns off');
   assert.deepEqual(calls.desktop, [true]);
   assert.deepEqual(calls.extraKeys, [true]);
   assert.deepEqual(calls.sidecars, [{ tok: 'tok-secret-123', v: true }]);

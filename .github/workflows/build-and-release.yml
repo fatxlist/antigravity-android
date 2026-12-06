@@ -24,16 +24,16 @@ on:
       target_cpu:
         description: 'Optional ARM64 target CPU for native Rust helper (e.g. cortex-a520 for Pixel 10)'
         required: false
-        default: ''
+        default: 'cortex-a520'
       output_name:
         description: 'Optional output APK filename under dist/ (default: antigravity.apk)'
         required: false
-        default: ''
+        default: 'antigravity-pixel10.apk'
       retention_days:
         description: 'Artifact retention days (workflow_dispatch only)'
         type: number
         required: false
-        default: 7
+        default: 1
 
 permissions:
   contents: write
