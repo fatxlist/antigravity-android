@@ -21,9 +21,11 @@ public final class AppHtmlInjector {
     private static final String READY_SCRIPT = "./generated/patches/startup_ready.js";
     private static final Pattern LOCAL_ASSET_ATTR =
             Pattern.compile("((?:src|href)\\s*=\\s*[\"'])(\\./[^\"'?#]+\\.(?:js|css))([\"'])");
+    private static final Pattern GATEWAY_REWRITE_PATTERN =
+            Pattern.compile("((?:src|href)\\s*=\\s*[\"'])\\./((?:generated/[^\"'?#]+|prism_bundle\\.js|compiled_tailwind\\.css|jetbox\\.css)(?:\\?[^\"']*)?)([\"'])");
     private static final String CSP = "default-src 'self' https: data: blob:; "
-            + "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; "
-            + "style-src 'self' 'unsafe-inline' https:; "
+            + "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: http://127.0.0.1:*; "
+            + "style-src 'self' 'unsafe-inline' https: http://127.0.0.1:*; "
             + "img-src 'self' https: data: blob: http://127.0.0.1:* http://localhost:*; "
             + "font-src 'self' https: data:; "
             + "media-src 'self' https: data: blob:; "
@@ -56,6 +58,21 @@ public final class AppHtmlInjector {
         return out.toString();
     }
 
+    /** Rewrites static JS/CSS asset URLs to loopback HTTP so Chromium HttpCache & V8 code cache persist bytecode. */
+    public static String rewriteLocalAssetsToGateway(String html, int gatewayPort) {
+        if (html == null || html.isEmpty() || gatewayPort <= 0) {
+            return html;
+        }
+        Matcher m = GATEWAY_REWRITE_PATTERN.matcher(html);
+        StringBuffer out = new StringBuffer(html.length() + 512);
+        String base = "http://127.0.0.1:" + gatewayPort + "/assets/";
+        while (m.find()) {
+            m.appendReplacement(out, Matcher.quoteReplacement(m.group(1) + base + m.group(2) + m.group(3)));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
     public static String inject(String html, AndroidBridge bridge, ThemeManager theme) {
         return inject(html, bridge, theme, 0, 0, 0, 0, false, null);
     }
@@ -78,20 +95,37 @@ public final class AppHtmlInjector {
             endpoints.put("core", base);
             endpoints.put("core_http", base);
             endpoints.put("enginePort", bridge.getEnginePort());
-            return injectWithValues(
+            String tok = bridge.getBlobBridgeToken();
+            JSONObject hostFlags = new JSONObject();
+            hostFlags.put("desktopMode", bridge.isDesktopMode());
+            hostFlags.put("extraKeys", bridge.isExtraKeysVisible());
+            hostFlags.put("oledBlack", bridge.isOledBlack(tok));
+            hostFlags.put("sidecarsEnabled", bridge.isSidecarsEnabled(tok));
+            hostFlags.put("coreIdleStopTimeoutMs", bridge.getCoreIdleStopTimeoutMs(tok));
+            hostFlags.put("voiceActive", bridge.isVoiceServiceActive());
+            hostFlags.put("voiceMuted", bridge.isVoiceMuted());
+            hostFlags.put("voiceDictating", bridge.isVoiceDictating());
+            String injected = injectWithValues(
                     html,
                     new JSONObject(bridge.getConfig()),
                     endpoints,
                     bridge.getCsrfToken(),
                     hostTheme,
                     resolvedTheme,
-                    bridge.getBlobBridgeToken(),
+                    tok,
                     topDp,
                     bottomDp,
                     leftDp,
                     rightDp,
                     extraKeysVisible,
                     assetVersion);
+            int idx = injected.indexOf("window.AndroidBridge=window.Android;");
+            if (idx >= 0) {
+                return injected.substring(0, idx)
+                        + "window.__AG_HOST_FLAGS__=" + hostFlags.toString() + ";"
+                        + injected.substring(idx);
+            }
+            return injected;
         } catch (Exception e) {
             Log.w(TAG, "config injection failed", e);
             return html;

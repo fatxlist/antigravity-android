@@ -7,6 +7,8 @@ import os
 import shutil
 import stat
 
+from pack_libraries import strip_elf_copy
+
 def make_exec(p: str):
     mode = os.stat(p).st_mode
     os.chmod(p, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
@@ -36,11 +38,12 @@ def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin
         raise FileNotFoundError(f"Loader not found: {loader_path}")
     dest_loader = os.path.join(dest_bin_dir, "libloader.so")
     shutil.copyfile(loader_path, dest_loader)
+    strip_elf_copy(loader_path, dest_loader)
     make_exec(dest_loader)
     installed.append("libloader.so")
 
     dest_ld = os.path.join(dest_bin_dir, "ld-linux-aarch64.so.1")
-    shutil.copyfile(loader_path, dest_ld)
+    shutil.copyfile(dest_loader, dest_ld)
     make_exec(dest_ld)
     installed.append("ld-linux-aarch64.so.1")
 

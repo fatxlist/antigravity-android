@@ -86,18 +86,28 @@ function writeStorage(key, val) {
   } catch (_) {}
 }
 
+var cachedDesktopMode = null;
+
 function getDesktopModeState() {
+  if (cachedDesktopMode !== null) return cachedDesktopMode;
+  if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.desktopMode === 'boolean') {
+    cachedDesktopMode = global.__AG_HOST_FLAGS__.desktopMode;
+    return cachedDesktopMode;
+  }
   var android = getAndroid();
   try {
     if (android && typeof android.isDesktopMode === 'function') {
-      return !!android.isDesktopMode();
+      cachedDesktopMode = !!android.isDesktopMode();
+      return cachedDesktopMode;
     }
   } catch (_) {}
-  return readStorage(STORAGE_KEYS.desktopMode) === 'true';
+  cachedDesktopMode = readStorage(STORAGE_KEYS.desktopMode) === 'true';
+  return cachedDesktopMode;
 }
 
 function setDesktopModeState(enabled) {
   var next = !!enabled;
+  cachedDesktopMode = next;
   writeStorage(STORAGE_KEYS.desktopMode, next);
   var android = getAndroid();
   try {
@@ -233,36 +243,6 @@ function setSidecarsEnabledState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
-  }
-  return next;
-}
-
-function getOledBlackState() {
-  var stored = readStorage(STORAGE_KEYS.oledBlack);
-  if (stored === 'false') return false;
-  if (stored === 'true') return true;
-  var android = getAndroid();
-  try {
-    if (android && typeof android.isOledBlack === 'function') {
-      return android.isOledBlack(getNativeToken()) === true;
-    }
-  } catch (_) {}
-  return false;
-}
-
-function setOledBlackState(enabled) {
-  var next = !!enabled;
-  writeStorage(STORAGE_KEYS.oledBlack, next ? 'true' : 'false');
-  if (typeof global.__agSetOledBlack === 'function') {
-    global.__agSetOledBlack(next);
-  }
-  var android = getAndroid();
-  try {
-    if (android && typeof android.setOledBlack === 'function') {
-      return !!android.setOledBlack(getNativeToken(), next);
-    }
-  } catch (e) {
-    try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
   }
   return next;
 }
@@ -3340,9 +3320,15 @@ function openConversation(cascadeId) {
 function installMobileBridge() {
   if (state.installed) return;
   state.installed = true;
-  state.voiceServiceActive = isVoiceServiceActiveNative();
-  state.voiceServiceMuted = isVoiceMutedNative();
-  state.dictating = isVoiceDictatingNative();
+  var hf = global.__AG_HOST_FLAGS__;
+  state.voiceServiceActive = (hf && typeof hf.voiceActive === 'boolean') ? hf.voiceActive : isVoiceServiceActiveNative();
+  state.voiceServiceMuted = (hf && typeof hf.voiceMuted === 'boolean') ? hf.voiceMuted : isVoiceMutedNative();
+  state.dictating = (hf && typeof hf.voiceDictating === 'boolean') ? hf.voiceDictating : isVoiceDictatingNative();
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('agy:host-resume', function () {
+      cachedDesktopMode = null;
+    });
+  }
   installVoiceWebSocketHook();
   installMicTrackObserver();
   installMicrophonePermissionShim();

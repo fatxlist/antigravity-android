@@ -2661,3 +2661,62 @@ function createMockDom() {
 
   console.log('test phase 2 auth guard & error capture: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 16. Wave 1: no response clone on 200 OK JSON or streaming RPC + valid OLED CSS
+// ---------------------------------------------------------------------------
+{
+  let cloneCalls = 0;
+  const { windowObj } = createMockDom();
+  windowObj.location = { search: '?port=45157', href: 'https://127.0.0.1:45157/' };
+  windowObj.__agQuotaDetected = () => {};
+  windowObj.Headers = globalThis.Headers;
+  windowObj.TextDecoder = globalThis.TextDecoder;
+  windowObj.TextEncoder = globalThis.TextEncoder;
+  windowObj.ReadableStream = globalThis.ReadableStream;
+  windowObj.Response = globalThis.Response;
+  windowObj.fetch = async (u) => {
+    if (String(u).includes('StreamAgentStateUpdates')) {
+      return new globalThis.Response(
+        new globalThis.ReadableStream({ start(c) { c.enqueue(new Uint8Array([0, 0, 0, 0, 2, 123, 125])); c.close(); } }),
+        { status: 200, headers: { 'content-type': 'application/grpc-web+json' } }
+      );
+    }
+    return {
+      status: 200,
+      ok: true,
+      headers: new globalThis.Headers({ 'content-type': 'application/json' }),
+      clone() { cloneCalls++; return this; },
+      async json() { return { ok: true }; }
+    };
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), windowObj);
+  await windowObj.fetch('https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories');
+  const sr = await windowObj.fetch('https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/StreamAgentStateUpdates');
+  const rdr = sr.body.getReader();
+  while (!(await rdr.read()).done) {}
+  assert.equal(cloneCalls, 0, '200 OK JSON and streaming RPC must not call resp.clone()');
+
+  const webOptSrc = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  assert.ok(!webOptSrc.includes('0 0% 0%'), 'Invalid HSL triplet --background: 0 0% 0% must be removed');
+  assert.ok(webOptSrc.includes('--background: #000000 !important;'), 'OLED Pure Black must set --background: #000000 !important');
+  assert.ok(webOptSrc.includes('[style*="backdrop-filter"]'), 'Inline backdrop-filter must be blocked for PowerVR');
+
+  // Wave 2: sidebar-reconcile short-circuits status=2 and agent-notifications deduplicates repeated states
+  const w2 = createMockDom();
+  let wasFinishedCalls = 0;
+  const agentStateCalls = [];
+  w2.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok';
+  w2.windowObj.Android = {
+    wasAgentRecentlyFinished() { wasFinishedCalls++; return false; },
+    onAgentState(_t, id, st, idle, stage) { agentStateCalls.push({ id, st, idle, stage }); },
+    setVisibleConversation() {}
+  };
+  vm.runInNewContext(webOptSrc, w2.windowObj);
+  w2.windowObj.__AGY_NOTIFY_AGENT_STATE__({ conversationId: 'conv_w2', status: 2, fullyIdle: false, stage: 'Thinking' });
+  w2.windowObj.__AGY_NOTIFY_AGENT_STATE__({ conversationId: 'conv_w2', status: 2, fullyIdle: false, stage: 'Thinking' });
+  assert.equal(wasFinishedCalls, 0, 'status=2 must not invoke sync wasAgentRecentlyFinished JNI');
+  assert.equal(agentStateCalls.length, 1, 'duplicate onAgentState payload must be deduplicated');
+
+  console.log('test wave 1 web OOM & OLED guards: OK');
+}

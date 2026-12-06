@@ -1,11 +1,11 @@
 use crate::daemon::executor::{
-    log_line, load_tasks, notify, now_secs, read_head_lines, read_last_jsonl_record, save_tasks,
-    DaemonPaths, TaskPool,
+    gateway_post_command, log_line, load_tasks, notify, now_secs, read_head_lines,
+    read_last_jsonl_record, save_tasks, DaemonPaths, TaskPool,
 };
 use crate::daemon::triggers::{
     check_battery_condition, check_file_watcher, check_github_repo, start_webhook_listener,
+    GitHubCheckResult,
 };
-use crate::gateway::GatewayClient;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -121,7 +121,6 @@ fn guard_resolv_conf(paths: &DaemonPaths, last_mtime: &mut Option<(i64, i64)>) {
     *last_mtime = fs::metadata(&paths.resolv_conf).ok().map(|m| (m.mtime(), m.mtime_nsec()));
 }
 
-#[derive(Default)]
 struct WatcherState {
     resolv_sig: Option<(i64, i64)>,
     brain_sig: Option<(i64, i64, u64)>,
@@ -134,6 +133,36 @@ struct WatcherState {
     initialized: bool,
     last_alarm_ms: Option<i64>,
     watched_dirs: HashSet<PathBuf>,
+    config_dir_wd: i32,
+    file_watch_last_check: HashMap<String, f64>,
+    file_watch_last_mtime: HashMap<String, f64>,
+    github_last_check: HashMap<String, f64>,
+    github_fail_streak: HashMap<String, u32>,
+    battery_last_check: HashMap<String, f64>,
+}
+
+impl Default for WatcherState {
+    fn default() -> Self {
+        Self {
+            resolv_sig: None,
+            brain_sig: None,
+            brain_scan_ts: 0.0,
+            brain_paths: Vec::new(),
+            user_convo_cache: HashMap::new(),
+            transcript_sigs: HashMap::new(),
+            working_convos: HashSet::new(),
+            notified_steps: HashMap::new(),
+            initialized: false,
+            last_alarm_ms: None,
+            watched_dirs: HashSet::new(),
+            config_dir_wd: -1,
+            file_watch_last_check: HashMap::new(),
+            file_watch_last_mtime: HashMap::new(),
+            github_last_check: HashMap::new(),
+            github_fail_streak: HashMap::new(),
+            battery_last_check: HashMap::new(),
+        }
+    }
 }
 
 fn discover_transcripts(paths: &DaemonPaths, st: &mut WatcherState, now: f64) -> Vec<PathBuf> {
@@ -312,18 +341,63 @@ fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64
     st.initialized = true;
 }
 
-fn add_inotify_watch(fd: i32, path: &Path, watched: &mut HashSet<PathBuf>) {
+fn add_inotify_watch(fd: i32, path: &Path, watched: &mut HashSet<PathBuf>) -> Option<i32> {
     if fd < 0 || watched.contains(path) || !path.exists() {
-        return;
+        return None;
     }
     let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else {
-        return;
+        return None;
     };
     let mask = libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MODIFY;
     let wd = unsafe { libc::inotify_add_watch(fd, cpath.as_ptr(), mask) };
     if wd >= 0 {
         watched.insert(path.to_path_buf());
+        Some(wd)
+    } else {
+        None
     }
+}
+
+pub(crate) fn parse_inotify_events_relevant(buf: &[u8], config_dir_wd: i32, tasks_changed_externally: bool) -> bool {
+    let mut off = 0usize;
+    while off + 16 <= buf.len() {
+        let wd = i32::from_ne_bytes(buf[off..off + 4].try_into().unwrap());
+        let len = u32::from_ne_bytes(buf[off + 12..off + 16].try_into().unwrap()) as usize;
+        let next = match off.checked_add(16).and_then(|s| s.checked_add(len)) {
+            Some(n) if n <= buf.len() => n,
+            _ => break,
+        };
+        if wd != config_dir_wd {
+            return true;
+        }
+        let name_raw = &buf[off + 16..next];
+        let end = name_raw.iter().position(|&b| b == 0).unwrap_or(name_raw.len());
+        let name = &name_raw[..end];
+        let ignored = name.is_empty()
+            || name == b"daemon.log"
+            || name == b"daemon.log.old"
+            || name.ends_with(b".tmp")
+            || name.ends_with(b".agy_tmp");
+        if !ignored {
+            if name == b"tasks.json" {
+                if tasks_changed_externally {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+        off = next;
+    }
+    false
+}
+
+fn task_state_key(t: &Value, idx: usize) -> String {
+    t.get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("idx_{idx}"))
 }
 
 fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: bool) -> i32 {
@@ -342,12 +416,13 @@ fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: b
     } else {
         2.0
     };
-    for t in tasks {
+    for (idx, t) in tasks.iter().enumerate() {
         if t.get("enabled").and_then(Value::as_bool) != Some(true) {
             continue;
         }
         let Some(trig) = t.get("trigger") else { continue };
         let ttype = trig.get("type").and_then(Value::as_str).unwrap_or("delay");
+        let tkey = task_state_key(t, idx);
         match ttype {
             "once" | "delay" => {
                 let run_at = trig.get("run_at").and_then(Value::as_f64).unwrap_or(0.0);
@@ -362,10 +437,24 @@ fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: b
                 let rem = (61.0 - (now % 60.0)).max(2.0);
                 wait_sec = wait_sec.min(rem);
             }
-            "watch_file" | "github_pr" | "github_issue" | "battery" => {
-                let def = if ttype == "watch_file" { 15.0 } else { 180.0 };
-                let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(def);
-                let lc = trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0);
+            "watch_file" => {
+                let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(15.0);
+                let lc = st.file_watch_last_check.get(&tkey).copied()
+                    .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
+                wait_sec = wait_sec.min(((lc + iv) - now).max(1.0));
+            }
+            "github_pr" | "github_issue" => {
+                let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(180.0);
+                let streak = st.github_fail_streak.get(&tkey).copied().unwrap_or(0);
+                let eff_iv = (iv * (1u64 << streak.min(4)) as f64).min(900.0);
+                let lc = st.github_last_check.get(&tkey).copied()
+                    .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
+                wait_sec = wait_sec.min(((lc + eff_iv) - now).max(1.0));
+            }
+            "battery" => {
+                let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(300.0);
+                let lc = st.battery_last_check.get(&tkey).copied()
+                    .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
                 wait_sec = wait_sec.min(((lc + iv) - now).max(1.0));
             }
             _ => {}
@@ -413,8 +502,7 @@ fn sync_doze_alarm(paths: &DaemonPaths, tasks: &[Value], now: f64, st: &mut Watc
             return;
         }
     }
-    let mut client = GatewayClient::new(paths.ph.home.clone());
-    let resp = client.post_command("daemon_alarm_sync", &json!({"trigger_at_ms": next_ms}), 2.0);
+    let resp = gateway_post_command(&paths.ph.home, "daemon_alarm_sync", &json!({"trigger_at_ms": next_ms}), 2.0);
     if resp.get("ok").and_then(Value::as_bool) == Some(true) {
         st.last_alarm_ms = Some(next_ms);
     }
@@ -428,7 +516,9 @@ pub fn daemon_loop(paths: &DaemonPaths) {
 
     let inotify_fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     let has_inotify = inotify_fd >= 0;
-    add_inotify_watch(inotify_fd, &paths.config_dir, &mut st.watched_dirs);
+    if let Some(wd) = add_inotify_watch(inotify_fd, &paths.config_dir, &mut st.watched_dirs) {
+        st.config_dir_wd = wd;
+    }
     if let Some(etc_dir) = paths.resolv_conf.parent() {
         add_inotify_watch(inotify_fd, etc_dir, &mut st.watched_dirs);
     }
@@ -458,10 +548,11 @@ pub fn daemon_loop(paths: &DaemonPaths) {
         let tm = local_tm(now as i64);
         let mut changed = false;
 
-        for t in &mut tasks {
+        for (idx, t) in tasks.iter_mut().enumerate() {
             if t.get("enabled").and_then(Value::as_bool) != Some(true) {
                 continue;
             }
+            let tkey = task_state_key(t, idx);
             let Some(trig) = t.get_mut("trigger") else { continue };
             let ttype = trig.get("type").and_then(Value::as_str).unwrap_or("delay").to_string();
             let mut should_run = false;
@@ -496,24 +587,33 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         changed = true;
                     }
                 }
-                "github_pr" => {
+                "github_pr" | "github_issue" => {
+                    let endpoint = if ttype == "github_pr" { "pulls" } else { "issues" };
+                    let count_key = format!("last_{endpoint}_count");
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(180.0);
-                    let lc = trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0);
-                    if (now - lc) >= iv {
-                        if check_github_repo(paths, t.get_mut("trigger").unwrap(), "pulls") {
-                            should_run = true;
+                    let streak = st.github_fail_streak.get(&tkey).copied().unwrap_or(0);
+                    let eff_iv = (iv * (1u64 << streak.min(4)) as f64).min(900.0);
+                    let lc = st.github_last_check.get(&tkey).copied()
+                        .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
+                    if (now - lc) >= eff_iv {
+                        st.github_last_check.insert(tkey.clone(), now);
+                        let prev_count = trig.get(&count_key).and_then(Value::as_u64);
+                        match check_github_repo(paths, trig, endpoint) {
+                            GitHubCheckResult::Fired => {
+                                st.github_fail_streak.insert(tkey, 0);
+                                should_run = true;
+                                changed = true;
+                            }
+                            GitHubCheckResult::Unchanged => {
+                                st.github_fail_streak.insert(tkey, 0);
+                                if trig.get(&count_key).and_then(Value::as_u64) != prev_count {
+                                    changed = true;
+                                }
+                            }
+                            GitHubCheckResult::Error => {
+                                st.github_fail_streak.insert(tkey, streak.saturating_add(1));
+                            }
                         }
-                        changed = true;
-                    }
-                }
-                "github_issue" => {
-                    let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(180.0);
-                    let lc = trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0);
-                    if (now - lc) >= iv {
-                        if check_github_repo(paths, t.get_mut("trigger").unwrap(), "issues") {
-                            should_run = true;
-                        }
-                        changed = true;
                     }
                 }
                 "watch_file" => {
@@ -522,25 +622,37 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         add_inotify_watch(inotify_fd, p.parent().unwrap_or(p), &mut st.watched_dirs);
                     }
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(15.0);
-                    let lc = trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0);
+                    let lc = st.file_watch_last_check.get(&tkey).copied()
+                        .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
                     if woke_from_inotify || (now - lc) >= iv {
-                        t["trigger"]["last_check_ts"] = json!(now);
-                        if check_file_watcher(paths, t.get_mut("trigger").unwrap()) {
-                            should_run = true;
+                        st.file_watch_last_check.insert(tkey.clone(), now);
+                        if !st.file_watch_last_mtime.contains_key(&tkey) {
+                            if let Some(disk_mt) = trig.get("last_mtime").and_then(Value::as_f64) {
+                                st.file_watch_last_mtime.insert(tkey.clone(), disk_mt);
+                            }
+                        } else if let Some(&mem_mt) = st.file_watch_last_mtime.get(&tkey) {
+                            trig["last_mtime"] = json!(mem_mt);
                         }
-                        changed = true;
+                        if check_file_watcher(paths, trig) {
+                            should_run = true;
+                            changed = true;
+                        }
+                        if let Some(new_mt) = trig.get("last_mtime").and_then(Value::as_f64) {
+                            st.file_watch_last_mtime.insert(tkey, new_mt);
+                        }
                     }
                 }
                 "battery" => {
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(300.0);
-                    let lc = trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0);
+                    let lc = st.battery_last_check.get(&tkey).copied()
+                        .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
                     if (now - lc) >= iv {
-                        t["trigger"]["last_check_ts"] = json!(now);
-                        if check_battery_condition(paths, t.get("trigger").unwrap()) {
+                        st.battery_last_check.insert(tkey, now);
+                        if check_battery_condition(paths, trig) {
                             should_run = true;
                             t["enabled"] = json!(false);
+                            changed = true;
                         }
-                        changed = true;
                     }
                 }
                 "webhook" => {
@@ -579,9 +691,20 @@ pub fn daemon_loop(paths: &DaemonPaths) {
             };
             let rc = unsafe { libc::poll(&mut pfd, 1, sleep_ms) };
             if rc > 0 {
-                woke_from_inotify = true;
+                let tasks_sig_now = fs::metadata(&paths.tasks_file)
+                    .ok()
+                    .map(|m| (m.mtime(), m.mtime_nsec(), m.len()));
+                let tasks_changed_externally = tasks_sig_now != cached_sig;
                 let mut drain = [0u8; 4096];
-                while unsafe { libc::read(inotify_fd, drain.as_mut_ptr() as *mut libc::c_void, drain.len()) } > 0 {}
+                loop {
+                    let n = unsafe { libc::read(inotify_fd, drain.as_mut_ptr() as *mut libc::c_void, drain.len()) };
+                    if n <= 0 {
+                        break;
+                    }
+                    if parse_inotify_events_relevant(&drain[..n as usize], st.config_dir_wd, tasks_changed_externally) {
+                        woke_from_inotify = true;
+                    }
+                }
             }
         } else {
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms as u64));
@@ -593,4 +716,32 @@ pub fn daemon_loop(paths: &DaemonPaths) {
     }
     let _ = fs::remove_file(&paths.pid_file);
     log_line(paths, "Antigravity background micro-daemon stopped.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_event(wd: i32, name: &[u8]) -> Vec<u8> {
+        let len = ((name.len() + 1 + 15) / 16) * 16;
+        let mut out = Vec::with_capacity(16 + len);
+        out.extend_from_slice(&wd.to_ne_bytes());
+        out.extend_from_slice(&0u32.to_ne_bytes());
+        out.extend_from_slice(&0u32.to_ne_bytes());
+        out.extend_from_slice(&(len as u32).to_ne_bytes());
+        out.extend_from_slice(name);
+        out.resize(16 + len, 0);
+        out
+    }
+
+    #[test]
+    fn inotify_ignores_self_writes_and_logs() {
+        let mut buf = mk_event(1, b"daemon.log");
+        buf.extend_from_slice(&mk_event(1, b"tasks.json.tmp"));
+        buf.extend_from_slice(&mk_event(1, b"tasks.json"));
+        assert!(!parse_inotify_events_relevant(&buf, 1, false));
+        assert!(parse_inotify_events_relevant(&mk_event(1, b"tasks.json"), 1, true));
+        assert!(parse_inotify_events_relevant(&mk_event(1, b"wakeup.trigger"), 1, false));
+        assert!(parse_inotify_events_relevant(&mk_event(2, b"anything"), 1, false));
+    }
 }

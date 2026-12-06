@@ -10,6 +10,9 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
  "serde_json",
  "ureq",
 ]

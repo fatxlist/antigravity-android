@@ -13,6 +13,9 @@ crc32fast = "1"
 libc = "0.2"
 memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 
@@ -20,8 +23,8 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 debug = 0
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true

@@ -121,6 +121,7 @@ function installFetchRewrite() {
         }).catch(function () {});
         return;
       }
+      if (resp.ok) return;
       resp.clone().json().then(function (data) {
         if (data && typeof global.__agReportModelQuota === 'function') {
           global.__agReportModelQuota(data);
@@ -129,14 +130,22 @@ function installFetchRewrite() {
     } catch (_) {}
   }
 
-  function maybeInspectQuotaErrorResponse(resp) {
+  function maybeInspectQuotaErrorResponse(resp, isStream) {
     try {
+      if (isStream) return;
       if (!resp || typeof resp.clone !== 'function' || typeof global.__agQuotaDetected !== 'function') return;
       if (resp.status === 429) return;
+      var clRaw = resp.headers && resp.headers.get ? resp.headers.get('content-length') : null;
+      if (clRaw !== null && clRaw !== '') {
+        var clNum = Number(clRaw);
+        if (isFinite(clNum) && clNum > 65536) return;
+      }
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
       var ctLower = ct.toLowerCase();
       if (ct && ctLower.indexOf('json') === -1 && ctLower.indexOf('grpc-web') === -1) return;
       if (ctLower.indexOf('grpc-web') !== -1 && typeof readResponseBytes === 'function') {
+        var grpcStatus = resp.headers && resp.headers.get ? resp.headers.get('grpc-status') : null;
+        if (grpcStatus === '0') return;
         readResponseBytes(resp).then(function (bytes) {
           if (!bytes || typeof global.__agQuotaDetected !== 'function') return;
           var trailerQuota = parseGrpcWebQuotaTrailer(bytes);
@@ -165,6 +174,7 @@ function installFetchRewrite() {
         }).catch(function () {});
         return;
       }
+      if (resp.ok) return;
       resp.clone().json().then(function (data) {
         if (data && typeof data === 'object') {
           var code = String(data.code || data.error || data.status || '').toLowerCase();
@@ -224,7 +234,7 @@ function installFetchRewrite() {
         } catch (_) {}
       }
       maybeInspectQuotaResponse(u, resp);
-      maybeInspectQuotaErrorResponse(resp);
+      maybeInspectQuotaErrorResponse(resp, isStream);
       return resp;
     }).catch(function (err) {
       if (isAbortedError(err, opts)) {

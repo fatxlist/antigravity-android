@@ -222,19 +222,47 @@ function computeDiffArrays(oldArr, newArr, ignoreWhitespace) {
 }
 
 function myersDiff(oldArr, newArr) {
-  const M = oldArr.length;
-  const N = newArr.length;
+  const M0 = oldArr.length;
+  const N0 = newArr.length;
+  let prefix = 0;
+  while (prefix < M0 && prefix < N0 && oldArr[prefix] === newArr[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < (M0 - prefix) &&
+    suffix < (N0 - prefix) &&
+    oldArr[M0 - 1 - suffix] === newArr[N0 - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const M = M0 - prefix - suffix;
+  const N = N0 - prefix - suffix;
+  if (M === 0 && N === 0) {
+    return prefix + suffix > 0 ? [{ type: 'common', startOld: 0, startNew: 0, count: prefix + suffix }] : [];
+  }
+  if (M === 0 || N === 0) {
+    const out = [];
+    if (prefix > 0) out.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
+    if (M > 0) out.push({ type: 'remove', startOld: prefix, count: M });
+    if (N > 0) out.push({ type: 'add', startNew: prefix, count: N });
+    if (suffix > 0) out.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
+    return out;
+  }
+
   const MAX = M + N;
-  const V = new Int32Array(2 * MAX + 1);
+  const MAX_DIFF_D = 4000;
+  const BASE = MAX + 1;
+  const V = new Int32Array(2 * MAX + 3);
   const history = [];
 
-  V[MAX + 1] = 0;
+  V[BASE + 1] = 0;
 
-  for (let d = 0; d <= MAX; d++) {
-    history.push(new Int32Array(V));
+  for (let d = 0; d <= MAX && d <= MAX_DIFF_D; d++) {
+    history.push(V.slice(BASE - d - 1, BASE + d + 2));
 
     for (let k = -d; k <= d; k += 2) {
-      const index = k + MAX;
+      const index = k + BASE;
       let x;
       if (k === -d || (k !== d && V[index - 1] < V[index + 1])) {
         x = V[index + 1];
@@ -243,7 +271,7 @@ function myersDiff(oldArr, newArr) {
       }
       let y = x - k;
 
-      while (x < M && y < N && oldArr[x] === newArr[y]) {
+      while (x < M && y < N && oldArr[prefix + x] === newArr[prefix + y]) {
         x++;
         y++;
       }
@@ -251,22 +279,34 @@ function myersDiff(oldArr, newArr) {
       V[index] = x;
 
       if (x >= M && y >= N) {
-        return backtrack(history, M, N, MAX);
+        const midChanges = backtrack(history, M, N, prefix);
+        const out = [];
+        if (prefix > 0) out.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
+        for (let i = 0; i < midChanges.length; i++) out.push(midChanges[i]);
+        if (suffix > 0) out.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
+        return groupReversedChanges(out);
       }
     }
   }
-  return [];
+
+  const fallback = [];
+  if (prefix > 0) fallback.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
+  fallback.push({ type: 'remove', startOld: prefix, count: M });
+  fallback.push({ type: 'add', startNew: prefix, count: N });
+  if (suffix > 0) fallback.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
+  return fallback;
 }
 
-function backtrack(history, M, N, MAX) {
+function backtrack(history, M, N, prefix) {
   const changes = [];
   let x = M;
   let y = N;
 
   for (let d = history.length - 1; d >= 0; d--) {
     const V = history[d];
+    const offset = d + 1;
     const k = x - y;
-    const index = k + MAX;
+    const index = k + offset;
 
     let prevK;
     if (k === -d || (k !== d && V[index - 1] < V[index + 1])) {
@@ -275,7 +315,7 @@ function backtrack(history, M, N, MAX) {
       prevK = k - 1;
     }
 
-    const prevX = V[prevK + MAX];
+    const prevX = V[prevK + offset];
     const prevY = prevX - prevK;
 
     let midX, midY;
@@ -295,17 +335,17 @@ function backtrack(history, M, N, MAX) {
     if (commonLength > 0) {
       changes.push({
         type: 'common',
-        startOld: midX,
-        startNew: midY,
+        startOld: prefix + midX,
+        startNew: prefix + midY,
         count: commonLength
       });
     }
 
     if (d > 0) {
       if (type === 'add') {
-        changes.push({type: 'add', startNew: prevY, count: 1});
+        changes.push({type: 'add', startNew: prefix + prevY, count: 1});
       } else {
-        changes.push({type: 'remove', startOld: prevX, count: 1});
+        changes.push({type: 'remove', startOld: prefix + prevX, count: 1});
       }
     }
 

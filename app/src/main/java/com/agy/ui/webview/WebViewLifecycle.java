@@ -41,14 +41,13 @@ public final class WebViewLifecycle {
         }
     }
 
-    /** Pauses page callbacks and timers while the host activity is not visible. */
+    /** Pauses page callbacks while the host activity is not visible (keeps process-global timers running for headless MCP). */
     public static void pause(WebView webView) {
         if (webView == null) {
             return;
         }
         try {
             webView.onPause();
-            webView.pauseTimers();
         } catch (Exception e) {
             Log.w(TAG, "failed to pause webView", e);
         }

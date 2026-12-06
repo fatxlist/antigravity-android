@@ -145,6 +145,22 @@ def web_generated_needs_rebuild(web_src):
     return False
 
 
+def write_web_manifest(web_dst):
+    files_map = {}
+    for root, dirs, files in os.walk(web_dst):
+        dirs.sort()
+        for fname in sorted(files):
+            if fname == "manifest.json":
+                continue
+            full = os.path.join(root, fname)
+            rel = os.path.relpath(full, web_dst).replace(os.sep, "/")
+            files_map[rel] = os.path.getsize(full)
+    manifest_path = os.path.join(web_dst, "manifest.json")
+    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"files": files_map}, f, sort_keys=True, separators=(",", ":"))
+    return manifest_path
+
+
 def stage_assets(staging_dir, fast_build=False):
     assets_dir = os.path.join(staging_dir, "assets")
     runtime_dst = os.path.join(assets_dir, "runtime")
@@ -177,34 +193,16 @@ def stage_assets(staging_dir, fast_build=False):
                 shutil.rmtree(web_dst)
 
             shutil.copytree(web_src, web_dst, ignore=lambda d, f: _web_ignore_names(d, f, web_src))
+            write_web_manifest(web_dst)
             print(f"[OK] Staged web assets.")
 
     def _stage_env():
-        import filecmp
         env_src = os.path.join(PROJECT_ROOT, "env", "dist", "env")
         env_dst = os.path.join(assets_dir, "env")
-        override_native_agy = os.environ.get("AGY_NATIVE_BIN", "")
         if env_assets_need_rebuild(PROJECT_ROOT):
             print(f"[*] env manifest missing or stale, rebuilding env assets...")
             subprocess.check_call(["bash", os.path.join(PROJECT_ROOT, "env", "build.sh"), "assets"])
-        can_reuse_env = False
-        if fast_build:
-            if not override_native_agy:
-                can_reuse_env = can_reuse_staged_env(env_src, env_dst)
-            elif os.path.isfile(override_native_agy):
-                dst_agy = os.path.join(env_dst, "overlay", "bin", "agy")
-                src_m = os.path.join(env_src, "manifest.json")
-                dst_m = os.path.join(env_dst, "manifest.json")
-                dst_tar = os.path.join(env_dst, "bootstrap", "bootstrap.tar.gz")
-                if (os.path.isfile(dst_agy) and os.path.isfile(src_m) and os.path.isfile(dst_m)
-                        and os.path.isfile(dst_tar)
-                        and os.path.getmtime(src_m) <= os.path.getmtime(dst_m)
-                        and filecmp.cmp(override_native_agy, dst_agy, shallow=False)):
-                    chk = subprocess.run(
-                        [sys.executable, "-B", os.path.join(PROJECT_ROOT, "env", "scripts", "make_manifest.py"), "--check", env_dst],
-                        capture_output=True, text=True,
-                    )
-                    can_reuse_env = (chk.returncode == 0)
+        can_reuse_env = fast_build and can_reuse_staged_env(env_src, env_dst)
         if can_reuse_env:
             print(f"[FAST] Reusing verified staged env assets -> {env_dst}")
         else:
@@ -212,15 +210,6 @@ def stage_assets(staging_dir, fast_build=False):
             if os.path.exists(env_dst):
                 shutil.rmtree(env_dst)
             shutil.copytree(env_src, env_dst)
-            if override_native_agy and os.path.isfile(override_native_agy):
-                dst_agy = os.path.join(env_dst, "overlay", "bin", "agy")
-                os.makedirs(os.path.dirname(dst_agy), exist_ok=True)
-                shutil.copy2(override_native_agy, dst_agy)
-                os.chmod(dst_agy, 0o755)
-                subprocess.check_call(
-                    [sys.executable, "-B", os.path.join(PROJECT_ROOT, "env", "scripts", "make_manifest.py"), env_dst]
-                )
-                print(f"[OK] Injected custom native agy into staged env assets and updated manifest.")
             print(f"[OK] Staged env assets.")
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:

@@ -34,6 +34,8 @@ public final class TarExtractor {
     /** @return number of symlinks materialized from the archive. */
     public static int untar(InputStream in, File dest) throws IOException {
         byte[] header = new byte[512];
+        byte[] copyBuf = new byte[64 * 1024];
+        byte[] skipBuf = new byte[8192];
         String pendingName = null;
         String pendingLink = null;
         int links = 0;
@@ -51,15 +53,15 @@ public final class TarExtractor {
                 type = '0';
             }
             if (type == 'L') {
-                pendingName = new String(readEntry(in, size), StandardCharsets.UTF_8).trim();
+                pendingName = new String(readEntry(in, size, copyBuf, skipBuf), StandardCharsets.UTF_8).trim();
                 continue;
             }
             if (type == 'K') {
-                pendingLink = new String(readEntry(in, size), StandardCharsets.UTF_8).trim();
+                pendingLink = new String(readEntry(in, size, copyBuf, skipBuf), StandardCharsets.UTF_8).trim();
                 continue;
             }
             if (type == 'x' || type == 'g') {
-                skipEntry(in, size);
+                skipEntry(in, size, skipBuf);
                 continue;
             }
             if (pendingName != null) {
@@ -78,14 +80,14 @@ public final class TarExtractor {
                 throw new IOException("unsafe tar entry path");
             }
             if (name.isEmpty()) {
-                skipEntry(in, size);
+                skipEntry(in, size, skipBuf);
                 continue;
             }
             File out = new File(dest, name);
             ensureParentInside(dest, out);
 
             if (type == '5') {
-                skipEntry(in, size);
+                skipEntry(in, size, skipBuf);
                 removeConflictingLeaf(out, true);
                 if (!out.isDirectory() && !out.mkdirs() && !out.isDirectory()) {
                     throw new IOException("cannot create dir " + out);
@@ -93,10 +95,10 @@ public final class TarExtractor {
                 FileModeUtil.applyMode(out, mode);
             } else if (type == '0') {
                 removeConflictingLeaf(out, false);
-                writeFile(in, out, size, dest);
+                writeFile(in, out, size, dest, copyBuf, skipBuf);
                 FileModeUtil.applyMode(out, mode);
             } else if (type == '2') {
-                skipEntry(in, size);
+                skipEntry(in, size, skipBuf);
                 validateLinkTarget(dest, out, link);
                 removeConflictingLeaf(out, false);
                 try {
@@ -106,7 +108,7 @@ public final class TarExtractor {
                 }
                 links++;
             } else {
-                skipEntry(in, size);
+                skipEntry(in, size, skipBuf);
                 throw new IOException("unsupported tar entry type " + (char) type + " at " + name);
             }
         }
@@ -172,34 +174,34 @@ public final class TarExtractor {
         }
     }
 
-    private static byte[] readEntry(InputStream in, long size) throws IOException {
+    private static byte[] readEntry(InputStream in, long size, byte[] copyBuf, byte[] skipBuf) throws IOException {
         if (size < 0 || size > (8L << 20)) {
             throw new IOException("unreasonable tar entry size: " + size);
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream((int) size);
-        copy(in, out, size);
-        skipPadding(in, size);
+        copy(in, out, size, copyBuf);
+        skipPadding(in, size, skipBuf);
         return out.toByteArray();
     }
 
-    private static void skipEntry(InputStream in, long size) throws IOException {
-        skipExactly(in, size);
-        skipPadding(in, size);
+    private static void skipEntry(InputStream in, long size, byte[] skipBuf) throws IOException {
+        skipExactly(in, size, skipBuf);
+        skipPadding(in, size, skipBuf);
     }
 
-    private static void writeFile(InputStream in, File out, long size, File dest) throws IOException {
+    private static void writeFile(InputStream in, File out, long size, File dest,
+                                  byte[] copyBuf, byte[] skipBuf) throws IOException {
         ensureParentInside(dest, out);
         try (OutputStream os = new FileOutputStream(out)) {
-            copy(in, os, size);
+            copy(in, os, size, copyBuf);
         }
-        skipPadding(in, size);
+        skipPadding(in, size, skipBuf);
     }
 
-    private static void copy(InputStream in, OutputStream out, long size) throws IOException {
+    private static void copy(InputStream in, OutputStream out, long size, byte[] buffer) throws IOException {
         if (size < 0) {
             throw new IOException("negative tar entry size: " + size);
         }
-        byte[] buffer = new byte[64 * 1024];
         long remaining = size;
         while (remaining > 0) {
             int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
@@ -211,12 +213,11 @@ public final class TarExtractor {
         }
     }
 
-    private static void skipExactly(InputStream in, long size) throws IOException {
+    private static void skipExactly(InputStream in, long size, byte[] buffer) throws IOException {
         if (size <= 0) {
             return;
         }
         long remaining = size;
-        byte[] buffer = new byte[8192];
         while (remaining > 0) {
             int read = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
             if (read < 0) {
@@ -226,8 +227,8 @@ public final class TarExtractor {
         }
     }
 
-    private static void skipPadding(InputStream in, long size) throws IOException {
+    private static void skipPadding(InputStream in, long size, byte[] skipBuf) throws IOException {
         long pad = (512 - (size % 512)) % 512;
-        skipExactly(in, pad);
+        skipExactly(in, pad, skipBuf);
     }
 }

@@ -157,8 +157,17 @@ public final class EnvInstaller {
                     + "AGY-managed overlay/pkg layers");
         }
 
+        boolean prefixMoved = !targetPrefix.equals(oldPath);
+        boolean schemaUpgraded = !STATE_SCHEMA.equals(oldSchema);
         boolean overlayChanged = !manifest.overlaySha256.equals(oldOverlay);
         boolean pkgChanged = !manifest.pkgSha256.equals(oldPkg);
+
+        if (!bootstrapPending && !overlayChanged && !pkgChanged && !prefixMoved && !schemaUpgraded
+                && new File(prefix, "libexec/pkg/pkg").isFile()
+                && isNativeAgyUpToDateFast(context, prefix)) {
+            return;
+        }
+
         if (overlayChanged) {
             OverlayCopier.overlay(assets, EnvPaths.ASSET_OVERLAY, prefix);
         }
@@ -167,8 +176,6 @@ public final class EnvInstaller {
             PkgInstaller.install(assets, prefix, targetPrefix);
         }
 
-        boolean prefixMoved = !targetPrefix.equals(oldPath);
-        boolean schemaUpgraded = !STATE_SCHEMA.equals(oldSchema);
         if (prefixMoved || overlayChanged || pkgChanged || schemaUpgraded) {
             TermuxSymlinkFixer.fix(prefix, targetPrefix);
             if (!tryNativeFixPaths(prefix, targetPrefix)) {
@@ -209,6 +216,21 @@ public final class EnvInstaller {
         }
         BusInstaller.install(assets, root);
         TermuxHooksRemover.remove(root);
+    }
+
+    private static boolean isNativeAgyUpToDateFast(Context context, File prefix) {
+        if (context == null || prefix == null) {
+            return true;
+        }
+        File runtimeAgy = new File(context.getFilesDir(), com.agy.runtime.RuntimePaths.BIN_DIR + "/agy");
+        if (!runtimeAgy.isFile() || runtimeAgy.length() <= 0L) {
+            return true;
+        }
+        File dstAgy = new File(prefix, "bin/agy");
+        return dstAgy.isFile()
+                && dstAgy.canExecute()
+                && dstAgy.length() == runtimeAgy.length()
+                && dstAgy.lastModified() >= runtimeAgy.lastModified();
     }
 
     public static boolean syncBinaryFile(File src, File dst) throws IOException {

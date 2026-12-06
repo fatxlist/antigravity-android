@@ -601,7 +601,7 @@ impl AnthropicStreamTranslator {
                 if idx >= MAX_CONTENT_BLOCKS {
                     return Vec::new();
                 }
-                let cb = ev.get("content_block").cloned().unwrap_or(Value::Null);
+                let cb = ev.get("content_block").unwrap_or(&Value::Null);
                 let btype = cb.get("type").and_then(Value::as_str).unwrap_or("text").to_string();
                 let mut entry = PendingAnthropicBlock {
                     block_type: btype.clone(),
@@ -652,7 +652,9 @@ impl AnthropicStreamTranslator {
                     .and_then(Value::as_u64)
                     .map(|n| n as usize)
                     .unwrap_or(0);
-                let delta = ev.get("delta").cloned().unwrap_or(Value::Null);
+                let Some(delta) = ev.get("delta") else {
+                    return Vec::new();
+                };
                 let dtype = delta.get("type").and_then(Value::as_str).unwrap_or("");
                 let mut parts = Vec::new();
                 if let Some(entry) = self.blocks.get_mut(idx) {
@@ -777,6 +779,9 @@ impl AnthropicStreamTranslator {
     }
 
     fn attach_usage(&self, mut events: Vec<Value>) -> Vec<Value> {
+        if events.is_empty() {
+            return events;
+        }
         let usage = self.usage_metadata();
         for ev in &mut events {
             if let Some(resp) = ev.get_mut("response").and_then(Value::as_object_mut) {

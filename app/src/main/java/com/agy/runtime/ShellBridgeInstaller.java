@@ -157,6 +157,24 @@ public final class ShellBridgeInstaller {
      * is set (fresh env install); a warm launch just refreshes the cheap critical
      * shims.
      */
+    /** Fast warm-start check: runs full install only if bridges/marker are missing or stale. */
+    public static synchronized void installIfStale(RuntimeManager rm) {
+        if (rm == null) {
+            return;
+        }
+        File bin = rm.getBinDir();
+        File prefix = EnvInstaller.prefix(rm.appContext());
+        File prefixBash = new File(prefix, "bin/bash");
+        File marker = new File(bin, BRIDGE_MARKER);
+        if (prefixBash.isFile() && marker.isFile()) {
+            File[] prefixTools = new File(prefix, "bin").listFiles();
+            if (markerMatches(marker, prefix, countFiles(prefixTools))) {
+                return;
+            }
+        }
+        install(rm, false);
+    }
+
     public static synchronized void install(RuntimeManager rm, boolean force) {
         File bin = rm.getBinDir();
         if (!bin.isDirectory() && !bin.mkdirs() && !bin.isDirectory()) {
@@ -581,7 +599,8 @@ public final class ShellBridgeInstaller {
      * {@code /data/data/com.termux/.../resolv.conf} instead of Android's native cgo/netd DNS.
      */
     private static void appendStripGodebugNetdnsGo(StringBuilder sb, String indent) {
-        sb.append(indent).append("# Drop glibc language_server's netdns=go so Bionic Go tools use Android DNS.\n");
+        sb.append(indent).append("# Drop glibc language_server tuning so Bionic Go/C tools use native defaults.\n");
+        sb.append(indent).append("unset GOMEMLIMIT GOGC GOMAXPROCS MALLOC_ARENA_MAX GLIBC_TUNABLES 2>/dev/null || true\n");
         sb.append(indent).append("case \",${GODEBUG:-},\" in\n");
         sb.append(indent).append("  *,netdns=go,*)\n");
         sb.append(indent).append("    if [ \"$GODEBUG\" = \"netdns=go\" ]; then\n");

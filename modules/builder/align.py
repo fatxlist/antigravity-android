@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-align.py - 4-byte/4KB APK ZipAlign utility and single-pass aligned APK packager.
+align.py - 4-byte/16KB APK ZipAlign utility and single-pass aligned APK packager.
 Uses system zipalign when re-aligning existing archives if available; otherwise
 performs pure-Python alignment and direct aligned streaming from base APK + assets.
 """
@@ -26,7 +26,7 @@ _SPOOL_THRESHOLD = 1024 * 1024
 
 def align_with_binary(in_apk, out_apk, alignment=4):
     if shutil.which("zipalign"):
-        res = subprocess.run(["zipalign", "-f", "-p", str(alignment), in_apk, out_apk], capture_output=True)
+        res = subprocess.run(["zipalign", "-f", "-P", "16", str(alignment), in_apk, out_apk], capture_output=True)
         return res.returncode == 0
     return False
 
@@ -42,7 +42,7 @@ def dostime(dt):
 def _entry_alignment(filename, compress_type, default_alignment):
     if compress_type != zipfile.ZIP_STORED:
         return 1
-    return 4096 if filename.endswith(".so") else default_alignment
+    return 16384 if filename.endswith(".so") else default_alignment
 
 
 def _pad_extra_for_alignment(local_header_offset, filename_len, extra, entry_align):
@@ -242,7 +242,7 @@ def _stream_file_entry(src_path, arcname, comp_type, fout, alignment):
 
 def align_with_python(in_apk, out_apk, alignment=4):
     """
-    Pure Python 4-byte/4KB zip alignment according to Android ZIP alignment specification.
+    Pure Python 4-byte/16KB zip alignment according to Android ZIP alignment specification.
     """
     tmp_out = out_apk + ".align.tmp"
     try:
@@ -367,7 +367,7 @@ def _write_precompressed_entry(arcname, dt, crc, usize, csize, data_bytes, data_
 
 
 def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fast_store=False):
-    """Stream base APK entries, classes.dex, and assets directly into a 4-byte/4KB aligned APK in one pass."""
+    """Stream base APK entries, classes.dex, and assets directly into a 4-byte/16KB aligned APK in one pass."""
     tmp_out = out_apk + ".pkg.tmp"
     work_dir = os.path.dirname(os.path.abspath(tmp_out)) or "."
     futures = {}
@@ -380,7 +380,7 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
                 central_dirs.append(_copy_zip_entry(fbase, info, fout, alignment))
 
             pending = []
-            dex_comp = zipfile.ZIP_STORED if fast_store else zipfile.ZIP_DEFLATED
+            dex_comp = zipfile.ZIP_STORED
             if dex_path and os.path.isfile(dex_path) and "classes.dex" not in seen:
                 pending.append((dex_path, "classes.dex", dex_comp, os.path.getsize(dex_path)))
                 seen.add("classes.dex")
@@ -438,7 +438,7 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
 
 
 def check_alignment(apk_path, alignment=4):
-    """Verify every uncompressed entry obeys 4KB (.so) or N-byte alignment. Returns (ok, errors)."""
+    """Verify every uncompressed entry obeys 16KB (.so) or N-byte alignment. Returns (ok, errors)."""
     errors = []
     with zipfile.ZipFile(apk_path, "r") as zin, open(apk_path, "rb") as fin:
         for info in zin.infolist():
@@ -466,7 +466,7 @@ def main():
         alignment = int(sys.argv[3]) if len(sys.argv) > 3 else 4
         ok, errors = check_alignment(apk_path, alignment)
         if ok:
-            print(f"[OK] Alignment verified ({alignment}B / 4096B .so): {apk_path}")
+            print(f"[OK] Alignment verified ({alignment}B / 16384B .so): {apk_path}")
             sys.exit(0)
         for err in errors[:20]:
             print(f"[FAIL] {err}", file=sys.stderr)

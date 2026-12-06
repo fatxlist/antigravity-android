@@ -162,7 +162,7 @@ public final class SplashController {
                             return;
                         }
                         container.setVisibility(View.GONE);
-                        nativeDotsView.stopAnimation();
+                        nativeDotsView.releaseResources();
                         destroyErrorWebView();
                     }
                 })

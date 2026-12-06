@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.os.Environment;
 import android.system.Os;
 import android.util.Base64;
+import android.util.Base64OutputStream;
 
 import org.json.JSONObject;
 
@@ -449,56 +450,82 @@ public final class BackupRestoreHelper {
                 return errorJson("sync_not_configured");
             }
 
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            JSONObject exp = exportBackupToStream(
-                    context.getFilesDir(), defaultProjectsDir(context), baos,
-                    (scopesCsv == null || scopesCsv.trim().isEmpty()) ? "skills,conversations,configs" : scopesCsv);
-            if (!exp.optBoolean("ok", false)) {
-                return exp;
-            }
-            byte[] zipBytes = baos.toByteArray();
-            if (zipBytes.length > MAX_GITHUB_SYNC_BYTES) {
-                return errorJson("sync_payload_too_large");
-            }
+            File tmpZip = File.createTempFile("agy_gh_sync_", ".zip", context.getCacheDir());
+            try {
+                JSONObject exp;
+                try (FileOutputStream fos = new FileOutputStream(tmpZip)) {
+                    exp = exportBackupToStream(
+                            context.getFilesDir(), defaultProjectsDir(context), fos,
+                            (scopesCsv == null || scopesCsv.trim().isEmpty()) ? "skills,conversations,configs" : scopesCsv);
+                }
+                if (!exp.optBoolean("ok", false)) {
+                    return exp;
+                }
+                long zipLen = tmpZip.length();
+                if (zipLen > MAX_GITHUB_SYNC_BYTES) {
+                    return errorJson("sync_payload_too_large");
+                }
 
-            String apiUrl = "https://api.github.com/repos/" + repo + "/contents/" + path;
-            String existingSha = fetchRemoteSha(apiUrl + "?ref=" + branch, tok);
+                String apiUrl = "https://api.github.com/repos/" + repo + "/contents/" + path;
+                String existingSha = fetchRemoteSha(apiUrl + "?ref=" + branch, tok);
 
-            JSONObject body = new JSONObject();
-            body.put("message", "chore(sync): update Antigravity backup");
-            body.put("branch", branch);
-            body.put("content", Base64.encodeToString(zipBytes, Base64.NO_WRAP));
-            if (existingSha != null && !existingSha.isEmpty()) {
-                body.put("sha", existingSha);
+                StringBuilder header = new StringBuilder();
+                header.append("{\"message\":\"chore(sync): update Antigravity backup\",\"branch\":")
+                        .append(JSONObject.quote(branch));
+                if (existingSha != null && !existingSha.isEmpty()) {
+                    header.append(",\"sha\":").append(JSONObject.quote(existingSha));
+                }
+                header.append(",\"content\":\"");
+
+                HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                conn.setRequestMethod("PUT");
+                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("User-Agent", "Antigravity-Android");
+                conn.setDoOutput(true);
+                conn.setChunkedStreamingMode(BUFFER_SIZE);
+                try (OutputStream out = new BufferedOutputStream(conn.getOutputStream(), BUFFER_SIZE);
+                     InputStream fis = new BufferedInputStream(new FileInputStream(tmpZip), BUFFER_SIZE)) {
+                    out.write(header.toString().getBytes(StandardCharsets.UTF_8));
+                    Base64OutputStream b64 = new Base64OutputStream(out, Base64.NO_WRAP | Base64.NO_CLOSE);
+                    byte[] buf = new byte[BUFFER_SIZE];
+                    int n;
+                    while ((n = fis.read(buf)) != -1) {
+                        b64.write(buf, 0, n);
+                    }
+                    b64.flush();
+                    out.write("\"}".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                int code = conn.getResponseCode();
+                try (InputStream respIn = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream()) {
+                    if (respIn != null) {
+                        byte[] drain = new byte[4096];
+                        while (respIn.read(drain) != -1) {
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                conn.disconnect();
+                if (code < 200 || code >= 300) {
+                    return errorJson("github_push_http_" + code);
+                }
+
+                cfg.put("lastSyncAtMs", System.currentTimeMillis());
+                writePrivateJson(cfgFile, cfg);
+
+                JSONObject res = new JSONObject();
+                res.put("ok", true);
+                res.put("bytes", zipLen);
+                res.put("fileCount", exp.optInt("fileCount", 0));
+                res.put("lastSyncAtMs", cfg.optLong("lastSyncAtMs", 0L));
+                return res;
+            } finally {
+                tmpZip.delete();
             }
-
-            HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setRequestMethod("PUT");
-            conn.setRequestProperty("Authorization", "Bearer " + tok);
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("User-Agent", "Antigravity-Android");
-            conn.setDoOutput(true);
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-            }
-            int code = conn.getResponseCode();
-            conn.disconnect();
-            if (code < 200 || code >= 300) {
-                return errorJson("github_push_http_" + code);
-            }
-
-            cfg.put("lastSyncAtMs", System.currentTimeMillis());
-            writePrivateJson(cfgFile, cfg);
-
-            JSONObject res = new JSONObject();
-            res.put("ok", true);
-            res.put("bytes", zipBytes.length);
-            res.put("fileCount", exp.optInt("fileCount", 0));
-            res.put("lastSyncAtMs", cfg.optLong("lastSyncAtMs", 0L));
-            return res;
         } catch (Exception e) {
             return errorJson("github_push_failed: " + e.getMessage());
         }

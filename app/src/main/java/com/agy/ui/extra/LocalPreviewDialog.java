@@ -219,7 +219,7 @@ public final class LocalPreviewDialog extends Dialog {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            settings.setSafeBrowsingEnabled(true);
+            settings.setSafeBrowsingEnabled(false);
         }
     }
 

@@ -22,9 +22,10 @@ public final class AdaptiveFrameRateController {
     static final long TOUCH_DECAY_MS = 1200L;
     private static final long RESCHEDULE_THROTTLE_MS = 250L;
     private static final Method SET_REQUESTED_FRAME_RATE = resolveSetRequestedFrameRate();
+    private static final float FRAME_RATE_CATEGORY_DEFAULT = resolveDefaultFrameRateCategory();
 
     private final Activity activity;
-    private final WebView webView;
+    private WebView webView;
     private final Handler handler;
     private final Runnable decayRunnable;
 
@@ -48,7 +49,7 @@ public final class AdaptiveFrameRateController {
         };
     }
 
-    /** Pure-JVM testable frame-rate policy aligned with 120/60/40/30 Hz panel divisors. */
+    /** Pure-JVM testable frame-rate policy: 0f lets Android 16 LTPO scale 1-120Hz freely when cool. */
     public static float computeTargetFrameRate(boolean touchingOrFlinging, int thermalStatus) {
         if (thermalStatus >= 3) {
             return 30f;
@@ -56,7 +57,14 @@ public final class AdaptiveFrameRateController {
         if (thermalStatus == 2) {
             return touchingOrFlinging ? 60f : 30f;
         }
-        return touchingOrFlinging ? 120f : 60f;
+        return 0f;
+    }
+
+    public void setWebView(WebView webView) {
+        this.webView = webView;
+        if (webView != null && lastAppliedFps >= 0f) {
+            applyFrameRateToWebView(webView, lastAppliedFps);
+        }
     }
 
     private static Method resolveSetRequestedFrameRate() {
@@ -67,6 +75,17 @@ public final class AdaptiveFrameRateController {
             return View.class.getMethod("setRequestedFrameRate", float.class);
         } catch (Throwable ignored) {
             return null;
+        }
+    }
+
+    private static float resolveDefaultFrameRateCategory() {
+        if (Build.VERSION.SDK_INT < 35) {
+            return 0f;
+        }
+        try {
+            return View.class.getField("REQUESTED_FRAME_RATE_CATEGORY_DEFAULT").getFloat(null);
+        } catch (Throwable ignored) {
+            return 0f;
         }
     }
 
@@ -113,6 +132,9 @@ public final class AdaptiveFrameRateController {
     }
 
     public void onUserInteraction(boolean isActionUpOrCancel) {
+        if (thermalStatus < 2) {
+            return;
+        }
         if (!touchingOrFlinging) {
             touchingOrFlinging = true;
             applyIfChanged();
@@ -125,18 +147,23 @@ public final class AdaptiveFrameRateController {
         }
     }
 
+    private void applyFrameRateToWebView(WebView view, float target) {
+        if (SET_REQUESTED_FRAME_RATE != null && view != null) {
+            try {
+                float viewHint = (target == 0f) ? FRAME_RATE_CATEGORY_DEFAULT : target;
+                SET_REQUESTED_FRAME_RATE.invoke(view, viewHint);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void applyIfChanged() {
         float target = computeTargetFrameRate(touchingOrFlinging, thermalStatus);
         if (target == lastAppliedFps) {
             return;
         }
         lastAppliedFps = target;
-        if (SET_REQUESTED_FRAME_RATE != null && webView != null) {
-            try {
-                SET_REQUESTED_FRAME_RATE.invoke(webView, target);
-            } catch (Throwable ignored) {
-            }
-        }
+        applyFrameRateToWebView(webView, target);
         if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 Window window = activity.getWindow();

@@ -8,6 +8,9 @@ import org.json.JSONObject;
  */
 public final class CommandRecord {
 
+    public static final int MAX_STORED_STREAM_CHARS = 16 * 1024;
+    private static final String TRUNCATED_SUFFIX = "\n...[truncated]";
+
     public final String id;
     public final long timestamp;
     public final String cmd;
@@ -25,10 +28,20 @@ public final class CommandRecord {
         this.cmd = cmd != null ? cmd : "";
         this.exitCode = exitCode;
         this.durationMs = durationMs;
-        this.stdout = stdout != null ? stdout : "";
-        this.stderr = stderr != null ? stderr : "";
+        this.stdout = sanitizeStream(stdout);
+        this.stderr = sanitizeStream(stderr);
         this.status = status != null ? status : "UNKNOWN";
         this.source = source != null ? source : "system";
+    }
+
+    private static String sanitizeStream(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String capped = raw.length() > MAX_STORED_STREAM_CHARS
+                ? raw.substring(0, MAX_STORED_STREAM_CHARS) + TRUNCATED_SUFFIX
+                : raw;
+        return LogRedactor.redact(capped);
     }
 
     public JSONObject toJson() {
@@ -39,8 +52,8 @@ public final class CommandRecord {
             obj.put("cmd", cmd);
             obj.put("exit_code", exitCode);
             obj.put("duration_ms", durationMs);
-            obj.put("stdout", LogRedactor.redact(stdout));
-            obj.put("stderr", LogRedactor.redact(stderr));
+            obj.put("stdout", stdout);
+            obj.put("stderr", stderr);
             obj.put("status", status);
             obj.put("source", source);
         } catch (JSONException ignored) {

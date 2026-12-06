@@ -19,11 +19,7 @@ public final class NetworkMonitorHolder {
 
     private final Context appContext;
     private final Runnable onNetworkChanged;
-    private final ScheduledExecutorService dnsExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "AgyDnsSync");
-        t.setDaemon(true);
-        return t;
-    });
+    private ScheduledExecutorService dnsExecutor;
     private NetworkMonitor monitor;
     private ScheduledFuture<?> pendingWrite;
 
@@ -50,8 +46,20 @@ public final class NetworkMonitorHolder {
         }
     }
 
+    private ScheduledExecutorService ensureExecutorLocked() {
+        if (dnsExecutor == null || dnsExecutor.isShutdown()) {
+            dnsExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "AgyDnsSync");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return dnsExecutor;
+    }
+
     /** Registers the default-network callback once; refreshes DNS on changes and notifies recovery listeners. */
     public synchronized void start() {
+        ensureExecutorLocked();
         if (monitor == null) {
             monitor = new NetworkMonitor(
                     appContext,
@@ -75,7 +83,7 @@ public final class NetworkMonitorHolder {
         if (pendingWrite != null) {
             pendingWrite.cancel(false);
         }
-        pendingWrite = dnsExecutor.schedule(new Runnable() {
+        pendingWrite = ensureExecutorLocked().schedule(new Runnable() {
             @Override
             public void run() {
                 NetworkConfigWriter.write(appContext);
@@ -89,8 +97,12 @@ public final class NetworkMonitorHolder {
         }, DNS_WRITE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
     }
 
-    private void triggerImmediateRecovery() {
-        dnsExecutor.execute(new Runnable() {
+    private synchronized void triggerImmediateRecovery() {
+        if (pendingWrite != null) {
+            pendingWrite.cancel(false);
+            pendingWrite = null;
+        }
+        ensureExecutorLocked().execute(new Runnable() {
             @Override
             public void run() {
                 NetworkConfigWriter.write(appContext);
@@ -112,6 +124,10 @@ public final class NetworkMonitorHolder {
         }
         if (monitor != null) {
             monitor.unregister();
+        }
+        if (dnsExecutor != null) {
+            dnsExecutor.shutdownNow();
+            dnsExecutor = null;
         }
     }
 }

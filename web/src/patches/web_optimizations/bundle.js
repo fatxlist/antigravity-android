@@ -504,10 +504,22 @@ function installStyles(documentRef) {
       '  mask-image: none !important;',
       '}',
       '.backdrop-blur-sm, .backdrop-blur, .backdrop-blur-md, .backdrop-blur-lg, [class*="backdrop-blur"],',
+      '[style*="backdrop-filter"], [style*="backdropFilter"],',
       '.surface-glass, .agy-fastpick.surface-glass, .quick-input-widget.surface-glass,',
       '.surface-composer > .surface-composer-card, .home-greeting-title.home-greeting-frosted {',
       '  -webkit-backdrop-filter: none !important;',
       '  backdrop-filter: none !important;',
+      '}',
+      '.agy-user-bubble, .surface-composer, .agy-floating-composer-pill {',
+      '  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35) !important;',
+      '  transition-property: border-color, opacity !important;',
+      '}',
+      'html.no-animations .onboarding-shell, html.no-animations .onboarding-shell * {',
+      '  animation: none !important;',
+      '  filter: none !important;',
+      '}',
+      'html.agy-hidden *, html.agy-hidden *::before, html.agy-hidden *::after {',
+      '  animation-play-state: paused !important;',
       '}',
       'code[class*="language-"], pre[class*="language-"], code[class*="language-"] *, pre[class*="language-"] * {',
       '  text-shadow: none !important;',
@@ -573,10 +585,22 @@ function installStyles(documentRef) {
       '}',
       'html.agy-oled-black:not(.light),',
       'html.dark.agy-oled-black {',
-      '  --bg-main: #000000;',
-      '  --sdk-color-canvas: #000000;',
-      '  --sdk-background-viewport: #000000;',
-      '  --background: 0 0% 0%;',
+      '  --bg-main: #000000 !important;',
+      '  --background: #000000 !important;',
+      '  --shell: #000000 !important;',
+      '  --shell-canvas: #000000 !important;',
+      '  --sidebar: #000000 !important;',
+      '  --sidebar-muted: #000000 !important;',
+      '  --muted: #080808 !important;',
+      '  --card: #0a0a0a !important;',
+      '  --glass: #0a0a0a !important;',
+      '  --onyx-frame: #000000 !important;',
+      '  --onyx-well: #050505 !important;',
+      '  --onyx-raised: #0a0a0a !important;',
+      '  --sdk-color-canvas: #000000 !important;',
+      '  --sdk-background-viewport: #000000 !important;',
+      '  --sdk-background-base: #000000 !important;',
+      '  --sdk-background-primary: #000000 !important;',
       '}',
       'html.agy-oled-black:not(.light) body,',
       'html.agy-oled-black:not(.light) #root,',
@@ -587,6 +611,18 @@ function installStyles(documentRef) {
     ].join('\n');
 
     (documentRef.head || documentRef.documentElement).appendChild(style);
+    if (typeof documentRef.addEventListener === 'function' && !documentRef.__agHiddenAnimHooked) {
+      documentRef.__agHiddenAnimHooked = true;
+      var syncHiddenAnim = function () {
+        try {
+          if (documentRef.documentElement && documentRef.documentElement.classList) {
+            documentRef.documentElement.classList.toggle('agy-hidden', !!documentRef.hidden);
+          }
+        } catch (_) {}
+      };
+      documentRef.addEventListener('visibilitychange', syncHiddenAnim, { passive: true });
+      syncHiddenAnim();
+    }
   } catch (e) {}
 }
 

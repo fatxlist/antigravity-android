@@ -14,7 +14,11 @@ function isValidVerifiedId(id) {
 
 global.__AGY_VERIFIED_AGENT_GET__ = function (id) {
   if (!isValidVerifiedId(id)) return false;
-  if (agVerifiedStatus && agVerifiedStatus.get(id) === 1) return true;
+  if (agVerifiedStatus) {
+    var cached = agVerifiedStatus.get(id);
+    if (cached === 1) return true;
+    if (cached === 2) return false;
+  }
   try {
     var bridge = global.Android;
     var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;

@@ -120,7 +120,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         active_conns: AtomicUsize::new(0),
     });
 
-    const WORKER_THREADS: usize = 4;
+    const WORKER_THREADS: usize = 16;
     const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
@@ -157,7 +157,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             let q = Arc::clone(&queue);
             let st = Arc::clone(&state);
             let w = Arc::clone(&workers);
-            std::thread::spawn(move || loop {
+            let worker_fn = move || loop {
                 let mut stream = {
                     let (lock, cv) = &*q;
                     let mut guard = match lock.lock() {
@@ -189,7 +189,15 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
                 let _ = stream.set_nodelay(true);
                 handle_connection(&st, &mut stream);
                 st.active_conns.fetch_sub(1, Ordering::Relaxed);
-            });
+            };
+            if std::thread::Builder::new()
+                .name("agy-proxy-w".to_string())
+                .stack_size(512 * 1024)
+                .spawn(worker_fn.clone())
+                .is_err()
+            {
+                std::thread::spawn(worker_fn);
+            }
         }
     }
     Ok(())
@@ -210,10 +218,18 @@ fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
     let mut reader = BufReader::new(raw_stream);
 
     for req_idx in 0..MAX_KEEPALIVE_REQS {
+        if req_idx > 0 {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        }
         let req = match read_http_request_from_reader(&mut reader) {
-            Ok(r) => r,
+            Ok(r) => {
+                if req_idx > 0 {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+                }
+                r
+            }
             Err((code, msg)) => {
-                if req_idx == 0 || msg != "unexpected EOF" {
+                if req_idx == 0 {
                     let body = serde_json::to_vec(&json!({ "error": msg })).unwrap_or_default();
                     write_json(stream, code, &body);
                 }

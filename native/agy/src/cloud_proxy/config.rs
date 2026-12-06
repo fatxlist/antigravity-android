@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub const DEFAULT_CONTEXT_TOKENS: u64 = 128_000;
@@ -270,28 +270,28 @@ pub fn parse_config_str(raw: &str) -> Result<ExternalModelsConfig, String> {
 
 pub struct ConfigLoader {
     path: PathBuf,
-    state: Mutex<(Option<SystemTime>, ExternalModelsConfig)>,
+    state: Mutex<(Option<SystemTime>, Arc<ExternalModelsConfig>)>,
 }
 
 impl ConfigLoader {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            state: Mutex::new((None, ExternalModelsConfig::default())),
+            state: Mutex::new((None, Arc::new(ExternalModelsConfig::default()))),
         }
     }
 
-    pub fn load(&self) -> ExternalModelsConfig {
+    pub fn load(&self) -> Arc<ExternalModelsConfig> {
         let mtime = fs::metadata(&self.path).and_then(|m| m.modified()).ok();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if guard.0.is_some() && guard.0 == mtime {
-            return guard.1.clone();
+            return Arc::clone(&guard.1);
         }
-        let cfg = match fs::read_to_string(&self.path) {
+        let cfg = Arc::new(match fs::read_to_string(&self.path) {
             Ok(raw) => parse_config_str(&raw).unwrap_or_default(),
             Err(_) => ExternalModelsConfig::default(),
-        };
-        *guard = (mtime, cfg.clone());
+        });
+        *guard = (mtime, Arc::clone(&cfg));
         cfg
     }
 

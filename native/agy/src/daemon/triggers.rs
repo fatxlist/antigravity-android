@@ -1,19 +1,38 @@
-use crate::daemon::executor::{log_line, load_tasks, redact_secrets, DaemonPaths, TaskPool};
-use crate::gateway::{constant_time_eq, GatewayClient};
+use crate::daemon::executor::{gateway_post_command, log_line, load_tasks, redact_secrets, DaemonPaths, TaskPool};
+use crate::gateway::constant_time_eq;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type: &str) -> bool {
+static GITHUB_TRIGGER_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn github_trigger_agent() -> &'static ureq::Agent {
+    GITHUB_TRIGGER_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(2)
+            .build()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHubCheckResult {
+    Fired,
+    Unchanged,
+    Error,
+}
+
+pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type: &str) -> GitHubCheckResult {
     let Some(repo) = trigger.get("repo").and_then(Value::as_str).map(str::to_string) else {
-        return false;
+        return GitHubCheckResult::Error;
     };
     if repo.is_empty() {
-        return false;
+        return GitHubCheckResult::Error;
     }
     let token = std::env::var("GITHUB_TOKEN")
         .ok()
@@ -21,11 +40,7 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
         .or_else(|| trigger.get("token").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
     let url = format!("https://api.github.com/repos/{repo}/{endpoint_type}?state=open");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .max_idle_connections(0)
-        .build();
-    let mut req = agent
+    let mut req = github_trigger_agent()
         .get(&url)
         .set("User-Agent", "Antigravity-Daemon")
         .set("Accept", "application/vnd.github.v3+json");
@@ -36,13 +51,14 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
         Ok(resp) => {
             let txt = resp.into_string().unwrap_or_default();
             let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&txt) else {
-                return false;
+                return GitHubCheckResult::Error;
             };
             let key = format!("last_{endpoint_type}_count");
             let last_count = trigger.get(&key).and_then(Value::as_u64);
             let cur_count = items.len() as u64;
-            trigger[&key] = json!(cur_count);
-            trigger["last_check_ts"] = json!(crate::daemon::executor::now_secs());
+            if last_count != Some(cur_count) {
+                trigger[&key] = json!(cur_count);
+            }
             if let Some(prev) = last_count {
                 if cur_count > prev {
                     let title = items
@@ -51,15 +67,16 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
                         .and_then(Value::as_str)
                         .unwrap_or("New item");
                     log_line(paths, &format!("GitHub trigger fired for {repo} ({endpoint_type}): '{title}'"));
-                    return true;
+                    return GitHubCheckResult::Fired;
                 }
             }
+            GitHubCheckResult::Unchanged
         }
         Err(e) => {
             log_line(paths, &format!("GitHub check error for {repo}: {}", redact_secrets(&e.to_string(), &[&token])));
+            GitHubCheckResult::Error
         }
     }
-    false
 }
 
 pub fn check_file_watcher(paths: &DaemonPaths, trigger: &mut Value) -> bool {
@@ -91,8 +108,7 @@ pub fn check_battery_condition(paths: &DaemonPaths, trigger: &Value) -> bool {
         return false;
     };
     // Fast path: query SystemGatewayServer device_info without spawning rish.
-    let mut client = GatewayClient::new(paths.ph.home.clone());
-    let info = client.post_command("system_info", &json!({}), 3.0);
+    let info = gateway_post_command(&paths.ph.home, "system_info", &json!({}), 3.0);
     if info.get("ok").and_then(Value::as_bool) == Some(true) {
         if let Some(lvl) = info
             .get("battery")

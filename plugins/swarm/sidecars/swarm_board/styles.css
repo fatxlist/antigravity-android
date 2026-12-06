@@ -140,7 +140,7 @@ button { cursor: pointer; }
 ::selection { background: color-mix(in srgb, var(--sw-primary) 30%, transparent); }
 
 /* Thin scrollbars like the host. */
-* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sw-fg) 22%, transparent) transparent; }
+html { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sw-fg) 22%, transparent) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb {
   background: color-mix(in srgb, var(--sw-fg) 20%, transparent);
@@ -763,6 +763,11 @@ code.seq-ref-only { padding: 0; background: none; }
   animation: shimmer 1.5s ease-in-out infinite;
 }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .animate-shimmer-text, .live-dot::after, .skel {
+    animation: none !important;
+  }
+}
 .skel-header { display: flex; flex-direction: column; gap: 8px; }
 .skel-line { height: 10px; }
 .skel-tabs { display: flex; gap: 20px; margin: 18px 0 16px; padding-bottom: 10px; border-bottom: 1px solid var(--sw-line); }

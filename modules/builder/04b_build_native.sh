@@ -94,11 +94,11 @@ else
     export CC_aarch64_linux_android="$NDK_CLANG"
     [ -x "$NDK_BIN_DIR/llvm-ar" ] && export AR_aarch64_linux_android="$NDK_BIN_DIR/llvm-ar"
     [ -x "$NDK_BIN_DIR/llvm-ranlib" ] && export RANLIB_aarch64_linux_android="$NDK_BIN_DIR/llvm-ranlib"
-    export CFLAGS_aarch64_linux_android="${CFLAGS_aarch64_linux_android:--march=armv8-a}"
     echo "[*] Cross-compiling native agy ($HOST_TRIPLE -> $TARGET, linker=$NDK_CLANG)..."
 fi
 
 RUSTFLAGS_VAL="-C link-arg=-Wl,-z,max-page-size=16384"
+TARGET_FEATURES=""
 CARGO_TARGET_DIR_ARGS=()
 BUILT_BIN="$PROJECT_ROOT/native/agy/target/$TARGET/release/agy"
 if [ "$NATIVE_CPU" = "1" ] && [ -z "$TARGET_CPU" ]; then
@@ -109,14 +109,34 @@ if [ "$NATIVE_CPU" = "1" ] && [ -z "$TARGET_CPU" ]; then
         exit 1
     fi
 fi
+if [ "$TARGET_CPU" = "pixel10" ]; then
+    if rustc --target "$TARGET" --print cfg -C target-cpu=cortex-a725 >/dev/null 2>&1; then
+        TARGET_CPU="cortex-a725"
+    else
+        TARGET_CPU="cortex-a520"
+    fi
+    TARGET_FEATURES="+aes,+sha2,+sha3,+sm4"
+fi
+if [ "$HOST_TRIPLE" != "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ]; then
+    if [ -n "$TARGET_CPU" ] && "$NDK_CLANG" -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="-mcpu=${TARGET_CPU}+crypto"
+    elif [ -n "$TARGET_CPU" ] && "$NDK_CLANG" -march=armv8.2-a+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="-march=armv8.2-a+crypto"
+    else
+        export CFLAGS_aarch64_linux_android="-march=armv8-a"
+    fi
+fi
 if [ -n "$TARGET_CPU" ]; then
     RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-cpu=$TARGET_CPU"
+    if [ -n "$TARGET_FEATURES" ]; then
+        RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-feature=$TARGET_FEATURES"
+    fi
     if [ "${GITHUB_ACTIONS:-false}" != "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ]; then
         NATIVE_TARGET_DIR="$PROJECT_ROOT/native/agy/target-native"
         CARGO_TARGET_DIR_ARGS=(--target-dir "$NATIVE_TARGET_DIR")
         BUILT_BIN="$NATIVE_TARGET_DIR/$TARGET/release/agy"
     fi
-    echo "[*] Enabling device-specific optimization (-C target-cpu=$TARGET_CPU)..."
+    echo "[*] Enabling device-specific optimization (-C target-cpu=$TARGET_CPU${TARGET_FEATURES:+ -C target-feature=$TARGET_FEATURES})..."
 fi
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$RUSTFLAGS_VAL"
 

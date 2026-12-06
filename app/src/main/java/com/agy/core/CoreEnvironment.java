@@ -106,23 +106,36 @@ public final class CoreEnvironment {
         if (godebug != null && !godebug.isEmpty()) {
             gdb.append(godebug).append(',');
         }
-        gdb.append("netdns=go,asyncpreemptoff=1");
-        String armFlags = buildArmGodebugFlags(getCpuFeatures());
+        gdb.append("netdns=go");
+        CpuFeatures cpu = getCpuFeatures();
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R
+                || cpu.isMt676x
+                || isSafeArmGodebugFallbackEnabled()) {
+            gdb.append(",asyncpreemptoff=1");
+        }
+        String armFlags = buildArmGodebugFlags(cpu);
         if (!armFlags.isEmpty()) {
             gdb.append(',').append(armFlags);
         }
         env.put("GODEBUG", gdb.toString());
 
-        // Mobile Go runtime tuning: keep RSS bounded below Android LMKD thresholds and cap big.LITTLE thrashing.
+        // Mobile Go runtime tuning: scale memory limit & parallelism with device class.
+        long totalMemBytes = queryTotalDeviceMemoryBytes(rm.appContext());
         if (!env.containsKey("GOMEMLIMIT") || env.get("GOMEMLIMIT").isEmpty()) {
-            long memMiB = computeGoMemLimitMiB(queryTotalDeviceMemoryBytes(rm.appContext()));
+            long memMiB = computeGoMemLimitMiB(totalMemBytes);
             env.put("GOMEMLIMIT", memMiB + "MiB");
         }
         if (!env.containsKey("GOGC") || env.get("GOGC").isEmpty()) {
-            env.put("GOGC", "50");
+            env.put("GOGC", String.valueOf(computeGoGcPercent(totalMemBytes)));
         }
         if (!env.containsKey("GOMAXPROCS") || env.get("GOMAXPROCS").isEmpty()) {
             env.put("GOMAXPROCS", String.valueOf(computeGoMaxProcs(Runtime.getRuntime().availableProcessors())));
+        }
+        if (!env.containsKey("MALLOC_ARENA_MAX") || env.get("MALLOC_ARENA_MAX").isEmpty()) {
+            env.put("MALLOC_ARENA_MAX", "2");
+        }
+        if (!env.containsKey("GLIBC_TUNABLES") || env.get("GLIBC_TUNABLES").isEmpty()) {
+            env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072");
         }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
@@ -156,21 +169,29 @@ public final class CoreEnvironment {
         env.remove("LD_PRELOAD");
     }
 
-    /** Computes a bounded Go soft memory limit (256..512 MiB, ~12.5% of device RAM, default 384 MiB). */
+    /** Computes a bounded Go soft memory limit (256..1536 MiB, ~12.5% of device RAM, default 384 MiB). */
     public static long computeGoMemLimitMiB(long totalMemBytes) {
         if (totalMemBytes <= 0L) {
             return 384L;
         }
         long eighthMiB = (totalMemBytes / (1024L * 1024L)) / 8L;
-        return Math.max(256L, Math.min(512L, eighthMiB));
+        return Math.max(256L, Math.min(1536L, eighthMiB));
     }
 
-    /** Caps GOMAXPROCS between 2 and 4 cores (default 4) to avoid big.LITTLE scheduler contention. */
+    /** Returns GOGC=100 on >=8 GiB devices (12-16 GB Pixel 10), or 50 on tighter RAM devices. */
+    public static int computeGoGcPercent(long totalMemBytes) {
+        if (totalMemBytes <= 0L || totalMemBytes >= 8L * 1024L * 1024L * 1024L) {
+            return 100;
+        }
+        return 50;
+    }
+
+    /** Caps GOMAXPROCS between 2 and 6 cores (default 4) to match big+mid cores on Tensor G5. */
     public static int computeGoMaxProcs(int availableCpus) {
         if (availableCpus <= 0) {
             return 4;
         }
-        return Math.max(2, Math.min(availableCpus, 4));
+        return Math.max(2, Math.min(availableCpus, 6));
     }
 
     private static long queryTotalDeviceMemoryBytes(Context context) {

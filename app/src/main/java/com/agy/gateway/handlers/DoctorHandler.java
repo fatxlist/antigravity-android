@@ -237,7 +237,7 @@ public final class DoctorHandler {
             return -1L;
         }
         String cmdline = readBoundedUtf8(cmdlineFile, 512).replace('\0', ' ');
-        return cmdline.contains("agy-daemon") ? pid : -1L;
+        return (cmdline.contains("agy-daemon") || (cmdline.contains("agy") && cmdline.contains("daemon"))) ? pid : -1L;
     }
 
     private boolean hasNotificationPermission() {

@@ -417,6 +417,7 @@ public final class CoreProcessSupervisor {
     }
 
     private static void destroy(Process proc) {
+        boolean exited = false;
         if (proc != null) {
             long corePid = extractPid(proc);
             terminateDirectChildren(corePid, false);
@@ -424,7 +425,6 @@ public final class CoreProcessSupervisor {
                 proc.destroy();
             } catch (Exception ignored) {
             }
-            boolean exited = false;
             try {
                 exited = proc.waitFor(500, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ie) {
@@ -439,7 +439,9 @@ public final class CoreProcessSupervisor {
                 }
             }
         }
-        CoreLauncher.killOrphanCoreProcesses();
+        if (proc == null || !exited) {
+            CoreLauncher.killOrphanCoreProcesses();
+        }
     }
 
     private static void terminateDirectChildren(long parentPid, boolean force) {

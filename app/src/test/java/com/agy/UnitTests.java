@@ -466,6 +466,11 @@ public final class UnitTests {
                 + "<script src=\"https://example.com/ext.js\"></script>"
                 + "</head>";
         checkEquals("appendAssetVersion local js/css only", expected, versioned);
+        String gwRewritten = AppHtmlInjector.rewriteLocalAssetsToGateway(expected, 45160);
+        check("rewriteLocalAssetsToGateway rewrites css/js to 127.0.0.1:45160/assets/",
+                gwRewritten.contains("href=\"http://127.0.0.1:45160/assets/compiled_tailwind.css?v=20502_2.35.2_99\"")
+                        && gwRewritten.contains("src=\"http://127.0.0.1:45160/assets/generated/main.js?v=20502_2.35.2_99\"")
+                        && gwRewritten.contains("https://example.com/ext.js"));
 
         String injected = AppHtmlInjector.injectWithValues(
                 "<!doctype html><html><head><script src=\"./generated/main/main-00.js\"></script></head></html>",
@@ -490,12 +495,17 @@ public final class UnitTests {
         check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 384L);
         check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 256L);
         check("mem limit eighth 3GiB", CoreEnvironment.computeGoMemLimitMiB(3L * 1024L * 1024L * 1024L) == 384L);
-        check("mem limit cap 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 512L);
+        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 1024L);
+        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 1536L);
+        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 1536L);
+
+        check("gogc 100 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 100);
+        check("gogc 50 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 50);
 
         check("gomaxprocs default 0", CoreEnvironment.computeGoMaxProcs(0) == 4);
         check("gomaxprocs floor 1", CoreEnvironment.computeGoMaxProcs(1) == 2);
         check("gomaxprocs mid 4", CoreEnvironment.computeGoMaxProcs(4) == 4);
-        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 4);
+        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 6);
     }
 
     private static void testRuntimeManagerCpuFeatures() {
@@ -2130,7 +2140,7 @@ public final class UnitTests {
         ctrl.detachService(host);
     }
 
-    private static void testResourceOptimizations() {
+    private static void testResourceOptimizations() throws Exception {
         check("shouldKeepWebViewAliveForState false when idle",
                 !MainActivity.shouldKeepWebViewAliveForState(false, false));
         check("shouldKeepWebViewAliveForState true for voice",
@@ -2173,10 +2183,10 @@ public final class UnitTests {
                 !pruned.contains("native_completed_at:keep1") && !pruned.contains("native_completed_at:keep2"));
         check("pruned ignores non-finished keys", !pruned.contains("active_conversations"));
 
-        check("frame rate normal touching=120",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 120f);
-        check("frame rate normal idle=60",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 60f);
+        check("frame rate normal touching=0",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 0f);
+        check("frame rate normal idle=0",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 0f);
         check("frame rate moderate touching=60",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 2) == 60f);
         check("frame rate moderate idle=30",
@@ -2184,5 +2194,94 @@ public final class UnitTests {
         check("frame rate severe=30",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
                         && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 30f);
+
+        // Wave 1 checks: native agy daemon detection, streaming Connect update parser, CommandRecord cap
+        File w1Tmp = createTempTestDir("agy_wave1_");
+        try {
+            File procRoot = new File(w1Tmp, "proc");
+            File pidDir = new File(procRoot, "7777");
+            pidDir.mkdirs();
+            Files.write(new File(pidDir, "cmdline").toPath(),
+                    "/data/user/0/com.agy/files/runtime/bin/agy\0daemon\0start\0".getBytes(StandardCharsets.UTF_8));
+            File pidFile = new File(w1Tmp, "daemon.pid");
+            Files.write(pidFile.toPath(), "7777\n".getBytes(StandardCharsets.UTF_8));
+            check("DoctorHandler detects native agy daemon cmdline",
+                    DoctorHandler.readLiveDaemonPid(pidFile, procRoot) == 7777L);
+
+            File rtAgy = new File(w1Tmp, "files/runtime/bin/agy");
+            rtAgy.getParentFile().mkdirs();
+            Files.write(rtAgy.toPath(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            rtAgy.setExecutable(true);
+            check("CoreServerService.hasDaemonExecutable detects runtime/bin/agy",
+                    CoreServerService.hasDaemonExecutable(new File(w1Tmp, "files")));
+        } finally {
+            deleteRecursively(w1Tmp);
+        }
+
+        byte[] smallFrame = "{\"update\":{\"conversationId\":\"conv-1\",\"status\":\"CASCADE_RUN_STATUS_IDLE\",\"fullyIdle\":true}}"
+                .getBytes(StandardCharsets.UTF_8);
+        com.agy.core.NativeAgentStreamClient.ParsedUpdate smallParsed =
+                com.agy.core.NativeAgentStreamClient.parseUpdateStream(
+                        new java.io.ByteArrayInputStream(smallFrame), smallFrame.length);
+        check("parseUpdateStream normal frame",
+                "conv-1".equals(smallParsed.conversationId) && smallParsed.status == 1 && smallParsed.fullyIdle);
+
+        StringBuilder bigSb = new StringBuilder("{\"update\":{\"conversationId\":\"conv-big\",\"steps\":[");
+        for (int i = 0; i < 65000; i++) {
+            if (i > 0) bigSb.append(',');
+            bigSb.append("{\"text\":\"step-padding-0123456789abcdef0123456789abcdef0123456789abcdef\"}");
+        }
+        bigSb.append("],\"status\":\"CASCADE_RUN_STATUS_RUNNING\",\"fullyIdle\":false}}");
+        byte[] bigFrame = bigSb.toString().getBytes(StandardCharsets.UTF_8);
+        check("oversized frame > 4 MiB", bigFrame.length > ConnectFrameReader.MAX_MESSAGE_BYTES);
+        com.agy.core.NativeAgentStreamClient.ParsedUpdate bigParsed =
+                com.agy.core.NativeAgentStreamClient.parseUpdateStream(
+                        new java.io.ByteArrayInputStream(bigFrame), bigFrame.length);
+        check("parseUpdateStream oversized frame skips steps and reads trailing status",
+                "conv-big".equals(bigParsed.conversationId) && bigParsed.status == 2 && !bigParsed.fullyIdle);
+
+        StringBuilder longOut = new StringBuilder();
+        for (int i = 0; i < CommandRecord.MAX_STORED_STREAM_CHARS + 500; i++) longOut.append('a');
+        CommandRecord cappedRec = new CommandRecord("c1", 1L, "echo", 0, 1L, longOut.toString(), "", "SUCCESS", "test");
+        check("CommandRecord caps stored stdout",
+                cappedRec.stdout.length() <= CommandRecord.MAX_STORED_STREAM_CHARS + 32
+                        && cappedRec.stdout.endsWith("...[truncated]"));
+
+        // Wave 3 checks: IoUtil.readFileBytes, AtomicFileWriter.writeBytesNoSync, TermuxPrefixRewriter 4-byte non-ELF & dual-prefix
+        File w3Tmp = createTempTestDir("agy_wave3_");
+        try {
+            File f1 = new File(w3Tmp, "sample.bin");
+            byte[] payload = "wave3-data\nline2".getBytes(StandardCharsets.UTF_8);
+            check("AtomicFileWriter.writeBytesNoSync returns true",
+                    AtomicFileWriter.writeBytesNoSync(f1, payload));
+            check("IoUtil.readFileBytes exact match",
+                    java.util.Arrays.equals(payload, com.agy.util.IoUtil.readFileBytes(f1)));
+
+            File nonElf = new File(w3Tmp, "not_elf.bin");
+            byte[] nonElfBytes = "NOPE/data/data/com.termux/files/usr".getBytes(StandardCharsets.ISO_8859_1);
+            AtomicFileWriter.writeBytesNoSync(nonElf, nonElfBytes);
+            byte[] tData = "/data/data/com.termux".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] rData = "/data/data/com.agy///".getBytes(StandardCharsets.ISO_8859_1);
+            check("patchElfFile skips non-ELF via 4-byte magic",
+                    !TermuxPrefixRewriter.patchElfFile(nonElf, tData, rData));
+
+            File elfDual = new File(w3Tmp, "tool");
+            byte[] dualBytes = "\u007fELF\u0002\u0001\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000/data/data/com.termux:/data/user/0/com.termux"
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            AtomicFileWriter.writeBytesNoSync(elfDual, dualBytes);
+            byte[] tUser = "/data/user/0/com.termux".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] rUser = "/data/user/0/com.agy///".getBytes(StandardCharsets.ISO_8859_1);
+            check("patchElfFile rewrites /data/data",
+                    TermuxPrefixRewriter.patchElfFile(elfDual, tData, rData));
+            check("patchElfFile rewrites /data/user/0",
+                    TermuxPrefixRewriter.patchElfFile(elfDual, tUser, rUser));
+            String patchedStr = new String(com.agy.util.IoUtil.readFileBytes(elfDual), StandardCharsets.ISO_8859_1);
+            check("patchElfFile replaced both prefixes",
+                    patchedStr.contains("/data/data/com.agy///")
+                            && patchedStr.contains("/data/user/0/com.agy///")
+                            && !patchedStr.contains("com.termux"));
+        } finally {
+            deleteRecursively(w3Tmp);
+        }
     }
 }

@@ -55,7 +55,7 @@ public final class WebSettingsFactory {
             CookieManager.getInstance().setAcceptThirdPartyCookies(view, true);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            settings.setSafeBrowsingEnabled(true);
+            settings.setSafeBrowsingEnabled(false);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {

@@ -115,21 +115,58 @@ function balancePieces(pieces, count) {
   if (count === 0 || pieces.length === 0) return groups;
 
   let total = 0;
+  let maxPiece = 0;
   for (let i = 0; i < pieces.length; i++) {
-    total += pieces[i].length;
+    const len = pieces[i].length;
+    total += len;
+    if (len > maxPiece) maxPiece = len;
   }
   if (total === 0) {
     groups[0].push(...pieces);
     return groups;
   }
+  if (count === 1 || pieces.length <= count) {
+    for (let i = 0; i < pieces.length; i++) {
+      groups[Math.min(i, count - 1)].push(pieces[i]);
+    }
+    return groups;
+  }
 
-  const target = total / count;
-  let cum = 0;
+  let lo = maxPiece;
+  let hi = total;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    let bins = 1;
+    let cur = 0;
+    for (let i = 0; i < pieces.length; i++) {
+      const len = pieces[i].length;
+      if (cur + len > mid && cur > 0) {
+        bins++;
+        cur = len;
+      } else {
+        cur += len;
+      }
+    }
+    if (bins <= count) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  const limit = lo;
+  let gIdx = 0;
+  let curBytes = 0;
   for (let i = 0; i < pieces.length; i++) {
     const piece = pieces[i];
-    const idx = Math.min(count - 1, Math.floor(cum / target));
-    groups[idx].push(piece);
-    cum += piece.length;
+    const remainingPieces = pieces.length - i;
+    const remainingGroups = count - gIdx;
+    if (gIdx < count - 1 && (remainingPieces === remainingGroups - 1 || (curBytes > 0 && curBytes + piece.length > limit))) {
+      gIdx++;
+      curBytes = 0;
+    }
+    groups[gIdx].push(piece);
+    curBytes += piece.length;
   }
   return groups;
 }

@@ -612,13 +612,32 @@ public final class LoopbackSidecarProxy {
         }
     }
 
-    private static final class DisconnectingInputStream extends FilterInputStream {
+    static final class DisconnectingInputStream extends FilterInputStream {
         private final HttpURLConnection conn;
         private boolean closed = false;
+        private boolean eofReached = false;
 
         DisconnectingInputStream(InputStream in, HttpURLConnection conn) {
             super(in);
             this.conn = conn;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b == -1) {
+                eofReached = true;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n == -1) {
+                eofReached = true;
+            }
+            return n;
         }
 
         @Override
@@ -630,7 +649,9 @@ public final class LoopbackSidecarProxy {
             try {
                 super.close();
             } finally {
-                conn.disconnect();
+                if (!eofReached) {
+                    conn.disconnect();
+                }
             }
         }
     }

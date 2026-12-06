@@ -52,7 +52,13 @@ public class NativeSplashDotsView extends View {
         logoSizePx = 56.0f * density;
 
         updateTint();
+        ensureLogoBitmap();
+    }
 
+    private void ensureLogoBitmap() {
+        if (logoBitmap != null && !logoBitmap.isRecycled()) {
+            return;
+        }
         try {
             logoBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.splash_logo);
         } catch (Throwable ignored) {
@@ -80,6 +86,7 @@ public class NativeSplashDotsView extends View {
 
     public void startAnimation() {
         stopAnimation();
+        ensureLogoBitmap();
 
         // 1. Smooth entrance fade-in
         entranceAnimator = ValueAnimator.ofFloat(0f, 1f);
@@ -168,6 +175,7 @@ public class NativeSplashDotsView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        ensureLogoBitmap();
         if (logoBitmap == null || logoBitmap.isRecycled()) {
             return;
         }
