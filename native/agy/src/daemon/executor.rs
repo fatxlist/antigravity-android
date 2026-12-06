@@ -539,7 +539,6 @@ fn run_task_worker(
     let timeout_sec = task.get("timeout_sec").and_then(Value::as_u64).unwrap_or(60);
 
     log_line(paths, &format!("Worker started for task [{name}] (ID: {task_id})"));
-    notify(paths, "Antigravity Daemon", &format!("Running task: {name}"), Some(&format!("task_{task_id}")), None, None);
 
     let start_t = now_secs();
     let mut success = false;
@@ -607,7 +606,9 @@ fn run_task_worker(
     let status_str = if success { "Completed successfully" } else { "Failed" };
     let out_summary: String = output.chars().take(120).collect();
     log_line(paths, &format!("Task [{name}] {status_str} in {duration}s."));
-    notify(paths, &format!("Task {status_str}: {name}"), &format!("Finished in {duration}s. {out_summary}"), Some(&format!("task_done_{task_id}")), None, None);
+    if dispatched_cascade.is_empty() || !success {
+        notify(paths, &format!("Task {status_str}: {name}"), &format!("Finished in {duration}s. {out_summary}"), Some(&format!("task_done_{task_id}")), None, None);
+    }
 
     if wake_app {
         wake_antigravity_app(paths);

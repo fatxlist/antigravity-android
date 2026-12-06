@@ -39,14 +39,19 @@ public final class AgentNotifications {
     private static final String CHANNEL_WORKING = "agy_agent_working_v1";
     private static final String CHANNEL_FINISHED = "agy_agent_finished_v1";
     private static final String CHANNEL_IN_CHAT = "agy_agent_in_chat_v1";
+    private static final String RUNNING_TAG = "agy_running_summary";
     private static final int RUNNING_ID = 21001;
     private static final int FINISHED_ID = 21002;
     private static final int MAX_TITLES = 64;
+    private static final long COMPLETION_DEDUPE_MS = 45_000L;
+    private static final long GLOBAL_COMPLETION_DEDUPE_MS = 10_000L;
 
-    private static final AgentTaskTracker TRACKER = new AgentTaskTracker(5000L);
+    private static final AgentTaskTracker TRACKER = new AgentTaskTracker(30_000L);
     private static final Map<String, String> TITLES = new LinkedHashMap<>();
+    private static final Map<String, Long> RECENT_COMPLETIONS = new LinkedHashMap<>();
     private static volatile String visibleConversationId = "";
     private static volatile boolean appInForeground = false;
+    private static volatile NotificationManager sharedManager;
     private static AgentCompletionQueue sharedQueue;
     private static Handler sharedHandler;
 
@@ -56,13 +61,24 @@ public final class AgentNotifications {
     public AgentNotifications(Context ctx) {
         this.context = ctx.getApplicationContext();
         this.notifications = (NotificationManager) this.context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (this.notifications != null) {
+            sharedManager = this.notifications;
+        }
         ensureChannels();
         ensureQueue(this.context, this.notifications);
     }
 
     public static void setForegroundState(boolean foreground) {
         appInForeground = foreground;
-        if (!foreground) {
+        if (foreground) {
+            NotificationManager mgr = sharedManager;
+            if (mgr != null) {
+                try {
+                    mgr.cancel(RUNNING_TAG, RUNNING_ID);
+                } catch (Throwable ignored) {
+                }
+            }
+        } else {
             visibleConversationId = "";
         }
         AgentCompletionQueue q = sharedQueue;
@@ -73,9 +89,78 @@ public final class AgentNotifications {
 
     public static void setVisibleConversation(String conversationId) {
         visibleConversationId = conversationId != null ? conversationId.trim() : "";
+        if (!visibleConversationId.isEmpty() && appInForeground) {
+            NotificationManager mgr = sharedManager;
+            if (mgr != null) {
+                try {
+                    mgr.cancel(visibleConversationId, FINISHED_ID);
+                    mgr.cancel(visibleConversationId, RUNNING_ID);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         AgentCompletionQueue q = sharedQueue;
         if (q != null) {
             q.contextChanged();
+        }
+    }
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    public static boolean isConversationVisible(String conversationId) {
+        if (!appInForeground) {
+            return false;
+        }
+        if (conversationId == null || conversationId.trim().isEmpty()) {
+            return true;
+        }
+        String vis = visibleConversationId;
+        return vis != null && !vis.isEmpty() && vis.equals(conversationId.trim());
+    }
+
+    /**
+     * Cross-source completion deduplication across WebView, NativeObserver, and agy-daemon.
+     * Returns true if this caller should post the completion notification.
+     */
+    public static boolean tryClaimCompletionSlot(String conversationId, long nowMs) {
+        String key = (conversationId != null && !conversationId.trim().isEmpty())
+                ? conversationId.trim()
+                : "__global__";
+        synchronized (RECENT_COMPLETIONS) {
+            java.util.Iterator<Map.Entry<String, Long>> it = RECENT_COMPLETIONS.entrySet().iterator();
+            long latestAny = 0L;
+            while (it.hasNext()) {
+                Map.Entry<String, Long> e = it.next();
+                long ts = e.getValue() != null ? e.getValue() : 0L;
+                if (nowMs - ts > COMPLETION_DEDUPE_MS || ts > nowMs + 60_000L) {
+                    it.remove();
+                } else if (ts > latestAny) {
+                    latestAny = ts;
+                }
+            }
+            if ("__global__".equals(key)) {
+                if (latestAny > 0L && (nowMs - latestAny) < GLOBAL_COMPLETION_DEDUPE_MS) {
+                    return false;
+                }
+            } else {
+                Long prev = RECENT_COMPLETIONS.get(key);
+                if (prev != null && (nowMs - prev) < COMPLETION_DEDUPE_MS) {
+                    return false;
+                }
+            }
+            RECENT_COMPLETIONS.put(key, nowMs);
+            while (RECENT_COMPLETIONS.size() > MAX_TITLES) {
+                RECENT_COMPLETIONS.remove(RECENT_COMPLETIONS.keySet().iterator().next());
+            }
+            return true;
+        }
+    }
+
+    public static void resetCompletionDedupeForTest() {
+        synchronized (RECENT_COMPLETIONS) {
+            RECENT_COMPLETIONS.clear();
         }
     }
 
@@ -120,6 +205,7 @@ public final class AgentNotifications {
                 if (update.event == AgentTaskTracker.Event.FINISHED) {
                     if (notifications != null) {
                         notifications.cancel(update.conversationId, RUNNING_ID);
+                        notifications.cancel(RUNNING_TAG, RUNNING_ID);
                     }
                     final Handler h = sharedHandler;
                     final AgentCompletionQueue q = sharedQueue;
@@ -153,14 +239,14 @@ public final class AgentNotifications {
     }
 
     private void postWorking(String conversationId, String stage, long startedAt) {
-        if (notifications == null || isVisibleConversation(conversationId)) {
+        if (notifications == null || appInForeground || isVisibleConversation(conversationId)) {
             return;
         }
         String title = resolveTitle(conversationId, "Antigravity running");
         String body = (stage != null && !stage.isEmpty()) ? stage : "Agent is working";
         Notification n = buildNotification(CHANNEL_WORKING, title, body, conversationId,
                 true, false, startedAt);
-        notifications.notify(conversationId, RUNNING_ID, n);
+        notifications.notify(RUNNING_TAG, RUNNING_ID, n);
     }
 
     private static boolean isVisibleConversation(String conversationId) {
@@ -240,16 +326,20 @@ public final class AgentNotifications {
                 if (mgr == null) {
                     return false;
                 }
-                if (!headsUp) {
-                    // Conversation is currently open in foreground: clear any working banner silently.
+                if (!headsUp || appInForeground) {
+                    // App or conversation is currently in foreground: clear any working banner silently.
+                    mgr.cancel(RUNNING_TAG, RUNNING_ID);
                     mgr.cancel(entry.id, RUNNING_ID);
+                    return true;
+                }
+                if (!tryClaimCompletionSlot(entry.id, System.currentTimeMillis())) {
                     return true;
                 }
                 try {
                     String title = resolveTitle(entry.id, "Task completed");
                     String time = new SimpleDateFormat("HH:mm", Locale.getDefault())
                             .format(new Date(entry.completedAt));
-                    String body = "Agent finished at " + time + " — tap to open";
+                    String body = "Finished at " + time + " — tap to open";
                     Notification n = buildStaticNotification(
                             appCtx, CHANNEL_FINISHED, title, body, entry.id,
                             false, true, entry.completedAt);
@@ -312,6 +402,7 @@ public final class AgentNotifications {
                 .setShowWhen(true)
                 .setOngoing(ongoing)
                 .setAutoCancel(autoCancel)
+                .setOnlyAlertOnce(true)
                 .setContentIntent(pi);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             builder.setStyle(new Notification.BigTextStyle().bigText(body));

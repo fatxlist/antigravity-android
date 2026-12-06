@@ -20,6 +20,7 @@ var STORAGE_KEYS = {
   coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   sidecarsEnabled: 'ag_enable_sidecars',
   oledBlack: 'ag_oled_black',
+  reduceAnimations: 'ag_reduce_animations',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
@@ -155,6 +156,19 @@ function setEnterNewlineDesktopState(enabled) {
   return next;
 }
 
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
+  }
+  return next;
+}
+
 function getOledBlackState() {
   var stored = readStorage(STORAGE_KEYS.oledBlack);
   if (stored === 'false') return false;
@@ -181,6 +195,19 @@ function setOledBlackState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
   }
   return next;
 }
@@ -242,6 +269,19 @@ function setSidecarsEnabledState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getReduceAnimationsState() {
+  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+}
+
+function setReduceAnimationsState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
+  if (typeof global.__agSetReduceAnimations === 'function') {
+    global.__agSetReduceAnimations(next);
   }
   return next;
 }

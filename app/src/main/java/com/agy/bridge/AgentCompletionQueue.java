@@ -10,7 +10,7 @@ import java.util.List;
  */
 public final class AgentCompletionQueue {
 
-    public static final long ALERT_INTERVAL_MS = 5000L;
+    public static final long ALERT_INTERVAL_MS = 15_000L;
     public static final int MAX_PENDING = 128;
 
     public static final class Entry {

@@ -8,7 +8,7 @@ Android WebView runtime optimization patch concatenated via `web/src.manifest` i
 - `[bundle.js:BASE_UI_ANIMATIONS_DISABLED]` Global boolean flag set to `true` on `window` to disable Base UI animations.
 - `[bundle.js:__agIsImeAnimating]` Public function `window.__agIsImeAnimating()` returning `!!imeAnimating`.
 - `[bundle.js:__agSetImeAnimating]` Public function `window.__agSetImeAnimating(active)` toggling IME animation deferral, managing the 450ms failsafe timer, and flushing deferred resizes on deactivation.
-- `[bundle.js:__agWebOptimizations]` Public metadata object on `window`: `{ installed: true, version: '3.2.0' }`.
+- `[bundle.js:__agSetReduceAnimations]` Public function `window.__agSetReduceAnimations(enabled)` toggling `html.no-animations` (disabled by default; opt-in via `ag_reduce_animations === 'true'`).
 - `[bundle.js:__agPassivePatched]` / `[bundle.js:__agGated]` / `[bundle.js:__agFocusGuarded]` Idempotency marker flags placed on `EventTarget.prototype`, wrapped `window.ResizeObserver`, and `HTMLElement.prototype`.
 - `[bundle.js:__agTouchSynthetic]` Event marker checked by `recordTap` in `installFocusGuard` to ignore synthetic touch events.
 - `[bundle.js:installStyles]` Injects `<style data-agy="web-optimizations">` defining `:root` custom properties `--agy-safe-top`, `--agy-safe-bottom`, `--agy-safe-left`, `--agy-safe-right` from `--agy-inset-*` / `env(safe-area-inset-*)`, reacting to `html.agy-extra-keys`, and hiding broken `data:video/` thumbnails while styling `.agy-video-badge`.

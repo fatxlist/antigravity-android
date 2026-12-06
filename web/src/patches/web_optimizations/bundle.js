@@ -331,12 +331,23 @@ function installStyles(documentRef) {
       if (existing[i].parentNode) existing[i].parentNode.removeChild(existing[i]);
     }
 
+    function applyReduceAnimations(enabled) {
+      try {
+        var root = documentRef.documentElement;
+        if (!root || !root.classList) return;
+        if (enabled) root.classList.add('no-animations');
+        else root.classList.remove('no-animations');
+      } catch (_) {}
+    }
+
+    var reduceEnabled = false;
     try {
-      var reduceDisabled = global.localStorage && global.localStorage.getItem('ag_reduce_animations') === 'false';
-      if (!reduceDisabled && documentRef.documentElement && documentRef.documentElement.classList) {
-        documentRef.documentElement.classList.add('no-animations');
-      }
+      reduceEnabled = !!(global.localStorage && global.localStorage.getItem('ag_reduce_animations') === 'true');
     } catch (_) {}
+    applyReduceAnimations(reduceEnabled);
+    global.__agSetReduceAnimations = function (enabled) {
+      applyReduceAnimations(!!enabled);
+    };
 
     function applyOledBlack(enabled) {
       try {
@@ -553,9 +564,23 @@ function installStyles(documentRef) {
       '    max-width: 100%;',
       '  }',
       '}',
+      '.animate-shimmer-text,',
+      '.animate-shimmer-text.text-muted-foreground {',
+      '  overflow: hidden !important;',
+      '  overflow: clip !important;',
+      '  min-width: 0;',
+      '}',
+      '.animate-shimmer-text.truncate > .shimmer-text-mask > .shimmer-text-track > .shimmer-text-content {',
+      '  max-width: 25%;',
+      '  overflow: hidden;',
+      '  text-overflow: ellipsis;',
+      '  white-space: nowrap;',
+      '}',
       'html.no-animations .animate-shimmer-text,',
       'html.no-animations .animate-shimmer-text.text-muted-foreground {',
-      '  overflow: visible !important;',
+      '  overflow: hidden !important;',
+      '  text-overflow: ellipsis !important;',
+      '  color: var(--muted-foreground);',
       '}',
       'html.no-animations .animate-shimmer-text > .shimmer-text-mask,',
       'html.no-animations .animate-shimmer-text > .shimmer-text-mask > .shimmer-text-track,',

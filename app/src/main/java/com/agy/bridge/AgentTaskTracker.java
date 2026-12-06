@@ -13,7 +13,7 @@ public final class AgentTaskTracker {
     public static final int RUNNING = 2;
     public static final int BUSY = 4;
     public static final int MAX_TASKS = 16;
-    private static final long FINISHED_GRACE_MS = 4000L;
+    private static final long FINISHED_GRACE_MS = 10_000L;
     private static final String DEFAULT_STAGE = "Agent is working";
 
     public enum Event { NONE, STARTED, PROGRESS, FINISHED }

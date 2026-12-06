@@ -34,7 +34,26 @@ public final class AccountVaultStore {
     private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
     private static final int MAX_SNAPSHOT_JSON_BYTES = 64 * 1024;
     private static final int MAX_QUOTA_BUCKETS = 8;
+    public static final long MAX_COOLDOWN_MS = 7L * 24L * 60L * 60L * 1000L;
+    private static final long SUMMARY_FRESH_MS = 10L * 60L * 1000L;
+    private static final long DEFAULT_SHORT_COOLDOWN_MS = 16L * 60L * 1000L;
     private static final Object LOCK = new Object();
+
+    public static final class ResetDue {
+        public final String accountId;
+        public final String email;
+        public final String name;
+        public final String label;
+        public final long resetAtMs;
+
+        public ResetDue(String accountId, String email, String name, String label, long resetAtMs) {
+            this.accountId = accountId;
+            this.email = email;
+            this.name = name;
+            this.label = label;
+            this.resetAtMs = resetAtMs;
+        }
+    }
 
     private AccountVaultStore() {
     }
@@ -48,7 +67,9 @@ public final class AccountVaultStore {
 
     /** Captures the active token (if valid) + profile metadata and returns public account list JSON. */
     public static String syncCurrentAccount(Context context, String profileJson) {
-        return syncCurrentAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), profileJson);
+        String res = syncCurrentAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), profileJson);
+        QuotaResetNotifier.scheduleNext(context);
+        return res;
     }
 
     /** File-based overload for pure JVM testing and isolated token storage. */
@@ -141,18 +162,34 @@ public final class AccountVaultStore {
 
     /** Deletes a saved account from the vault and returns the updated public account list JSON. */
     public static String removeAccount(Context context, String accountId) {
-        return removeAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), accountId);
+        String res = removeAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), accountId);
+        QuotaResetNotifier.scheduleNext(context);
+        return res;
     }
 
     /** Marks the active or given account as temporarily quota-limited until {@code limitedUntilMs}. */
     public static String markAccountQuotaStatus(Context context, String accountId,
                                                 long limitedUntilMs, String errorCode) {
-        return markAccountQuotaStatus(
-                OAuthTokenStore.tokenFile(context), vaultFile(context), accountId, limitedUntilMs, errorCode);
+        return markAccountQuotaStatus(context, accountId, limitedUntilMs, errorCode, "");
+    }
+
+    /** Marks the active or given account as temporarily quota-limited with an optional model/bucket label. */
+    public static String markAccountQuotaStatus(Context context, String accountId,
+                                                long limitedUntilMs, String errorCode, String modelLabel) {
+        String res = markAccountQuotaStatus(
+                OAuthTokenStore.tokenFile(context), vaultFile(context),
+                accountId, limitedUntilMs, errorCode, modelLabel);
+        QuotaResetNotifier.scheduleNext(context);
+        return res;
     }
 
     public static String markAccountQuotaStatus(File tokenFile, File vaultFile, String accountId,
                                                 long limitedUntilMs, String errorCode) {
+        return markAccountQuotaStatus(tokenFile, vaultFile, accountId, limitedUntilMs, errorCode, "");
+    }
+
+    public static String markAccountQuotaStatus(File tokenFile, File vaultFile, String accountId,
+                                                long limitedUntilMs, String errorCode, String modelLabel) {
         synchronized (LOCK) {
             try {
                 if (vaultFile == null) {
@@ -165,12 +202,29 @@ public final class AccountVaultStore {
                 }
                 JSONArray accounts = vault.optJSONArray("accounts");
                 if (accounts != null && !targetId.isEmpty()) {
+                    long nowMs = System.currentTimeMillis();
+                    String cleanLabel = truncateText(modelLabel != null ? modelLabel : "", 64);
                     for (int i = 0; i < accounts.length(); i++) {
                         JSONObject item = accounts.optJSONObject(i);
                         if (item != null && targetId.equals(item.optString("id", ""))) {
-                            item.put("quota_limited_until_ms", Math.max(0L, limitedUntilMs));
+                            long effectiveUntil = Math.max(0L, limitedUntilMs);
+                            if (effectiveUntil > nowMs && (effectiveUntil - nowMs) <= DEFAULT_SHORT_COOLDOWN_MS) {
+                                long snapReset = findExhaustedResetAtMs(item.optJSONObject("quota_snapshot"), nowMs);
+                                if (snapReset > effectiveUntil && snapReset <= nowMs + MAX_COOLDOWN_MS) {
+                                    effectiveUntil = snapReset;
+                                }
+                            }
+                            item.put("quota_limited_until_ms", effectiveUntil);
                             item.put("last_error_code", errorCode != null ? errorCode.trim() : "");
-                            item.put("last_error_at_ms", System.currentTimeMillis());
+                            item.put("last_error_at_ms", nowMs);
+                            if (effectiveUntil > nowMs) {
+                                item.put("quota_reset_watch_ms", effectiveUntil);
+                                if (!cleanLabel.isEmpty()) {
+                                    item.put("quota_reset_label", cleanLabel);
+                                } else if (item.optString("quota_reset_label", "").isEmpty()) {
+                                    item.put("quota_reset_label", "Quota");
+                                }
+                            }
                             writePrivateAtomic(vaultFile, vault.toString(2));
                             break;
                         }
@@ -185,8 +239,12 @@ public final class AccountVaultStore {
 
     /** Persists a normalized quota snapshot JSON payload onto the active or specified account. */
     public static boolean updateQuotaSnapshot(Context context, String accountIdOrEmpty, String snapshotJson) {
-        return updateQuotaSnapshot(
+        boolean saved = updateQuotaSnapshot(
                 OAuthTokenStore.tokenFile(context), vaultFile(context), accountIdOrEmpty, snapshotJson);
+        if (saved) {
+            QuotaResetNotifier.scheduleNext(context);
+        }
+        return saved;
     }
 
     /** Pure-JVM testable overload persisting normalized quota buckets atomically ({@code 0600}). */
@@ -216,10 +274,22 @@ public final class AccountVaultStore {
                 if (accounts == null) {
                     return false;
                 }
+                String newSource = sanitized.optString("source", "");
+                double resolvedMin = optDoubleOr(sanitized, "minRemainingFraction", 1.0d);
                 for (int i = 0; i < accounts.length(); i++) {
                     JSONObject item = accounts.optJSONObject(i);
                     if (item != null && targetId.equals(item.optString("id", ""))) {
+                        JSONObject prevSnap = item.optJSONObject("quota_snapshot");
+                        if (prevSnap != null
+                                && "summary".equals(prevSnap.optString("source", ""))
+                                && "models".equals(newSource)) {
+                            long prevUpdated = prevSnap.optLong("updatedAtMs", 0L);
+                            if (prevUpdated > 0L && (nowMs - prevUpdated) < SUMMARY_FRESH_MS && resolvedMin > 0.001d) {
+                                return false;
+                            }
+                        }
                         item.put("quota_snapshot", sanitized);
+                        applySnapshotQuotaWatchLocked(item, sanitized, nowMs);
                         return writePrivateAtomic(vaultFile, vault.toString(2));
                     }
                 }
@@ -531,6 +601,8 @@ public final class AccountVaultStore {
         pub.put("addedAtMs", item.optLong("added_at_ms", 0L));
         pub.put("lastUsedAtMs", item.optLong("last_used_at_ms", 0L));
         pub.put("quotaLimitedUntilMs", quotaUntil);
+        pub.put("quotaResetWatchMs", item.optLong("quota_reset_watch_ms", 0L));
+        pub.put("quotaResetLabel", item.optString("quota_reset_label", ""));
         pub.put("lastErrorCode", item.optString("last_error_code", ""));
         pub.put("healthy", quotaUntil <= nowMs && (effective < 0.0d || effective > 0.0d));
         pub.put("active", active);
@@ -656,7 +728,7 @@ public final class AccountVaultStore {
                 continue;
             }
             double eff = computeEffectiveRemaining(item, nowMs);
-            if (eff == 0.0d) {
+            if (eff >= 0.0d && eff <= 0.001d) {
                 continue;
             }
             // Known positive quota > unknown (-1.0 maps to rank 0.0) so exhausted candidates lose.
@@ -723,8 +795,164 @@ public final class AccountVaultStore {
         out.put("updatedAtMs", updatedAt);
         out.put("minRemainingFraction", resolvedMin);
         out.put("earliestResetAtMs", resolvedReset);
+        out.put("source", truncateText(raw.optString("source", ""), 24));
         out.put("buckets", cleanBuckets);
         return out;
+    }
+
+    private static long findExhaustedResetAtMs(JSONObject snap, long nowMs) {
+        if (snap == null) {
+            return 0L;
+        }
+        long earliest = Long.MAX_VALUE;
+        JSONArray buckets = snap.optJSONArray("buckets");
+        if (buckets != null) {
+            for (int i = 0; i < buckets.length(); i++) {
+                JSONObject b = buckets.optJSONObject(i);
+                if (b == null) {
+                    continue;
+                }
+                double rem = optDoubleOr(b, "remainingFraction", -1.0d);
+                long resetAt = b.optLong("resetAtMs", 0L);
+                if (rem >= 0.0d && rem <= 0.01d && resetAt > nowMs && resetAt < earliest) {
+                    earliest = resetAt;
+                }
+            }
+        }
+        return earliest == Long.MAX_VALUE ? 0L : earliest;
+    }
+
+    private static void applySnapshotQuotaWatchLocked(JSONObject item, JSONObject snap, long nowMs) throws Exception {
+        JSONArray buckets = snap.optJSONArray("buckets");
+        long exhaustedResetMs = Long.MAX_VALUE;
+        String exhaustedLabel = "";
+        boolean sawBucket = false;
+        boolean allExhausted = true;
+        if (buckets != null) {
+            for (int i = 0; i < buckets.length(); i++) {
+                JSONObject b = buckets.optJSONObject(i);
+                if (b == null) {
+                    continue;
+                }
+                double rem = optDoubleOr(b, "remainingFraction", -1.0d);
+                if (rem < 0.0d) {
+                    continue;
+                }
+                sawBucket = true;
+                if (rem > 0.01d) {
+                    allExhausted = false;
+                } else {
+                    long resetAt = b.optLong("resetAtMs", 0L);
+                    if (resetAt > nowMs && resetAt < exhaustedResetMs) {
+                        exhaustedResetMs = resetAt;
+                        exhaustedLabel = b.optString("label", "Quota");
+                    }
+                }
+            }
+        }
+        if (exhaustedResetMs != Long.MAX_VALUE) {
+            item.put("quota_reset_watch_ms", exhaustedResetMs);
+            item.put("quota_reset_label", truncateText(exhaustedLabel, 64));
+            if (sawBucket && allExhausted) {
+                long curLimit = item.optLong("quota_limited_until_ms", 0L);
+                if (exhaustedResetMs > curLimit) {
+                    item.put("quota_limited_until_ms", exhaustedResetMs);
+                }
+            }
+        } else if ("summary".equals(snap.optString("source", ""))
+                && optDoubleOr(snap, "minRemainingFraction", 0.0d) > 0.05d) {
+            long updatedAt = snap.optLong("updatedAtMs", nowMs);
+            if (updatedAt > item.optLong("last_error_at_ms", 0L) + 10_000L) {
+                item.put("quota_limited_until_ms", 0L);
+                item.put("quota_reset_watch_ms", 0L);
+            }
+        }
+    }
+
+    /** Collects accounts whose armed quota reset timestamp has elapsed, deduplicating via {@code quota_reset_notified_at_ms}. */
+    public static List<ResetDue> collectDueQuotaResets(File vaultFile, long nowMs) {
+        List<ResetDue> due = new ArrayList<>();
+        if (vaultFile == null) {
+            return due;
+        }
+        synchronized (LOCK) {
+            try {
+                JSONObject vault = readVaultLocked(vaultFile);
+                JSONArray accounts = vault.optJSONArray("accounts");
+                if (accounts == null || accounts.length() == 0) {
+                    return due;
+                }
+                boolean dirty = false;
+                for (int i = 0; i < accounts.length(); i++) {
+                    JSONObject item = accounts.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    String id = item.optString("id", "");
+                    long watchMs = item.optLong("quota_reset_watch_ms", 0L);
+                    long notifiedAt = item.optLong("quota_reset_notified_at_ms", 0L);
+                    long limitedUntil = item.optLong("quota_limited_until_ms", 0L);
+                    if (limitedUntil > 0L && limitedUntil <= nowMs) {
+                        item.put("quota_limited_until_ms", 0L);
+                        dirty = true;
+                    }
+                    if (watchMs > 0L && watchMs <= nowMs) {
+                        if (!id.isEmpty() && notifiedAt < watchMs) {
+                            String label = item.optString("quota_reset_label", "Quota");
+                            if (label.isEmpty()) {
+                                label = "Quota";
+                            }
+                            due.add(new ResetDue(
+                                    id,
+                                    item.optString("email", ""),
+                                    item.optString("name", ""),
+                                    label,
+                                    watchMs));
+                            item.put("quota_reset_notified_at_ms", watchMs);
+                        }
+                        long nextReset = findExhaustedResetAtMs(item.optJSONObject("quota_snapshot"), nowMs);
+                        item.put("quota_reset_watch_ms", nextReset);
+                        dirty = true;
+                    }
+                }
+                if (dirty) {
+                    writePrivateAtomic(vaultFile, vault.toString(2));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "collectDueQuotaResets failed: " + e.getMessage());
+            }
+        }
+        return due;
+    }
+
+    /** Returns the earliest future armed quota reset timestamp across all accounts, or 0 if none. */
+    public static long findNextQuotaResetAtMs(File vaultFile, long nowMs) {
+        if (vaultFile == null) {
+            return 0L;
+        }
+        synchronized (LOCK) {
+            long earliest = Long.MAX_VALUE;
+            try {
+                JSONObject vault = readVaultLocked(vaultFile);
+                JSONArray accounts = vault.optJSONArray("accounts");
+                if (accounts == null) {
+                    return 0L;
+                }
+                for (int i = 0; i < accounts.length(); i++) {
+                    JSONObject item = accounts.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    long watchMs = item.optLong("quota_reset_watch_ms", 0L);
+                    long notifiedAt = item.optLong("quota_reset_notified_at_ms", 0L);
+                    if (watchMs > nowMs && notifiedAt < watchMs && watchMs < earliest) {
+                        earliest = watchMs;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            return earliest == Long.MAX_VALUE ? 0L : earliest;
+        }
     }
 
     private static double clampUnit(double v) {

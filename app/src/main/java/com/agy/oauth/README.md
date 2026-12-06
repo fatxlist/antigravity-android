@@ -11,6 +11,8 @@ Handles external-browser OAuth delegation, read-only detection of the standalone
   - `listAccountsJson(Context|File)` — lists saved accounts sorted active-first, then most recently used `[AccountVaultStore.java:listAccountsJson]`.
   - `activateAccount(Context|File, ..., accountId, outgoingProfileJson)` — saves outgoing token/metadata, atomically overwrites the active core token file, and updates `active_account_id` `[AccountVaultStore.java:activateAccount]`.
   - `removeAccount(Context|File, ..., accountId)` — removes a saved account entry from the vault `[AccountVaultStore.java:removeAccount]`.
+  - `collectDueQuotaResets(File, long)` / `findNextQuotaResetAtMs(File, long)` — collects elapsed quota-reset watches (deduplicated via `quota_reset_notified_at_ms`) and resolves the next `AlarmManager` wakeup timestamp `[AccountVaultStore.java:collectDueQuotaResets]` `[AccountVaultStore.java:findNextQuotaResetAtMs]`.
+- `QuotaResetNotifier` / `QuotaResetAlarmReceiver` — schedules background `AlarmManager` wakeups for exhausted accounts and posts a single notification on `agy_quota_reset_v1` when quota refreshes (toggleable via `isEnabled`/`setEnabled`) `[QuotaResetNotifier.java:scheduleNext]` `[QuotaResetNotifier.java:checkAndNotify]`.
 - `GoogleOAuthUrlRewriter` (`public final class`): `ensureAccountChooser(String)` enforces `prompt=select_account` on Google OAuth URLs `[GoogleOAuthUrlRewriter.java:ensureAccountChooser]`.
 - `GitHubDeviceAuth` (`public final class`): RFC 8628 GitHub Device Authorization Flow client (`startDeviceFlow`, `pollDeviceFlow`, `sanitizeVerificationUri`) `[GitHubDeviceAuth.java:startDeviceFlow]`.
 - `AuthUrlMatcher` (`public final class` `[AuthUrlMatcher.java:AuthUrlMatcher]`):
