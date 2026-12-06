@@ -53,7 +53,11 @@ public final class EnvInstallScheduler {
                     // The core is glibc and must not inherit bionic's LD_* vars,
                     // so bridges set the bionic env for each child only. Seeded
                     // packages can add commands, so refresh the bridge inventory after them.
-                    ShellBridgeInstaller.install(rm, fresh || seeded);
+                    if (fresh || seeded) {
+                        ShellBridgeInstaller.install(rm, true);
+                    } else {
+                        ShellBridgeInstaller.installIfStale(rm);
+                    }
                     Log.i(TAG, "env ready; bundle=" + manifest.bundleId
                             + " seeded=" + seeded + "; runtime/bin bridges refreshed");
                 } catch (Throwable e) {

@@ -86,10 +86,11 @@ public final class NetworkConfigWriter {
             }
         }
         String resolvContent = resolveResolvContent(DnsCollector.collectDnsServers(appContext), prev);
-        if (resolvContent.equals(lastResolvContent)
+        if (resolvContent.equals(prev)
                 && resolvFile.isFile()
                 && hostsFile.isFile()
                 && hostsFile.length() > 0) {
+            lastResolvContent = resolvContent;
             return;
         }
         AtomicFileWriter.writeText(resolvFile, resolvContent);

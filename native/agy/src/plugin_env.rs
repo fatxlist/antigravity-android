@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -421,8 +422,35 @@ fn resolve_github_env_with_account(
     (exports, Vec::new(), spec.domains)
 }
 
+pub type SecretsCacheSig = (Option<(i64, i64, u64)>, Option<(i64, i64, u64)>, Option<(i64, i64, u64)>);
+
+fn path_sig(p: &std::path::Path) -> Option<(i64, i64, u64)> {
+    fs::metadata(p).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.len()))
+}
+
+pub fn secrets_cache_sig() -> SecretsCacheSig {
+    (
+        path_sig(&secrets_path()),
+        path_sig(&user_scope_path()),
+        path_sig(&plugins_dir().join("github").join("auth.json")),
+    )
+}
+
 /// Apply resolved plugin credentials directly into the current process environment.
 pub fn apply_to_current_env() {
+    let source_is_plugin = std::env::var("_AGY_GH_TOKEN_SOURCE").ok().as_deref() == Some("plugin");
+    if source_is_plugin {
+        let requested = std::env::var("AGY_ACCOUNT").unwrap_or_default().trim().to_string();
+        if std::env::var("_AGY_GH_TOKEN_ACCOUNT").unwrap_or_default() == requested
+            && std::env::var("GH_TOKEN").ok().map(|v| !v.is_empty()).unwrap_or(false)
+            && std::env::var("GITHUB_TOKEN").ok().map(|v| !v.is_empty()).unwrap_or(false)
+        {
+            return;
+        }
+    } else if !secrets_path().is_file() {
+        return;
+    }
+
     let (exports, unsets, _) = resolve_github_env_with_account(None);
     for k in unsets {
         std::env::remove_var(k);

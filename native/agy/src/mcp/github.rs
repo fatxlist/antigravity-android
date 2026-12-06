@@ -1,6 +1,6 @@
 use crate::base64::decode_lossy;
 use crate::mcp::{make_text_result, serve_stdio, truncate_utf8_bytes, McpServer};
-use crate::plugin_env::resolve_github_token;
+use crate::plugin_env::{resolve_github_token, secrets_cache_sig, SecretsCacheSig};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::time::Duration;
@@ -12,27 +12,44 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 pub struct GitHubMcp {
     agent: ureq::Agent,
+    token_cache: Option<(Option<String>, SecretsCacheSig, Option<String>, Option<String>)>,
 }
 
 impl GitHubMcp {
     pub fn new() -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(25))
-            .max_idle_connections(0)
-            .max_idle_connections_per_host(0)
+            .max_idle_connections(4)
+            .max_idle_connections_per_host(2)
             .build();
-        Self { agent }
+        Self { agent, token_cache: None }
+    }
+
+    fn cached_token(&mut self, account: Option<&str>) -> Option<String> {
+        let sig = secrets_cache_sig();
+        let env_tok = std::env::var("GH_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.trim().is_empty()));
+        if let Some((ref ca, csig, ref cenv, ref ctok)) = self.token_cache {
+            if ca.as_deref() == account && csig == sig && *cenv == env_tok {
+                return ctok.clone();
+            }
+        }
+        let resolved = resolve_github_token(account);
+        self.token_cache = Some((account.map(str::to_string), sig, env_tok, resolved.clone()));
+        resolved
     }
 
     fn request(
-        &self,
+        &mut self,
         method: &str,
         path: &str,
         payload: Option<&Value>,
         account: Option<&str>,
         require_auth: bool,
     ) -> Value {
-        let token = resolve_github_token(account);
+        let token = self.cached_token(account);
         if require_auth && token.as_deref().unwrap_or("").is_empty() {
             return json!({
                 "ok": false,

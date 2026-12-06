@@ -10,6 +10,7 @@ import com.agy.core.CoreRuntimeState;
 import com.agy.core.VoiceForegroundService;
 import com.agy.log.CrashRecorder;
 import com.agy.log.LogRingBuffer;
+import com.agy.ui.webview.LocalAssetServer;
 import com.agy.util.AtomicFileWriter;
 
 import org.json.JSONObject;
@@ -28,9 +29,12 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
@@ -56,11 +60,13 @@ public final class SystemGatewayServer {
     private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_500;
     private static final int MAX_KEEPALIVE_REQS = 32;
     private static volatile int activePort = DEFAULT_PORT;
+    private static volatile boolean serverRunning = false;
 
     private final Context context;
     private volatile int port;
     private final GatewayDispatcher dispatcher;
     private final LogRingBuffer logBuffer;
+    private final LocalAssetServer staticAssetServer = new LocalAssetServer();
     private final ExecutorService executor = createGatewayExecutor();
     private final String gatewayToken;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
@@ -88,6 +94,10 @@ public final class SystemGatewayServer {
 
     public static int getActivePort() {
         return activePort;
+    }
+
+    public static boolean isServerRunning() {
+        return serverRunning;
     }
 
     private File logsDir() {
@@ -163,6 +173,7 @@ public final class SystemGatewayServer {
                     serverSocket.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
                 }
                 activePort = port;
+                serverRunning = true;
                 Log.i(TAG, "System Gateway listening on http://127.0.0.1:" + port + "/gateway");
                 try {
                     File pFile = new File(logsDir(), "gateway.port");
@@ -195,6 +206,7 @@ public final class SystemGatewayServer {
 
     public synchronized void stop() {
         running = false;
+        serverRunning = false;
         if (serverSocket != null) {
             try {
                 serverSocket.close();
@@ -305,6 +317,14 @@ public final class SystemGatewayServer {
                             && (isHttp11 || keepAliveRequested)
                             && (reqIdx + 1 < MAX_KEEPALIVE_REQS)
                             && running;
+
+                    if ("GET".equals(method) && path.startsWith("/assets/")) {
+                        serveStaticAsset(path, headers, out, keepAlive);
+                        if (!keepAlive) {
+                            return;
+                        }
+                        continue;
+                    }
 
                     JSONObject responseJson = new JSONObject();
                     int statusCode = 200;
@@ -527,6 +547,76 @@ public final class SystemGatewayServer {
             return null;
         }
         return new String(lineBuf, 0, pos, StandardCharsets.UTF_8);
+    }
+
+    private void serveStaticAsset(String path, Map<String, String> headers,
+                                  OutputStream out, boolean keepAlive) throws IOException {
+        int q = path.indexOf('?');
+        String rawPath = q >= 0 ? path.substring(0, q) : path;
+        String query = q >= 0 ? path.substring(q + 1) : "";
+        String relPath = rawPath.substring("/assets/".length());
+        File webDir = new File(context.getFilesDir(), "web");
+        LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.contains("..") || relPath.indexOf('\0') >= 0)
+                ? null
+                : staticAssetServer.resolveAsset(webDir, relPath);
+        if (asset == null) {
+            byte[] nf = "Not Found".getBytes(StandardCharsets.UTF_8);
+            String hdr = "HTTP/1.1 404 Not Found\r\n"
+                    + "Content-Type: text/plain; charset=utf-8\r\n"
+                    + "Content-Length: " + nf.length + "\r\n"
+                    + "Access-Control-Allow-Origin: *\r\n"
+                    + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+            out.write(hdr.getBytes(StandardCharsets.UTF_8));
+            out.write(nf);
+            out.flush();
+            return;
+        }
+        String etag = "\"" + asset.length + "-" + asset.lastModified + "\"";
+        String inm = headers.get("if-none-match");
+        String dateHdr = formatHttpDate(System.currentTimeMillis());
+        if (inm != null && inm.contains(etag)) {
+            String hdr = "HTTP/1.1 304 Not Modified\r\n"
+                    + "ETag: " + etag + "\r\n"
+                    + "Date: " + dateHdr + "\r\n"
+                    + "Access-Control-Allow-Origin: *\r\n"
+                    + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+            out.write(hdr.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return;
+        }
+        boolean hasVersion = query.contains("v=");
+        String cacheControl = hasVersion ? "public, max-age=31536000, immutable" : "no-cache";
+        String ctype = asset.encoding != null ? (asset.mime + "; charset=" + asset.encoding) : asset.mime;
+        String hdr = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + ctype + "\r\n"
+                + "Content-Length: " + asset.length + "\r\n"
+                + "Cache-Control: " + cacheControl + "\r\n"
+                + "ETag: " + etag + "\r\n"
+                + "Last-Modified: " + formatHttpDate(asset.lastModified > 0L ? asset.lastModified : System.currentTimeMillis()) + "\r\n"
+                + "Date: " + dateHdr + "\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
+                + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.UTF_8));
+        if (asset.cachedBytes != null) {
+            out.write(asset.cachedBytes);
+        } else {
+            try (InputStream body = asset.openStream()) {
+                if (body != null) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = body.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                }
+            }
+        }
+        out.flush();
+    }
+
+    private static String formatHttpDate(long epochMs) {
+        SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
+        return fmt.format(new Date(epochMs));
     }
 
     private static String parseQueryParam(String path, String key) {

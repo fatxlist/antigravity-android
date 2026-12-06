@@ -3,11 +3,25 @@ use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub static DAEMONIZED: AtomicBool = AtomicBool::new(false);
+static GW_CLIENT: OnceLock<Mutex<GatewayClient>> = OnceLock::new();
+static LOOPBACK_RPC_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+pub fn gateway_post_command(home: &Path, command: &str, payload: &Value, timeout_secs: f64) -> Value {
+    let lock = GW_CLIENT.get_or_init(|| Mutex::new(GatewayClient::new(home.to_path_buf())));
+    if let Ok(mut client) = lock.lock() {
+        return client.post_command(command, payload, timeout_secs);
+    }
+    GatewayClient::new(home.to_path_buf()).post_command(command, payload, timeout_secs)
+}
 
 pub const LANGUAGE_SERVER_SERVICE: &str = "exa.language_server_pb.LanguageServerService";
 pub const CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT: i64 = 1;
@@ -100,23 +114,41 @@ pub fn log_line(paths: &DaemonPaths, msg: &str) {
     let safe = redact_secrets(msg, &[]);
     let ts = format_utc_timestamp(now_secs() as u64);
     let formatted = format!("[{ts}] {safe}");
-    println!("{formatted}");
-    ensure_private_dir(&paths.config_dir);
-    if let Ok(meta) = fs::metadata(&paths.log_file) {
-        if meta.len() >= MAX_LOG_BYTES {
+    let daemonized = DAEMONIZED.load(Ordering::Relaxed);
+    if !daemonized {
+        println!("{formatted}");
+    }
+    let meta = fs::metadata(&paths.log_file).ok();
+    let rotated = if let Some(ref m) = meta {
+        if m.len() >= MAX_LOG_BYTES {
             let old = paths.config_dir.join("daemon.log.old");
             let _ = fs::remove_file(&old);
             let _ = fs::rename(&paths.log_file, &old);
+            true
+        } else {
+            false
         }
-    }
+    } else {
+        ensure_private_dir(&paths.config_dir);
+        false
+    };
+    let need_chmod = meta.is_none() || rotated;
     if let Ok(mut f) = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(&paths.log_file)
     {
+        if need_chmod {
+            let _ = fs::set_permissions(&paths.log_file, fs::Permissions::from_mode(0o600));
+            if rotated && daemonized {
+                unsafe {
+                    libc::dup2(f.as_raw_fd(), 1);
+                    libc::dup2(f.as_raw_fd(), 2);
+                }
+            }
+        }
         let _ = writeln!(f, "{formatted}");
-        let _ = fs::set_permissions(&paths.log_file, fs::Permissions::from_mode(0o600));
     }
 }
 
@@ -184,8 +216,7 @@ pub fn notify(paths: &DaemonPaths, title: &str, message: &str, tag: Option<&str>
     if let Some(cid) = cascade_id.filter(|s| !s.is_empty()) {
         payload["cascade_id"] = json!(cid);
     }
-    let mut client = GatewayClient::new(paths.ph.home.clone());
-    let resp = client.post_command("notify", &payload, 3.0);
+    let resp = gateway_post_command(&paths.ph.home, "notify", &payload, 3.0);
     resp.get("ok").and_then(Value::as_bool) == Some(true)
 }
 
@@ -245,62 +276,125 @@ fn load_core_state(paths: &DaemonPaths) -> Option<(String, String)> {
     Some((base_url, csrf))
 }
 
-fn connect_rpc_call(paths: &DaemonPaths, base_url: &str, method: &str, payload: &Value, csrf: &str, timeout_sec: u64) -> Result<Value, String> {
-    let url = format!("{}/{}/{}", base_url.trim_end_matches('/'), LANGUAGE_SERVER_SERVICE, method);
-    let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-    if url.starts_with("http://") {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(timeout_sec))
-            .max_idle_connections(0)
-            .build();
-        let mut req = agent
-            .post(&url)
-            .set("Content-Type", "application/json")
-            .set("Connect-Protocol-Version", "1");
-        if !csrf.is_empty() {
-            req = req.set("x-codeium-csrf-token", csrf);
-        }
-        return match req.send_string(&body) {
-            Ok(r) => {
-                let txt = r.into_string().unwrap_or_default();
-                Ok(serde_json::from_str(&txt).unwrap_or_else(|_| json!({})))
-            }
-            Err(ureq::Error::Status(c, r)) => Err(format!("ConnectRPC {method} HTTP {c}: {}", r.into_string().unwrap_or_default())),
-            Err(ureq::Error::Transport(t)) => Err(format!("ConnectRPC {method} connection error: {t}")),
+#[derive(Debug)]
+struct LoopbackCertVerifier;
+
+impl rustls::client::danger::ServerCertVerifier for LoopbackCertVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        server_name: &rustls_pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let is_loopback = match server_name {
+            rustls_pki_types::ServerName::IpAddress(ip) => match ip {
+                rustls_pki_types::IpAddr::V4(v4) => std::net::Ipv4Addr::from(*v4).is_loopback(),
+                rustls_pki_types::IpAddr::V6(v6) => std::net::Ipv6Addr::from(*v6).is_loopback(),
+            },
+            rustls_pki_types::ServerName::DnsName(d) => d.as_ref().eq_ignore_ascii_case("localhost"),
+            _ => false,
         };
+        if is_loopback {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName,
+            ))
+        }
     }
 
-    // Loopback language_server uses an ephemeral self-signed cert; use curl -sk cleanly without extra TLS crates.
-    let curl = paths.ph.prefix.join("bin").join("curl");
-    let curl_bin = if curl.is_file() { curl } else { PathBuf::from("curl") };
-    let mut cmd = Command::new(curl_bin);
-    cmd.arg("-sS")
-        .arg("-k")
-        .arg("--max-time")
-        .arg(timeout_sec.to_string())
-        .arg("-X")
-        .arg("POST")
-        .arg(&url)
-        .arg("-H")
-        .arg("Content-Type: application/json")
-        .arg("-H")
-        .arg("Connect-Protocol-Version: 1");
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let rest = base_url
+        .strip_prefix("https://")
+        .or_else(|| base_url.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().map(|h| h.trim_start_matches('['))
+    } else {
+        authority.split(':').next()
+    }
+    .unwrap_or("");
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "::1"
+}
+
+fn loopback_rpc_agent() -> &'static ureq::Agent {
+    LOOPBACK_RPC_AGENT.get_or_init(|| {
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(LoopbackCertVerifier))
+        .with_no_client_auth();
+        ureq::AgentBuilder::new()
+            .tls_config(Arc::new(cfg))
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(2)
+            .build()
+    })
+}
+
+fn connect_rpc_call(_paths: &DaemonPaths, base_url: &str, method: &str, payload: &Value, csrf: &str, timeout_sec: u64) -> Result<Value, String> {
+    if !is_loopback_base_url(base_url) {
+        return Err(format!("ConnectRPC {method} refused non-loopback base_url: {base_url}"));
+    }
+    let url = format!("{}/{}/{}", base_url.trim_end_matches('/'), LANGUAGE_SERVER_SERVICE, method);
+    let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+    let mut req = loopback_rpc_agent()
+        .post(&url)
+        .timeout(Duration::from_secs(timeout_sec.max(1)))
+        .set("Content-Type", "application/json")
+        .set("Connect-Protocol-Version", "1");
     if !csrf.is_empty() {
-        cmd.arg("-H").arg(format!("x-codeium-csrf-token: {csrf}"));
+        req = req.set("x-codeium-csrf-token", csrf);
     }
-    cmd.arg("--data-binary").arg("@-");
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("ConnectRPC {method} curl spawn failed: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(body.as_bytes());
+    match req.send_string(&body) {
+        Ok(r) => {
+            let txt = r.into_string().unwrap_or_default();
+            Ok(if txt.is_empty() { json!({}) } else { serde_json::from_str(&txt).unwrap_or_else(|_| json!({})) })
+        }
+        Err(ureq::Error::Status(c, r)) => Err(format!("ConnectRPC {method} HTTP {c}: {}", r.into_string().unwrap_or_default())),
+        Err(ureq::Error::Transport(t)) => Err(format!("ConnectRPC {method} connection error: {t}")),
     }
-    let output = child.wait_with_output().map_err(|e| format!("ConnectRPC {method} wait failed: {e}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("ConnectRPC {method} failed: {err}"));
-    }
-    let txt = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if txt.is_empty() { json!({}) } else { serde_json::from_str(&txt).unwrap_or_else(|_| json!({})) })
 }
 
 pub fn execute_ai_prompt(paths: &DaemonPaths, prompt: &str, project: &str, convo_id: &str, timeout_sec: u64) -> Result<String, String> {
@@ -484,6 +578,12 @@ fn run_task_worker(
         if !project.is_empty() {
             cmd.env("AGY_PROJECT_DIR", project);
         }
+        unsafe {
+            cmd.pre_exec(|| {
+                crate::cpu_tune::reset_child_priority();
+                Ok(())
+            });
+        }
         match cmd.output() {
             Ok(out) => {
                 success = out.status.success();
@@ -577,4 +677,33 @@ pub fn _exec_cmd_direct(bin: &Path, args: &[&str]) -> i32 {
     let err = Command::new(bin).args(args).exec();
     eprintln!("exec {} failed: {err}", bin.display());
     127
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::client::danger::ServerCertVerifier;
+    use rustls_pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
+
+    #[test]
+    fn loopback_cert_verifier_allows_loopback_and_rejects_remote() {
+        let verifier = LoopbackCertVerifier;
+        let cert = CertificateDer::from(Vec::new());
+        let now = UnixTime::now();
+
+        let v4 = ServerName::IpAddress(IpAddr::V4([127, 0, 0, 1].into()));
+        assert!(verifier.verify_server_cert(&cert, &[], &v4, &[], now).is_ok());
+
+        let v6 = ServerName::IpAddress(IpAddr::V6([0, 0, 0, 0, 0, 0, 0, 1].into()));
+        assert!(verifier.verify_server_cert(&cert, &[], &v6, &[], now).is_ok());
+
+        let lh = ServerName::try_from("localhost").unwrap();
+        assert!(verifier.verify_server_cert(&cert, &[], &lh, &[], now).is_ok());
+
+        let remote_ip = ServerName::IpAddress(IpAddr::V4([8, 8, 8, 8].into()));
+        assert!(verifier.verify_server_cert(&cert, &[], &remote_ip, &[], now).is_err());
+
+        let remote_dns = ServerName::try_from("example.com").unwrap();
+        assert!(verifier.verify_server_cert(&cert, &[], &remote_dns, &[], now).is_err());
+    }
 }

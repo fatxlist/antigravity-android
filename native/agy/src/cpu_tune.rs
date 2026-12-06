@@ -80,6 +80,16 @@ pub fn apply_background_priority(nice_delta: i32, pin_efficiency: bool) {
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 pub fn apply_background_priority(_nice_delta: i32, _pin_efficiency: bool) {}
 
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub fn reset_child_priority() {
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "linux")))]
+pub fn reset_child_priority() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

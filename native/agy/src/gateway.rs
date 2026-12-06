@@ -184,49 +184,64 @@ pub fn post_gateway_json(
     json_body: &str,
     timeout_secs: u64,
 ) -> Result<bool, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(timeout_secs))
-        .build();
-    let url = format!("http://127.0.0.1:{}/gateway", port);
-    let resp = agent
-        .post(&url)
-        .set("Content-Type", "application/json")
-        .set("X-Agy-Gateway-Token", token)
-        .send_string(json_body);
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+    let sock = TcpStream::connect_timeout(&addr, timeout).map_err(|e| e.to_string())?;
+    let _ = sock.set_nodelay(true);
+    let _ = sock.set_read_timeout(Some(timeout));
+    let _ = sock.set_write_timeout(Some(timeout));
 
-    match resp {
-        Ok(r) => {
-            if r.status() != 200 {
+    let body = json_body.as_bytes();
+    let mut req = Vec::with_capacity(256 + body.len());
+    req.extend_from_slice(
+        format!(
+            "POST /gateway HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\n"
+        )
+        .as_bytes(),
+    );
+    if !token.is_empty() {
+        req.extend_from_slice(format!("X-Agy-Gateway-Token: {token}\r\n").as_bytes());
+    }
+    req.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+    req.extend_from_slice(body);
+
+    let mut reader = BufReader::new(sock);
+    reader
+        .get_mut()
+        .write_all(&req)
+        .and_then(|_| reader.get_mut().flush())
+        .map_err(|e| e.to_string())?;
+
+    match read_http_json_response(&mut reader) {
+        Ok((status, _, raw_body, _)) => {
+            if status != 200 || raw_body.is_empty() {
                 return Ok(false);
             }
-            let text = r.into_string().unwrap_or_default();
-            if text.is_empty() {
-                return Ok(false);
-            }
-            let parsed: serde_json::Value = match serde_json::from_str(&text) {
+            let parsed: serde_json::Value = match serde_json::from_slice(&raw_body) {
                 Ok(v) => v,
                 Err(_) => return Ok(false),
             };
             Ok(parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
         }
-        Err(ureq::Error::Status(_, _)) => Ok(false),
-        Err(ureq::Error::Transport(t)) => Err(t.to_string()),
+        Err(e) => Err(e),
     }
 }
 
 /// Persistent HTTP/1.1 keep-alive client for loopback SystemGatewayServer.
 pub struct GatewayClient {
     home: PathBuf,
-    stream: Option<TcpStream>,
+    conn: Option<BufReader<TcpStream>>,
     port: u16,
+    token: Option<String>,
 }
 
 impl GatewayClient {
     pub fn new(home: PathBuf) -> Self {
         Self {
             home,
-            stream: None,
+            conn: None,
             port: 0,
+            token: None,
         }
     }
 
@@ -255,24 +270,29 @@ impl GatewayClient {
         body: Option<&[u8]>,
         timeout_secs: f64,
     ) -> serde_json::Value {
-        let port = resolve_gateway_port(&self.home);
-        let token = read_gateway_token(&self.home).unwrap_or_default();
-        if self.port != port {
-            self.stream = None;
-            self.port = port;
-        }
         let timeout = Duration::from_millis((timeout_secs.max(1.0) * 1000.0) as u64);
 
         for attempt in 0..2 {
-            let reused = self.stream.is_some();
-            if self.stream.is_none() {
+            if self.port == 0 {
+                self.port = resolve_gateway_port(&self.home);
+            }
+            if self.token.is_none() {
+                self.token = Some(read_gateway_token(&self.home).unwrap_or_default());
+            }
+            let port = self.port;
+            let token = self.token.as_deref().unwrap_or("");
+            let reused = self.conn.is_some();
+
+            if self.conn.is_none() {
                 let addr: SocketAddr = ([127, 0, 0, 1], port).into();
                 match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
                     Ok(s) => {
                         let _ = s.set_nodelay(true);
-                        self.stream = Some(s);
+                        self.conn = Some(BufReader::new(s));
                     }
                     Err(e) => {
+                        self.port = 0;
+                        self.token = None;
                         return serde_json::json!({
                             "ok": false,
                             "error": format!("Gateway unreachable at 127.0.0.1:{port}: {e}")
@@ -281,29 +301,36 @@ impl GatewayClient {
                 }
             }
 
-            let Some(sock) = self.stream.as_mut() else {
+            let Some(reader) = self.conn.as_mut() else {
                 continue;
             };
-            let _ = sock.set_read_timeout(Some(timeout));
-            let _ = sock.set_write_timeout(Some(Duration::from_secs(10)));
+            let _ = reader.get_ref().set_read_timeout(Some(timeout));
+            let _ = reader.get_ref().set_write_timeout(Some(Duration::from_secs(10)));
 
-            let mut req = format!(
-                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n"
+            let body_len = body.map(|b| b.len()).unwrap_or(0);
+            let mut req_buf = Vec::with_capacity(256 + body_len);
+            req_buf.extend_from_slice(
+                format!(
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n"
+                )
+                .as_bytes(),
             );
             if !token.is_empty() {
-                req.push_str(&format!("X-Agy-Gateway-Token: {token}\r\n"));
+                req_buf.extend_from_slice(format!("X-Agy-Gateway-Token: {token}\r\n").as_bytes());
             }
             if let Some(b) = body {
-                req.push_str("Content-Type: application/json; charset=utf-8\r\n");
-                req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+                req_buf.extend_from_slice(b"Content-Type: application/json; charset=utf-8\r\n");
+                req_buf.extend_from_slice(format!("Content-Length: {}\r\n", b.len()).as_bytes());
+                req_buf.extend_from_slice(b"\r\n");
+                req_buf.extend_from_slice(b);
+            } else {
+                req_buf.extend_from_slice(b"\r\n");
             }
-            req.push_str("\r\n");
 
-            if sock.write_all(req.as_bytes()).is_err()
-                || body.map(|b| sock.write_all(b).is_err()).unwrap_or(false)
-                || sock.flush().is_err()
-            {
-                self.stream = None;
+            if reader.get_mut().write_all(&req_buf).is_err() || reader.get_mut().flush().is_err() {
+                self.conn = None;
+                self.port = 0;
+                self.token = None;
                 if reused && attempt == 0 {
                     continue;
                 }
@@ -313,10 +340,16 @@ impl GatewayClient {
                 });
             }
 
-            match read_http_json_response(sock) {
+            match read_http_json_response(reader) {
                 Ok((status, reason, raw_body, keep_alive)) => {
                     if !keep_alive {
-                        self.stream = None;
+                        self.conn = None;
+                    }
+                    if status == 401 && attempt == 0 {
+                        self.conn = None;
+                        self.port = 0;
+                        self.token = None;
+                        continue;
                     }
                     let text = String::from_utf8_lossy(&raw_body).trim().to_string();
                     if status >= 400 {
@@ -333,7 +366,9 @@ impl GatewayClient {
                         .unwrap_or_else(|_| serde_json::json!({"ok": true}));
                 }
                 Err(e) => {
-                    self.stream = None;
+                    self.conn = None;
+                    self.port = 0;
+                    self.token = None;
                     if reused && attempt == 0 {
                         continue;
                     }
@@ -348,8 +383,7 @@ impl GatewayClient {
     }
 }
 
-fn read_http_json_response(stream: &mut TcpStream) -> Result<(u16, String, Vec<u8>, bool), String> {
-    let mut reader = BufReader::new(stream);
+fn read_http_json_response(reader: &mut BufReader<TcpStream>) -> Result<(u16, String, Vec<u8>, bool), String> {
     let mut status_line = String::new();
     let n = reader
         .read_line(&mut status_line)

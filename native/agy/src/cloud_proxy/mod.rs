@@ -69,7 +69,6 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
-    crate::cpu_tune::apply_background_priority(10, true);
     if let Err(err) = server::serve(parsed) {
         eprintln!("agy cloud-proxy: fatal: {err}");
         return 1;

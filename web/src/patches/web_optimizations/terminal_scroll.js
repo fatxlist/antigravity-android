@@ -12,6 +12,7 @@ function installTerminalTouchScroll(global, doc) {
     var activeTerm = null;
     var isScrolling = false;
     var animFrameId = null;
+    var lastAnimTs = 0;
     var scrollTarget = null;
 
     var FRICTION = 0.92;
@@ -43,6 +44,7 @@ function installTerminalTouchScroll(global, doc) {
         global.cancelAnimationFrame(animFrameId);
         animFrameId = null;
       }
+      lastAnimTs = 0;
     }
 
     function dispatchWheel(target, deltaY) {
@@ -59,17 +61,23 @@ function installTerminalTouchScroll(global, doc) {
       } catch (_) {}
     }
 
-    function runMomentum() {
-      if (Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
+    function runMomentum(ts) {
+      if (doc.hidden || Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
         animFrameId = null;
+        lastAnimTs = 0;
         return;
       }
-      velocityY *= FRICTION;
-      dispatchWheel(scrollTarget, -velocityY);
+      var nowTs = typeof ts === 'number' && ts > 0 ? ts : (global.performance && global.performance.now ? global.performance.now() : Date.now());
+      var dt = lastAnimTs > 0 ? Math.min(64, Math.max(1, nowTs - lastAnimTs)) : 16.667;
+      lastAnimTs = nowTs;
+      var scale = dt / 16.667;
+      velocityY *= Math.pow(FRICTION, scale);
+      dispatchWheel(scrollTarget, -velocityY * scale);
       if (typeof global.requestAnimationFrame === 'function') {
         animFrameId = global.requestAnimationFrame(runMomentum);
       } else {
         animFrameId = null;
+        lastAnimTs = 0;
       }
     }
 
@@ -243,10 +251,17 @@ function installTerminalTouchScroll(global, doc) {
     function onTouchFinish() {
       unbindTouchMove();
       if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
+        lastAnimTs = 0;
         animFrameId = global.requestAnimationFrame(runMomentum);
       }
       activeTerm = null;
       isScrolling = false;
+    }
+
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (doc.hidden) cancelMomentum();
+      }, { passive: true });
     }
 
     doc.addEventListener('touchend', onTouchFinish, { passive: true, capture: true });

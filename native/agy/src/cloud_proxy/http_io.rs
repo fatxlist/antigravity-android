@@ -138,6 +138,7 @@ fn read_chunked_body<R: BufRead>(reader: &mut R, max_body: usize) -> Result<Vec<
         if size > max_body.saturating_sub(out.len()) {
             return Err((413, "chunked request body too large".to_string()));
         }
+        out.reserve(size);
         let start_len = out.len();
         let n_read = reader
             .by_ref()

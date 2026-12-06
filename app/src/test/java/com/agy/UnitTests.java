@@ -466,6 +466,11 @@ public final class UnitTests {
                 + "<script src=\"https://example.com/ext.js\"></script>"
                 + "</head>";
         checkEquals("appendAssetVersion local js/css only", expected, versioned);
+        String gwRewritten = AppHtmlInjector.rewriteLocalAssetsToGateway(expected, 45160);
+        check("rewriteLocalAssetsToGateway rewrites css/js to 127.0.0.1:45160/assets/",
+                gwRewritten.contains("href=\"http://127.0.0.1:45160/assets/compiled_tailwind.css?v=20502_2.35.2_99\"")
+                        && gwRewritten.contains("src=\"http://127.0.0.1:45160/assets/generated/main.js?v=20502_2.35.2_99\"")
+                        && gwRewritten.contains("https://example.com/ext.js"));
 
         String injected = AppHtmlInjector.injectWithValues(
                 "<!doctype html><html><head><script src=\"./generated/main/main-00.js\"></script></head></html>",
@@ -490,12 +495,17 @@ public final class UnitTests {
         check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 384L);
         check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 256L);
         check("mem limit eighth 3GiB", CoreEnvironment.computeGoMemLimitMiB(3L * 1024L * 1024L * 1024L) == 384L);
-        check("mem limit cap 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 512L);
+        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 1024L);
+        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 1536L);
+        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 1536L);
+
+        check("gogc 100 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 100);
+        check("gogc 50 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 50);
 
         check("gomaxprocs default 0", CoreEnvironment.computeGoMaxProcs(0) == 4);
         check("gomaxprocs floor 1", CoreEnvironment.computeGoMaxProcs(1) == 2);
         check("gomaxprocs mid 4", CoreEnvironment.computeGoMaxProcs(4) == 4);
-        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 4);
+        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 6);
     }
 
     private static void testRuntimeManagerCpuFeatures() {
@@ -2236,5 +2246,42 @@ public final class UnitTests {
         check("CommandRecord caps stored stdout",
                 cappedRec.stdout.length() <= CommandRecord.MAX_STORED_STREAM_CHARS + 32
                         && cappedRec.stdout.endsWith("...[truncated]"));
+
+        // Wave 3 checks: IoUtil.readFileBytes, AtomicFileWriter.writeBytesNoSync, TermuxPrefixRewriter 4-byte non-ELF & dual-prefix
+        File w3Tmp = createTempTestDir("agy_wave3_");
+        try {
+            File f1 = new File(w3Tmp, "sample.bin");
+            byte[] payload = "wave3-data\nline2".getBytes(StandardCharsets.UTF_8);
+            check("AtomicFileWriter.writeBytesNoSync returns true",
+                    AtomicFileWriter.writeBytesNoSync(f1, payload));
+            check("IoUtil.readFileBytes exact match",
+                    java.util.Arrays.equals(payload, com.agy.util.IoUtil.readFileBytes(f1)));
+
+            File nonElf = new File(w3Tmp, "not_elf.bin");
+            byte[] nonElfBytes = "NOPE/data/data/com.termux/files/usr".getBytes(StandardCharsets.ISO_8859_1);
+            AtomicFileWriter.writeBytesNoSync(nonElf, nonElfBytes);
+            byte[] tData = "/data/data/com.termux".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] rData = "/data/data/com.agy///".getBytes(StandardCharsets.ISO_8859_1);
+            check("patchElfFile skips non-ELF via 4-byte magic",
+                    !TermuxPrefixRewriter.patchElfFile(nonElf, tData, rData));
+
+            File elfDual = new File(w3Tmp, "tool");
+            byte[] dualBytes = "\u007fELF\u0002\u0001\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000/data/data/com.termux:/data/user/0/com.termux"
+                    .getBytes(StandardCharsets.ISO_8859_1);
+            AtomicFileWriter.writeBytesNoSync(elfDual, dualBytes);
+            byte[] tUser = "/data/user/0/com.termux".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] rUser = "/data/user/0/com.agy///".getBytes(StandardCharsets.ISO_8859_1);
+            check("patchElfFile rewrites /data/data",
+                    TermuxPrefixRewriter.patchElfFile(elfDual, tData, rData));
+            check("patchElfFile rewrites /data/user/0",
+                    TermuxPrefixRewriter.patchElfFile(elfDual, tUser, rUser));
+            String patchedStr = new String(com.agy.util.IoUtil.readFileBytes(elfDual), StandardCharsets.ISO_8859_1);
+            check("patchElfFile replaced both prefixes",
+                    patchedStr.contains("/data/data/com.agy///")
+                            && patchedStr.contains("/data/user/0/com.agy///")
+                            && !patchedStr.contains("com.termux"));
+        } finally {
+            deleteRecursively(w3Tmp);
+        }
     }
 }

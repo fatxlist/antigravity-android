@@ -67,10 +67,14 @@ public final class AppLoader {
         String origin = "https://127.0.0.1:" + port + "/";
         String historyUrl = origin + "?hostTheme=" + hostTheme + "&useWebSocket=false";
         String assetVersion = resolveAssetVersion(context);
-        webView.loadDataWithBaseURL(origin,
-                AppHtmlInjector.inject(html, bridge, theme, topDp, bottomDp, leftDp, rightDp,
-                        extraKeysVisible, assetVersion),
-                "text/html", "UTF-8", historyUrl);
+        String injectedHtml = AppHtmlInjector.inject(html, bridge, theme, topDp, bottomDp, leftDp, rightDp,
+                extraKeysVisible, assetVersion);
+        if (com.agy.gateway.SystemGatewayServer.isServerRunning()
+                && com.agy.gateway.SystemGatewayServer.getActivePort() > 0) {
+            injectedHtml = AppHtmlInjector.rewriteLocalAssetsToGateway(
+                    injectedHtml, com.agy.gateway.SystemGatewayServer.getActivePort());
+        }
+        webView.loadDataWithBaseURL(origin, injectedHtml, "text/html", "UTF-8", historyUrl);
     }
 
     private static String resolveAssetVersion(Context context) {

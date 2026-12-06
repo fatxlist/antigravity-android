@@ -60,6 +60,14 @@ public final class AtomicFileWriter {
      * atomic rename over. Returns true when the bytes landed.
      */
     public static boolean writeBytes(File file, byte[] data) {
+        return writeBytesInternal(file, data, true);
+    }
+
+    public static boolean writeBytesNoSync(File file, byte[] data) {
+        return writeBytesInternal(file, data, false);
+    }
+
+    private static boolean writeBytesInternal(File file, byte[] data, boolean sync) {
         if (file == null || data == null) {
             return false;
         }
@@ -73,7 +81,9 @@ public final class AtomicFileWriter {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(data);
                 out.flush();
-                out.getFD().sync();
+                if (sync) {
+                    out.getFD().sync();
+                }
             }
             try {
                 FileModeUtil.copyPermissions(file, tmp);
@@ -105,6 +115,7 @@ public final class AtomicFileWriter {
     private static void enforcePrivatePermissions(File file) {
         try {
             Os.chmod(file.getAbsolutePath(), 0600);
+            return;
         } catch (Throwable ignored) {
         }
         file.setReadable(false, false);

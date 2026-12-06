@@ -34,7 +34,7 @@ if [ "${FAST_BUILD:-0}" = "1" ]; then
     PACKAGE_FLAGS+=("--fast-store")
 fi
 
-echo "[*] [06_package] Streaming classes.dex and assets into 4-byte/4KB aligned APK..."
+echo "[*] [06_package] Streaming classes.dex and assets into 4-byte/16KB aligned APK..."
 python3 -B "$SCRIPT_DIR/align.py" --package "$BASE_APK" "$OUT_APK" "$DEX_FILE" "$STAGE_ASSETS" "${PACKAGE_FLAGS[@]}"
 
 echo "[OK] [06_package] Created $(stat -c%s "$OUT_APK") bytes aligned APK"

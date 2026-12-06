@@ -291,6 +291,18 @@ public class MainActivity extends Activity
 
         final String earlyCoreStartError = startCoreServiceReturningError();
 
+        rootLayout = new FrameLayout(this);
+        rootLayout.setFitsSystemWindows(false);
+        rootLayout.setBackgroundColor(themeManager.getBackgroundColor());
+        setContentView(rootLayout);
+        EdgeToEdge.enable(getWindow(), isCurrentSurfaceDark());
+
+        splash = new SplashController(this, themeManager, rootLayout);
+        splash.setRetryListener(this::retryCore);
+        rootLayout.addView(splash.view(), ViewParams.full());
+        splash.loadInitial();
+        splash.installExitAnimation(this);
+
         oauthManager = new OAuthManager();
         runtimeManager = new RuntimeManager(this);
         shizukuBridge = new ShizukuBridge(this);
@@ -300,12 +312,6 @@ public class MainActivity extends Activity
         webViewHost.setListener(this);
         frameRateController = new AdaptiveFrameRateController(this, webViewHost.getWebView(), handler);
         logStartup("webViewCreated");
-
-        rootLayout = new FrameLayout(this);
-        rootLayout.setFitsSystemWindows(false);
-        rootLayout.setBackgroundColor(themeManager.getBackgroundColor());
-        setContentView(rootLayout);
-        EdgeToEdge.enable(getWindow(), isCurrentSurfaceDark());
 
         contentColumn = new LinearLayout(this);
         contentColumn.setOrientation(LinearLayout.VERTICAL);
@@ -361,11 +367,17 @@ public class MainActivity extends Activity
 
                 @Override
                 public void onImeAnimationProgress(int imeBottomPx, int navBottomPx) {
-                    applyImeBottomPadding(imeBottomPx, navBottomPx);
+                    if (extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE) {
+                        int targetPad = EdgeToEdge.computeImeBottomPadding(imeBottomPx, navBottomPx);
+                        extraKeysBar.setTranslationY(-Math.max(0, targetPad - appliedImeBottomPadding));
+                    }
                 }
 
                 @Override
                 public void onImeAnimationEnd(EdgeToEdge.InsetsRect finalInsets) {
+                    if (extraKeysBar != null) {
+                        extraKeysBar.setTranslationY(0f);
+                    }
                     if (finalInsets != null) {
                         lastInsets = finalInsets;
                         applyImeBottomPadding(finalInsets.imeBottom, finalInsets.navBottom);
@@ -391,14 +403,7 @@ public class MainActivity extends Activity
                 }
             });
         }
-        rootLayout.addView(contentColumn, ViewParams.full());
-
-        splash = new SplashController(this, themeManager, rootLayout);
-        splash.setRetryListener(this::retryCore);
-        rootLayout.addView(splash.view(), ViewParams.full());
-        splash.loadInitial();
-
-        splash.installExitAnimation(this);
+        rootLayout.addView(contentColumn, 0, ViewParams.full());
 
         voiceDictation = new VoiceDictationController(this, new VoiceDictationController.Listener() {
             @Override
@@ -1191,15 +1196,8 @@ public class MainActivity extends Activity
         handler.removeCallbacks(coreWatchTask);
         handler.removeCallbacks(idleBackgroundPauseTask);
         handler.removeCallbacks(splashDeadlineTask);
-        if (webViewHost != null) {
-            WebView wv = webViewHost.getWebView();
-            if (shouldKeepWebViewAlive()) {
-                AppLifecycle.setRendererPriority(wv, true);
-            } else {
-                AppLifecycle.setRendererPriority(wv, false);
-                AppLifecycle.pause(wv);
-                webViewPaused = true;
-            }
+        if (webViewHost != null && shouldKeepWebViewAlive()) {
+            AppLifecycle.setRendererPriority(webViewHost.getWebView(), true);
         }
         logStartup("onPause paused=" + webViewPaused);
         super.onPause();
@@ -1210,9 +1208,11 @@ public class MainActivity extends Activity
         super.onStop();
         AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
-        if (!activityResumed && webViewPaused && webViewHost != null) {
-            webViewHost.clearAssetCache();
-            webViewHost.freeMemory();
+        if (!activityResumed && webViewHost != null && !shouldKeepWebViewAlive()) {
+            WebView wv = webViewHost.getWebView();
+            AppLifecycle.setRendererPriority(wv, false);
+            AppLifecycle.pause(wv);
+            webViewPaused = true;
         }
     }
 

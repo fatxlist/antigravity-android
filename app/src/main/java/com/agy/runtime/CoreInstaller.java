@@ -59,10 +59,12 @@ public final class CoreInstaller {
 
         if (!upToDate) {
             Log.i(TAG, "extracting assets/runtime (first launch or runtime update)");
+            boolean unpackedByManifest;
             try {
                 wipe(rm, runtimeDir);
-                if (!AssetUnpacker.unpackByManifest(
-                        ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, RuntimePaths.MANIFEST_ASSET, runtimeDir)) {
+                unpackedByManifest = AssetUnpacker.unpackByManifest(
+                        ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, RuntimePaths.MANIFEST_ASSET, runtimeDir, true);
+                if (!unpackedByManifest) {
                     AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.RUNTIME_ASSET, runtimeDir);
                 }
             } catch (IOException e) {
@@ -73,11 +75,13 @@ public final class CoreInstaller {
             }
             FileModeUtil.recursiveSetReadableExecutable(rm.getBinDir());
             FileModeUtil.recursiveSetReadableExecutable(rm.getLibDir());
-            String manifestError = ManifestVerifier.verifyError(ctx, runtimeDir);
-            if (manifestError != null) {
-                joinWebUnpackQuietly(webUnpackThread);
-                throw new IllegalStateException(
-                        "runtime integrity check failed: " + manifestError);
+            if (!unpackedByManifest) {
+                String manifestError = ManifestVerifier.verifyError(ctx, runtimeDir);
+                if (manifestError != null) {
+                    joinWebUnpackQuietly(webUnpackThread);
+                    throw new IllegalStateException(
+                            "runtime integrity check failed: " + manifestError);
+                }
             }
             writeMarker(rm.getRuntimeDir(), RuntimePaths.RUNTIME_MARKER, expectedHash);
         } else {
@@ -142,7 +146,10 @@ public final class CoreInstaller {
 
     private static void unpackWeb(Context ctx, RuntimeManager rm) {
         try {
-            AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
+            if (!AssetUnpacker.unpackByManifest(
+                    ctx.getAssets(), RuntimePaths.WEB_ASSET, RuntimePaths.WEB_MANIFEST_ASSET, rm.getWebDir(), false)) {
+                AssetUnpacker.unpackTree(ctx.getAssets(), RuntimePaths.WEB_ASSET, rm.getWebDir());
+            }
             String[] legacyWebFiles = {
                 "generated/main.js",
                 "generated/patches/context_meter.js",
@@ -249,11 +256,7 @@ public final class CoreInstaller {
             }
             try (InputStream in = am.open(assetPath);
                  FileOutputStream out = new FileOutputStream(target)) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                }
+                com.agy.util.IoUtil.pipe(in, out);
             }
             return;
         }
@@ -289,11 +292,7 @@ public final class CoreInstaller {
             } else if (child.isFile()) {
                 try (InputStream in = new FileInputStream(child);
                      FileOutputStream out = new FileOutputStream(target)) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = in.read(buf)) != -1) {
-                        out.write(buf, 0, n);
-                    }
+                    com.agy.util.IoUtil.pipe(in, out);
                 }
                 copied++;
             }

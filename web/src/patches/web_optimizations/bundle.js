@@ -503,10 +503,22 @@ function installStyles(documentRef) {
       '  mask-image: none !important;',
       '}',
       '.backdrop-blur-sm, .backdrop-blur, .backdrop-blur-md, .backdrop-blur-lg, [class*="backdrop-blur"],',
+      '[style*="backdrop-filter"], [style*="backdropFilter"],',
       '.surface-glass, .agy-fastpick.surface-glass, .quick-input-widget.surface-glass,',
       '.surface-composer > .surface-composer-card, .home-greeting-title.home-greeting-frosted {',
       '  -webkit-backdrop-filter: none !important;',
       '  backdrop-filter: none !important;',
+      '}',
+      '.agy-user-bubble, .surface-composer, .agy-floating-composer-pill {',
+      '  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35) !important;',
+      '  transition-property: border-color, opacity !important;',
+      '}',
+      'html.no-animations .onboarding-shell, html.no-animations .onboarding-shell * {',
+      '  animation: none !important;',
+      '  filter: none !important;',
+      '}',
+      'html.agy-hidden *, html.agy-hidden *::before, html.agy-hidden *::after {',
+      '  animation-play-state: paused !important;',
       '}',
       'code[class*="language-"], pre[class*="language-"], code[class*="language-"] *, pre[class*="language-"] * {',
       '  text-shadow: none !important;',
@@ -598,6 +610,18 @@ function installStyles(documentRef) {
     ].join('\n');
 
     (documentRef.head || documentRef.documentElement).appendChild(style);
+    if (typeof documentRef.addEventListener === 'function' && !documentRef.__agHiddenAnimHooked) {
+      documentRef.__agHiddenAnimHooked = true;
+      var syncHiddenAnim = function () {
+        try {
+          if (documentRef.documentElement && documentRef.documentElement.classList) {
+            documentRef.documentElement.classList.toggle('agy-hidden', !!documentRef.hidden);
+          }
+        } catch (_) {}
+      };
+      documentRef.addEventListener('visibilitychange', syncHiddenAnim, { passive: true });
+      syncHiddenAnim();
+    }
   } catch (e) {}
 }
 

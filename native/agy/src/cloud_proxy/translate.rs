@@ -125,7 +125,15 @@ pub(crate) fn estimate_value_bytes(v: &Value) -> usize {
     match v {
         Value::Null => 4,
         Value::Bool(_) => 5,
-        Value::Number(n) => n.to_string().len(),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                if u == 0 { 1 } else { u.ilog10() as usize + 1 }
+            } else if let Some(i) = n.as_i64() {
+                1 + i.unsigned_abs().ilog10() as usize + 1
+            } else {
+                16
+            }
+        }
         Value::String(s) => s.len(),
         Value::Array(arr) => 2 + arr.iter().map(estimate_value_bytes).sum::<usize>() + arr.len().saturating_sub(1),
         Value::Object(map) => {
@@ -907,4 +915,17 @@ fn map_usage(u: &Value) -> Value {
         obj.insert("cachedContentTokenCount".to_string(), json!(cached));
     }
     Value::Object(obj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_value_bytes_numbers_zero_alloc() {
+        assert_eq!(estimate_value_bytes(&json!(0)), 1);
+        assert_eq!(estimate_value_bytes(&json!(12345)), 5);
+        assert_eq!(estimate_value_bytes(&json!(-42)), 3);
+        assert_eq!(estimate_value_bytes(&json!(3.14)), 16);
+    }
 }

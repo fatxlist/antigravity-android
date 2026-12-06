@@ -53,9 +53,15 @@ function openConversation(cascadeId) {
 function installMobileBridge() {
   if (state.installed) return;
   state.installed = true;
-  state.voiceServiceActive = isVoiceServiceActiveNative();
-  state.voiceServiceMuted = isVoiceMutedNative();
-  state.dictating = isVoiceDictatingNative();
+  var hf = global.__AG_HOST_FLAGS__;
+  state.voiceServiceActive = (hf && typeof hf.voiceActive === 'boolean') ? hf.voiceActive : isVoiceServiceActiveNative();
+  state.voiceServiceMuted = (hf && typeof hf.voiceMuted === 'boolean') ? hf.voiceMuted : isVoiceMutedNative();
+  state.dictating = (hf && typeof hf.voiceDictating === 'boolean') ? hf.voiceDictating : isVoiceDictatingNative();
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('agy:host-resume', function () {
+      cachedDesktopMode = null;
+    });
+  }
   installVoiceWebSocketHook();
   installMicTrackObserver();
   installMicrophonePermissionShim();

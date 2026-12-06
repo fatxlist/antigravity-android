@@ -22,9 +22,9 @@ on:
         description: 'Optional direct URL to download vendor inputs archive (core, glibc, certs, seed, shims)'
         required: false
       target_cpu:
-        description: 'Optional ARM64 target CPU for native Rust helper (e.g. cortex-a520 for Pixel 10)'
+        description: 'Optional ARM64 target CPU for native Rust helper (e.g. pixel10 for Pixel 10 Tensor G5)'
         required: false
-        default: 'cortex-a520'
+        default: 'pixel10'
       output_name:
         description: 'Optional output APK filename under dist/ (default: antigravity.apk)'
         required: false

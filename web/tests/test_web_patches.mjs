@@ -2700,6 +2700,23 @@ function createMockDom() {
   const webOptSrc = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
   assert.ok(!webOptSrc.includes('0 0% 0%'), 'Invalid HSL triplet --background: 0 0% 0% must be removed');
   assert.ok(webOptSrc.includes('--background: #000000 !important;'), 'OLED Pure Black must set --background: #000000 !important');
+  assert.ok(webOptSrc.includes('[style*="backdrop-filter"]'), 'Inline backdrop-filter must be blocked for PowerVR');
+
+  // Wave 2: sidebar-reconcile short-circuits status=2 and agent-notifications deduplicates repeated states
+  const w2 = createMockDom();
+  let wasFinishedCalls = 0;
+  const agentStateCalls = [];
+  w2.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok';
+  w2.windowObj.Android = {
+    wasAgentRecentlyFinished() { wasFinishedCalls++; return false; },
+    onAgentState(_t, id, st, idle, stage) { agentStateCalls.push({ id, st, idle, stage }); },
+    setVisibleConversation() {}
+  };
+  vm.runInNewContext(webOptSrc, w2.windowObj);
+  w2.windowObj.__AGY_NOTIFY_AGENT_STATE__({ conversationId: 'conv_w2', status: 2, fullyIdle: false, stage: 'Thinking' });
+  w2.windowObj.__AGY_NOTIFY_AGENT_STATE__({ conversationId: 'conv_w2', status: 2, fullyIdle: false, stage: 'Thinking' });
+  assert.equal(wasFinishedCalls, 0, 'status=2 must not invoke sync wasAgentRecentlyFinished JNI');
+  assert.equal(agentStateCalls.length, 1, 'duplicate onAgentState payload must be deduplicated');
 
   console.log('test wave 1 web OOM & OLED guards: OK');
 }

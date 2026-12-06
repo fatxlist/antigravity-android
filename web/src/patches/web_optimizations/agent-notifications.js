@@ -124,7 +124,7 @@ global.__AGY_NOTIFY_SUMMARIES__ = function (updates) {
       }
       if (isRunning) {
         if (agKnownRunning) agKnownRunning.add(id);
-        if (typeof bridge.onAgentState === 'function') {
+        if (!wasRunning && typeof bridge.onAgentState === 'function') {
           bridge.onAgentState(String(tok), id, 2, false, 'Working...');
         }
       } else if (wasRunning && (item.notFullyIdle === false || item.status === 'CASCADE_RUN_STATUS_IDLE' || item.status === 1)) {
@@ -166,7 +166,22 @@ global.__AGY_NOTIFY_AGENT_STATE__ = function (state) {
       });
     }
     if (bridge && tok && typeof bridge.onAgentState === 'function') {
-      bridge.onAgentState(String(tok), state.conversationId, status, state.fullyIdle === true, compactAgentStage(state));
+      var stage = compactAgentStage(state);
+      var fullyIdle = state.fullyIdle === true;
+      var stateCache = global.__agLastNotifiedAgentState || (global.__agLastNotifiedAgentState = typeof Map === 'function' ? new Map() : null);
+      var now = Date.now();
+      var prevEntry = stateCache ? stateCache.get(state.conversationId) : null;
+      if (prevEntry && prevEntry.status === status && prevEntry.fullyIdle === fullyIdle) {
+        if (prevEntry.stage === stage || (now - prevEntry.ts) < 250) {
+          return;
+        }
+      }
+      if (stateCache) {
+        stateCache.delete(state.conversationId);
+        stateCache.set(state.conversationId, { status: status, fullyIdle: fullyIdle, stage: stage, ts: now });
+        if (stateCache.size > 64) stateCache.delete(stateCache.keys().next().value);
+      }
+      bridge.onAgentState(String(tok), state.conversationId, status, fullyIdle, stage);
     }
   } catch (_) {}
 };

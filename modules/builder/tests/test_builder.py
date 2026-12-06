@@ -189,18 +189,21 @@ class TestBuilder(unittest.TestCase):
                 self.assertEqual(base_so.compress_type, zipfile.ZIP_STORED)
                 fout.seek(base_so.header_offset + 26)
                 nlen, elen = struct.unpack("<HH", fout.read(4))
-                self.assertEqual((base_so.header_offset + 30 + nlen + elen) % 4096, 0)
+                self.assertEqual((base_so.header_offset + 30 + nlen + elen) % 16384, 0)
 
                 asset_so = zout.getinfo("assets/runtime/libtest.so")
+                dex_info = zout.getinfo("classes.dex")
+                self.assertEqual(dex_info.compress_type, zipfile.ZIP_STORED)
+                fout.seek(dex_info.header_offset + 26)
+                dnlen, delen = struct.unpack("<HH", fout.read(4))
+                self.assertEqual((dex_info.header_offset + 30 + dnlen + delen) % 4, 0)
                 if fast_store:
-                    self.assertEqual(zout.getinfo("classes.dex").compress_type, zipfile.ZIP_STORED)
                     self.assertEqual(zout.getinfo("assets/web/index.html").compress_type, zipfile.ZIP_STORED)
                     self.assertEqual(asset_so.compress_type, zipfile.ZIP_STORED)
                     fout.seek(asset_so.header_offset + 26)
                     anlen, aelen = struct.unpack("<HH", fout.read(4))
-                    self.assertEqual((asset_so.header_offset + 30 + anlen + aelen) % 4096, 0)
+                    self.assertEqual((asset_so.header_offset + 30 + anlen + aelen) % 16384, 0)
                 else:
-                    self.assertEqual(zout.getinfo("classes.dex").compress_type, zipfile.ZIP_DEFLATED)
                     self.assertEqual(zout.getinfo("assets/web/index.html").compress_type, zipfile.ZIP_DEFLATED)
                     self.assertEqual(asset_so.compress_type, zipfile.ZIP_DEFLATED)
 
@@ -275,6 +278,19 @@ class TestBuilder(unittest.TestCase):
             os.path.join(web_root, "generated", "main"), ["main-00.js", "README.md", "x.pyo"], web_root
         )
         self.assertEqual(ignored_sub, {"README.md", "x.pyo"})
+
+        import json
+        web_stage = os.path.join(self.tmp_dir, "web_manifest_test")
+        os.makedirs(os.path.join(web_stage, "generated", "main"), exist_ok=True)
+        with open(os.path.join(web_stage, "index.html"), "w", encoding="utf-8") as f:
+            f.write("<html></html>")
+        with open(os.path.join(web_stage, "generated", "main", "main-00.js"), "w", encoding="utf-8") as f:
+            f.write("console.log(1);")
+        manifest_path = mod.write_web_manifest(web_stage)
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            web_manifest = json.load(f)
+        self.assertEqual(set(web_manifest["files"].keys()), {"index.html", "generated/main/main-00.js"})
+        self.assertNotIn("manifest.json", web_manifest["files"])
 
 
 if __name__ == "__main__":

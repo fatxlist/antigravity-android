@@ -239,6 +239,11 @@
 .pane .o2-ti.blocked { border: 2px solid var(--o2-warn); box-sizing: border-box; }
 .pane .o2-ti.queued { border: 1.5px dashed var(--o2-faint); box-sizing: border-box; }
 @keyframes o2spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .pane .o2-ti.running, .bee, .bee canvas {
+    animation: none !important;
+  }
+}
 .pane .o2-threads + .o2-team { margin-top: 20px; }
 
 /* progress reel (UI work only) */

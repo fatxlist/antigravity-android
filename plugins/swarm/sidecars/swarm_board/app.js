@@ -529,9 +529,6 @@
       pollInFlight = false;
       if (isHidden()) {
         wasHidden = true;
-        if (state.swarm) {
-          pollTimer = setTimeout(poll, HIDDEN_POLL_MS);
-        }
       } else {
         setLive(Date.now() - state.lastOk <= POLL_MS * 4);
         pollTimer = setTimeout(poll, delay);

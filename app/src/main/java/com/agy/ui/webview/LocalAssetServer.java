@@ -30,11 +30,11 @@ public final class LocalAssetServer {
 
     private static final String TAG = "WebViewHost";
     private static final int MIN_BUF_BYTES = 4 * 1024;
-    private static final int MAX_BUF_BYTES = 64 * 1024;
+    private static final int MAX_BUF_BYTES = 128 * 1024;
 
     public static final int MAX_CACHED_ENTRIES = 32;
-    public static final int MAX_CACHED_FILE_BYTES = 256 * 1024;
-    public static final long MAX_CACHE_TOTAL_BYTES = 2L * 1024L * 1024L;
+    public static final int MAX_CACHED_FILE_BYTES = 512 * 1024;
+    public static final long MAX_CACHE_TOTAL_BYTES = 4L * 1024L * 1024L;
     private static final int MAX_PATH_CACHE_ENTRIES = 256;
 
     /** Result of resolving a request path against the web root. */
@@ -42,15 +42,17 @@ public final class LocalAssetServer {
         public final String mime;
         public final String encoding;
         public final long length;
+        public final long lastModified;
         public final byte[] cachedBytes;
         public final File streamFile;
         public final boolean fromCache;
 
-        ResolvedAsset(String mime, String encoding, long length, byte[] cachedBytes,
+        ResolvedAsset(String mime, String encoding, long length, long lastModified, byte[] cachedBytes,
                       File streamFile, boolean fromCache) {
             this.mime = mime;
             this.encoding = encoding;
             this.length = length;
+            this.lastModified = lastModified;
             this.cachedBytes = cachedBytes;
             this.streamFile = streamFile;
             this.fromCache = fromCache;
@@ -236,7 +238,7 @@ public final class LocalAssetServer {
         synchronized (cacheLock) {
             CachedAsset hit = cache.get(canonicalTarget);
             if (hit != null && hit.length == len && hit.lastModified == mtime) {
-                return new ResolvedAsset(mime, encoding, len, hit.bytes, null, true);
+                return new ResolvedAsset(mime, encoding, len, mtime, hit.bytes, null, true);
             }
             if (hit != null) {
                 cache.remove(canonicalTarget);
@@ -245,7 +247,7 @@ public final class LocalAssetServer {
         }
 
         if (len > MAX_CACHED_FILE_BYTES) {
-            return new ResolvedAsset(mime, encoding, len, null, target, false);
+            return new ResolvedAsset(mime, encoding, len, mtime, null, target, false);
         }
         byte[] bytes = new byte[(int) len];
         try (InputStream in = new FileInputStream(target)) {
@@ -258,10 +260,10 @@ public final class LocalAssetServer {
                 off += read;
             }
             if (off != bytes.length) {
-                return new ResolvedAsset(mime, encoding, len, null, target, false);
+                return new ResolvedAsset(mime, encoding, len, mtime, null, target, false);
             }
         } catch (Exception e) {
-            return new ResolvedAsset(mime, encoding, len, null, target, false);
+            return new ResolvedAsset(mime, encoding, len, mtime, null, target, false);
         }
 
         synchronized (cacheLock) {
@@ -269,7 +271,7 @@ public final class LocalAssetServer {
             cache.put(canonicalTarget, new CachedAsset(bytes, len, mtime));
             cacheTotalBytes += bytes.length;
         }
-        return new ResolvedAsset(mime, encoding, len, bytes, null, false);
+        return new ResolvedAsset(mime, encoding, len, mtime, bytes, null, false);
     }
 
     public int cachedEntryCount() {

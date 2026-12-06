@@ -37,7 +37,7 @@ public final class AppLifecycle {
         if (host == null) {
             return;
         }
-        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
         if (!shouldFree) {

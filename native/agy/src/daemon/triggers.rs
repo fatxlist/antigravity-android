@@ -1,12 +1,24 @@
-use crate::daemon::executor::{log_line, load_tasks, redact_secrets, DaemonPaths, TaskPool};
-use crate::gateway::{constant_time_eq, GatewayClient};
+use crate::daemon::executor::{gateway_post_command, log_line, load_tasks, redact_secrets, DaemonPaths, TaskPool};
+use crate::gateway::constant_time_eq;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
+
+static GITHUB_TRIGGER_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn github_trigger_agent() -> &'static ureq::Agent {
+    GITHUB_TRIGGER_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(2)
+            .build()
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitHubCheckResult {
@@ -28,11 +40,7 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
         .or_else(|| trigger.get("token").and_then(Value::as_str).map(str::to_string))
         .unwrap_or_default();
     let url = format!("https://api.github.com/repos/{repo}/{endpoint_type}?state=open");
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .max_idle_connections(0)
-        .build();
-    let mut req = agent
+    let mut req = github_trigger_agent()
         .get(&url)
         .set("User-Agent", "Antigravity-Daemon")
         .set("Accept", "application/vnd.github.v3+json");
@@ -100,8 +108,7 @@ pub fn check_battery_condition(paths: &DaemonPaths, trigger: &Value) -> bool {
         return false;
     };
     // Fast path: query SystemGatewayServer device_info without spawning rish.
-    let mut client = GatewayClient::new(paths.ph.home.clone());
-    let info = client.post_command("system_info", &json!({}), 3.0);
+    let info = gateway_post_command(&paths.ph.home, "system_info", &json!({}), 3.0);
     if info.get("ok").and_then(Value::as_bool) == Some(true) {
         if let Some(lvl) = info
             .get("battery")

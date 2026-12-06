@@ -32,11 +32,12 @@ public final class TermuxPrefixRewriter {
 
     /** Rewrites a staging tree while emitting paths for its eventual install location. */
     public static void rewrite(File root, String targetPrefix) {
-        patchBashBinary(new File(root, EnvPaths.BASH_REL));
-        patchElfBinaries(root, targetPrefix);
+        boolean noSync = !root.getAbsolutePath().equals(targetPrefix);
+        patchBashBinary(new File(root, EnvPaths.BASH_REL), noSync);
+        patchElfBinaries(root, targetPrefix, noSync);
         int rewritten = 0;
         for (String dir : EnvPaths.SCRIPT_DIRS) {
-            rewritten += rewriteIn(new File(root, dir), targetPrefix);
+            rewritten += rewriteIn(new File(root, dir), targetPrefix, noSync);
         }
         if (rewritten > 0) {
             Log.i(TAG, "rewrote termux paths in " + rewritten + " file(s) -> " + targetPrefix);
@@ -44,6 +45,10 @@ public final class TermuxPrefixRewriter {
     }
 
     public static void patchBashBinary(File bashFile) {
+        patchBashBinary(bashFile, false);
+    }
+
+    private static void patchBashBinary(File bashFile, boolean noSync) {
         if (bashFile == null || !bashFile.isFile()) {
             return;
         }
@@ -62,10 +67,7 @@ public final class TermuxPrefixRewriter {
             if (bashFile.length() > MAX_ELF_PATCH_BYTES) {
                 return;
             }
-            byte[] full;
-            try (InputStream in = new FileInputStream(bashFile)) {
-                full = IoUtil.readAllBytes(in);
-            }
+            byte[] full = IoUtil.readFileBytes(bashFile);
             byte[] t1 = "/data/data/com.termux/files/usr/etc/profile\0".getBytes(StandardCharsets.ISO_8859_1);
             byte[] r1 = new byte[t1.length];
             byte[] p1 = "/etc/profile\0".getBytes(StandardCharsets.ISO_8859_1);
@@ -88,7 +90,11 @@ public final class TermuxPrefixRewriter {
                 modified = true;
             }
             if (modified) {
-                AtomicFileWriter.writeBytes(bashFile, full);
+                if (noSync) {
+                    AtomicFileWriter.writeBytesNoSync(bashFile, full);
+                } else {
+                    AtomicFileWriter.writeBytes(bashFile, full);
+                }
                 bashFile.setExecutable(true, false);
                 Log.i(TAG, "patched hardcoded profile paths in bash binary: " + bashFile);
             }
@@ -119,6 +125,10 @@ public final class TermuxPrefixRewriter {
      * (e.g. {@code /data/data/com.agy///}) when package length &lt;= 10.
      */
     public static int patchElfBinaries(File root, String targetPrefix) {
+        return patchElfBinaries(root, targetPrefix, false);
+    }
+
+    private static int patchElfBinaries(File root, String targetPrefix, boolean noSync) {
         String pkg = extractPackageName(targetPrefix);
         if (pkg == null || pkg.isEmpty() || pkg.length() > 10) {
             return 0;
@@ -150,8 +160,7 @@ public final class TermuxPrefixRewriter {
         for (String dirName : elfDirs) {
             File dir = new File(root, dirName);
             if (dir.isDirectory()) {
-                patched += patchElfInDir(dir, targetData, replaceData);
-                patched += patchElfInDir(dir, targetUser, replaceUser);
+                patched += patchElfInDir(dir, targetData, replaceData, targetUser, replaceUser, noSync);
             }
         }
         if (patched > 0) {
@@ -179,7 +188,8 @@ public final class TermuxPrefixRewriter {
         return "com.agy";
     }
 
-    private static int patchElfInDir(File dir, byte[] target, byte[] replacement) {
+    private static int patchElfInDir(File dir, byte[] target1, byte[] replace1,
+                                     byte[] target2, byte[] replace2, boolean noSync) {
         File[] files = dir.listFiles();
         if (files == null) {
             return 0;
@@ -190,8 +200,8 @@ public final class TermuxPrefixRewriter {
                 continue;
             }
             if (f.isDirectory()) {
-                count += patchElfInDir(f, target, replacement);
-            } else if (f.isFile() && patchElfFile(f, target, replacement)) {
+                count += patchElfInDir(f, target1, replace1, target2, replace2, noSync);
+            } else if (f.isFile() && patchElfFile(f, target1, replace1, target2, replace2, noSync)) {
                 count++;
             }
         }
@@ -199,30 +209,57 @@ public final class TermuxPrefixRewriter {
     }
 
     public static boolean patchElfFile(File file, byte[] target, byte[] replacement) {
-        if (file == null || target == null || replacement == null || target.length != replacement.length) {
+        return patchElfFile(file, target, replacement, null, null, false);
+    }
+
+    private static boolean patchElfFile(File file, byte[] target1, byte[] replace1,
+                                        byte[] target2, byte[] replace2, boolean noSync) {
+        if (file == null || target1 == null || replace1 == null || target1.length != replace1.length) {
+            return false;
+        }
+        if (target2 != null && (replace2 == null || target2.length != replace2.length)) {
             return false;
         }
         long len = file.length();
-        if (len < 16 || len > MAX_ELF_PATCH_BYTES) {
+        if (len < 18 || len > MAX_ELF_PATCH_BYTES) {
             return false;
         }
         try {
             byte[] full;
             try (InputStream in = new FileInputStream(file)) {
-                full = IoUtil.readAllBytes(in);
+                byte[] magic = new byte[4];
+                if (IoUtil.readFully(in, magic) < 4
+                        || magic[0] != 0x7f || magic[1] != 'E' || magic[2] != 'L' || magic[3] != 'F') {
+                    return false;
+                }
+                int expected = (int) len;
+                full = new byte[expected];
+                System.arraycopy(magic, 0, full, 0, 4);
+                int off = 4;
+                while (off < expected) {
+                    int n = in.read(full, off, expected - off);
+                    if (n < 0) {
+                        break;
+                    }
+                    off += n;
+                }
+                if (off < expected) {
+                    full = Arrays.copyOf(full, off);
+                }
             }
-            if (full.length < 18 || full[0] != 0x7f || full[1] != 'E' || full[2] != 'L' || full[3] != 'F') {
+            if (full.length < 18) {
                 return false;
             }
-            boolean modified = false;
-            int idx = 0;
-            while ((idx = indexOf(full, target, idx)) != -1) {
-                System.arraycopy(replacement, 0, full, idx, replacement.length);
-                idx += replacement.length;
-                modified = true;
+            boolean modified = replaceAllInPlace(full, target1, replace1);
+            if (target2 != null) {
+                modified |= replaceAllInPlace(full, target2, replace2);
             }
             if (modified) {
-                AtomicFileWriter.writeBytes(file, full);
+                if (noSync) {
+                    AtomicFileWriter.writeBytesNoSync(file, full);
+                } else {
+                    AtomicFileWriter.writeBytes(file, full);
+                }
                 file.setExecutable(true, false);
                 return true;
             }
@@ -230,6 +267,17 @@ public final class TermuxPrefixRewriter {
             Log.w(TAG, "failed patching ELF file " + file + ": " + t.getMessage());
         }
         return false;
+    }
+
+    private static boolean replaceAllInPlace(byte[] full, byte[] target, byte[] replacement) {
+        boolean modified = false;
+        int idx = 0;
+        while ((idx = indexOf(full, target, idx)) != -1) {
+            System.arraycopy(replacement, 0, full, idx, replacement.length);
+            idx += replacement.length;
+            modified = true;
+        }
+        return modified;
     }
 
     private static int indexOf(byte[] source, byte[] target, int start) {
@@ -251,7 +299,7 @@ public final class TermuxPrefixRewriter {
         return -1;
     }
 
-    private static int rewriteIn(File dir, String newPrefix) {
+    private static int rewriteIn(File dir, String newPrefix, boolean noSync) {
         File[] children = dir.listFiles();
         if (children == null) {
             return 0;
@@ -262,15 +310,15 @@ public final class TermuxPrefixRewriter {
                 continue;
             }
             if (child.isDirectory()) {
-                rewritten += rewriteIn(child, newPrefix);
-            } else if (child.isFile() && rewriteFile(child, newPrefix)) {
+                rewritten += rewriteIn(child, newPrefix, noSync);
+            } else if (child.isFile() && rewriteFile(child, newPrefix, noSync)) {
                 rewritten++;
             }
         }
         return rewritten;
     }
 
-    private static boolean rewriteFile(File file, String newPrefix) {
+    private static boolean rewriteFile(File file, String newPrefix, boolean noSync) {
         long len = file.length();
         if (len < EnvPaths.PREFIX_MARKER.length() || len > MAX_REWRITE_BYTES) {
             return false;
@@ -294,8 +342,8 @@ public final class TermuxPrefixRewriter {
         if (headLen == len) {
             full = headSlice;
         } else {
-            try (InputStream in = new FileInputStream(file)) {
-                full = IoUtil.readAllBytes(in);
+            try {
+                full = IoUtil.readFileBytes(file);
             } catch (IOException e) {
                 return false;
             }
@@ -303,7 +351,6 @@ public final class TermuxPrefixRewriter {
                 return false;
             }
         }
-        // Cheap marker test before the regex over the whole file.
         String content = new String(full, StandardCharsets.ISO_8859_1);
         if (!content.contains(EnvPaths.PREFIX_MARKER)) {
             return false;
@@ -313,6 +360,7 @@ public final class TermuxPrefixRewriter {
         if (replaced.equals(content)) {
             return false;
         }
-        return AtomicFileWriter.writeBytes(file, replaced.getBytes(StandardCharsets.ISO_8859_1));
+        byte[] outBytes = replaced.getBytes(StandardCharsets.ISO_8859_1);
+        return noSync ? AtomicFileWriter.writeBytesNoSync(file, outBytes) : AtomicFileWriter.writeBytes(file, outBytes);
     }
 }

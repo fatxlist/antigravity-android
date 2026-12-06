@@ -56,6 +56,9 @@ public final class TermuxSymlinkFixer {
                     continue;
                 }
                 String newTarget = targetPrefix + suffix;
+                if (newTarget.equals(target)) {
+                    continue;
+                }
                 File temporary = new File(child.getParentFile(),
                         child.getName() + ".agy-link-" + UUID.randomUUID());
                 try {

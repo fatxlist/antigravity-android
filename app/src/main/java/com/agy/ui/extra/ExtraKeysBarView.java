@@ -43,6 +43,7 @@ public final class ExtraKeysBarView extends LinearLayout {
 
     private Listener listener;
     private boolean darkTheme = true;
+    private boolean themeApplied = false;
     private boolean ctrlActive = false;
     private int bottomInsetPx = 0;
 
@@ -155,6 +156,10 @@ public final class ExtraKeysBarView extends LinearLayout {
     }
 
     public void applyTheme(boolean dark) {
+        if (themeApplied && this.darkTheme == dark) {
+            return;
+        }
+        themeApplied = true;
         this.darkTheme = dark;
         int barBg = dark ? 0xFF161616 : 0xFFF3F4F6;
         int dividerColor = dark ? 0xFF2B2B2B : 0xFFD4D4D8;

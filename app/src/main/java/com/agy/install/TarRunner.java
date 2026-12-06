@@ -48,7 +48,26 @@ public final class TarRunner {
         try {
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
-            Process p = pb.start();
+            final Process p = pb.start();
+            final StringBuilder errOut = new StringBuilder();
+            Thread drain = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    byte[] outBuf = new byte[8192];
+                    try (java.io.InputStream is = p.getInputStream()) {
+                        int r;
+                        while ((r = is.read(outBuf)) != -1) {
+                            if (errOut.length() < 4096) {
+                                int take = Math.min(r, 4096 - errOut.length());
+                                errOut.append(new String(outBuf, 0, take, java.nio.charset.StandardCharsets.UTF_8));
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }, "TarDrain");
+            drain.setDaemon(true);
+            drain.start();
             try (java.io.OutputStream procIn = p.getOutputStream()) {
                 byte[] buf = new byte[64 * 1024];
                 int n;
@@ -57,14 +76,17 @@ public final class TarRunner {
                 }
                 procIn.flush();
             }
-            if (!ProcessUtils.drainAndWait(p, 120, TimeUnit.SECONDS)) {
+            if (!p.waitFor(120, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
+                drain.join(2000);
                 Log.w(TAG, "stream tar timed out: " + cmd);
                 return false;
             }
+            drain.join(2000);
             int rc = p.exitValue();
             if (rc != 0) {
-                Log.w(TAG, "stream tar exit " + rc + ": " + cmd);
+                Log.w(TAG, "stream tar exit " + rc + ": " + cmd
+                        + (errOut.length() > 0 ? " (" + errOut.toString().trim() + ")" : ""));
             }
             return rc == 0;
         } catch (Exception e) {

@@ -13,14 +13,14 @@
   }
   if (theme === 'system') {
     var isDark;
-    if (typeof window !== 'undefined' && window.Android && typeof window.Android.getTheme === 'function') {
+    if (typeof window !== 'undefined' && window.__AG_RESOLVED_THEME__) {
+      isDark = (window.__AG_RESOLVED_THEME__ === 'dark');
+    }
+    if (isDark === undefined && typeof window !== 'undefined' && window.Android && typeof window.Android.getTheme === 'function') {
       try {
         var t = window.Android.getTheme();
         if (t === 'dark' || t === 'light') isDark = (t === 'dark');
       } catch (e) {}
-    }
-    if (isDark === undefined && typeof window !== 'undefined' && window.__AG_RESOLVED_THEME__) {
-      isDark = (window.__AG_RESOLVED_THEME__ === 'dark');
     }
     if (isDark === undefined) {
       isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;

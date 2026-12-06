@@ -4,8 +4,40 @@ pack_libraries.py - Copies glibc shared libraries and compatibility shims into l
 """
 import sys
 import os
+import platform
 import shutil
 import stat
+import subprocess
+
+_STRIP_TOOL = None
+
+
+def _resolve_strip_tool():
+    global _STRIP_TOOL
+    if _STRIP_TOOL is not None:
+        return _STRIP_TOOL or None
+    candidates = ["llvm-strip", "aarch64-linux-android-strip", "aarch64-linux-gnu-strip"]
+    if platform.machine().lower() in ("aarch64", "arm64"):
+        candidates.append("strip")
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            _STRIP_TOOL = found
+            return found
+    _STRIP_TOOL = ""
+    return None
+
+
+def strip_elf_copy(src: str, dst: str) -> None:
+    tool = _resolve_strip_tool()
+    if not tool:
+        return
+    try:
+        res = subprocess.run([tool, "--strip-unneeded", dst], capture_output=True)
+        if res.returncode != 0:
+            shutil.copyfile(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
 
 def pack_libraries(glibc_dir: str, dest_lib_dir: str) -> list:
     if not os.path.isdir(glibc_dir):
@@ -18,6 +50,7 @@ def pack_libraries(glibc_dir: str, dest_lib_dir: str) -> list:
             src = os.path.join(glibc_dir, item)
             dst = os.path.join(dest_lib_dir, item)
             shutil.copyfile(src, dst)
+            strip_elf_copy(src, dst)
             mode = os.stat(dst).st_mode
             os.chmod(dst, mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             copied.append(item)

@@ -41,10 +41,15 @@ public final class FileModeUtil {
         if (file == null || !file.exists()) {
             return;
         }
+        boolean chmodOk = false;
         try {
             Os.chmod(file.getAbsolutePath(), 0755);
+            chmodOk = true;
         } catch (ErrnoException e) {
             Log.w(TAG, "chmod failed " + file + ": " + e);
+        }
+        if (chmodOk) {
+            return;
         }
         file.setReadable(true, false);
         if (!file.setExecutable(true, false)) {
@@ -71,10 +76,15 @@ public final class FileModeUtil {
     }
 
     public static void applyMode(File file, long mode) {
+        boolean chmodOk = false;
         try {
             Os.chmod(file.getAbsolutePath(), (int) (mode & 0777L));
+            chmodOk = true;
         } catch (ErrnoException e) {
             Log.w(TAG, "chmod failed " + file + ": " + e);
+        }
+        if (chmodOk) {
+            return;
         }
         boolean readable = (mode & 0400L) != 0;
         boolean writable = (mode & 0200L) != 0;

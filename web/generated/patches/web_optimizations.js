@@ -504,10 +504,22 @@ function installStyles(documentRef) {
       '  mask-image: none !important;',
       '}',
       '.backdrop-blur-sm, .backdrop-blur, .backdrop-blur-md, .backdrop-blur-lg, [class*="backdrop-blur"],',
+      '[style*="backdrop-filter"], [style*="backdropFilter"],',
       '.surface-glass, .agy-fastpick.surface-glass, .quick-input-widget.surface-glass,',
       '.surface-composer > .surface-composer-card, .home-greeting-title.home-greeting-frosted {',
       '  -webkit-backdrop-filter: none !important;',
       '  backdrop-filter: none !important;',
+      '}',
+      '.agy-user-bubble, .surface-composer, .agy-floating-composer-pill {',
+      '  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35) !important;',
+      '  transition-property: border-color, opacity !important;',
+      '}',
+      'html.no-animations .onboarding-shell, html.no-animations .onboarding-shell * {',
+      '  animation: none !important;',
+      '  filter: none !important;',
+      '}',
+      'html.agy-hidden *, html.agy-hidden *::before, html.agy-hidden *::after {',
+      '  animation-play-state: paused !important;',
       '}',
       'code[class*="language-"], pre[class*="language-"], code[class*="language-"] *, pre[class*="language-"] * {',
       '  text-shadow: none !important;',
@@ -599,6 +611,18 @@ function installStyles(documentRef) {
     ].join('\n');
 
     (documentRef.head || documentRef.documentElement).appendChild(style);
+    if (typeof documentRef.addEventListener === 'function' && !documentRef.__agHiddenAnimHooked) {
+      documentRef.__agHiddenAnimHooked = true;
+      var syncHiddenAnim = function () {
+        try {
+          if (documentRef.documentElement && documentRef.documentElement.classList) {
+            documentRef.documentElement.classList.toggle('agy-hidden', !!documentRef.hidden);
+          }
+        } catch (_) {}
+      };
+      documentRef.addEventListener('visibilitychange', syncHiddenAnim, { passive: true });
+      syncHiddenAnim();
+    }
   } catch (e) {}
 }
 
@@ -858,6 +882,7 @@ function installTerminalTouchScroll(global, doc) {
     var activeTerm = null;
     var isScrolling = false;
     var animFrameId = null;
+    var lastAnimTs = 0;
     var scrollTarget = null;
 
     var FRICTION = 0.92;
@@ -889,6 +914,7 @@ function installTerminalTouchScroll(global, doc) {
         global.cancelAnimationFrame(animFrameId);
         animFrameId = null;
       }
+      lastAnimTs = 0;
     }
 
     function dispatchWheel(target, deltaY) {
@@ -905,17 +931,23 @@ function installTerminalTouchScroll(global, doc) {
       } catch (_) {}
     }
 
-    function runMomentum() {
-      if (Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
+    function runMomentum(ts) {
+      if (doc.hidden || Math.abs(velocityY) < MIN_VELOCITY || !scrollTarget) {
         animFrameId = null;
+        lastAnimTs = 0;
         return;
       }
-      velocityY *= FRICTION;
-      dispatchWheel(scrollTarget, -velocityY);
+      var nowTs = typeof ts === 'number' && ts > 0 ? ts : (global.performance && global.performance.now ? global.performance.now() : Date.now());
+      var dt = lastAnimTs > 0 ? Math.min(64, Math.max(1, nowTs - lastAnimTs)) : 16.667;
+      lastAnimTs = nowTs;
+      var scale = dt / 16.667;
+      velocityY *= Math.pow(FRICTION, scale);
+      dispatchWheel(scrollTarget, -velocityY * scale);
       if (typeof global.requestAnimationFrame === 'function') {
         animFrameId = global.requestAnimationFrame(runMomentum);
       } else {
         animFrameId = null;
+        lastAnimTs = 0;
       }
     }
 
@@ -1089,10 +1121,17 @@ function installTerminalTouchScroll(global, doc) {
     function onTouchFinish() {
       unbindTouchMove();
       if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
+        lastAnimTs = 0;
         animFrameId = global.requestAnimationFrame(runMomentum);
       }
       activeTerm = null;
       isScrolling = false;
+    }
+
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (doc.hidden) cancelMomentum();
+      }, { passive: true });
     }
 
     doc.addEventListener('touchend', onTouchFinish, { passive: true, capture: true });
@@ -1271,7 +1310,7 @@ global.__AGY_NOTIFY_SUMMARIES__ = function (updates) {
       }
       if (isRunning) {
         if (agKnownRunning) agKnownRunning.add(id);
-        if (typeof bridge.onAgentState === 'function') {
+        if (!wasRunning && typeof bridge.onAgentState === 'function') {
           bridge.onAgentState(String(tok), id, 2, false, 'Working...');
         }
       } else if (wasRunning && (item.notFullyIdle === false || item.status === 'CASCADE_RUN_STATUS_IDLE' || item.status === 1)) {
@@ -1313,7 +1352,22 @@ global.__AGY_NOTIFY_AGENT_STATE__ = function (state) {
       });
     }
     if (bridge && tok && typeof bridge.onAgentState === 'function') {
-      bridge.onAgentState(String(tok), state.conversationId, status, state.fullyIdle === true, compactAgentStage(state));
+      var stage = compactAgentStage(state);
+      var fullyIdle = state.fullyIdle === true;
+      var stateCache = global.__agLastNotifiedAgentState || (global.__agLastNotifiedAgentState = typeof Map === 'function' ? new Map() : null);
+      var now = Date.now();
+      var prevEntry = stateCache ? stateCache.get(state.conversationId) : null;
+      if (prevEntry && prevEntry.status === status && prevEntry.fullyIdle === fullyIdle) {
+        if (prevEntry.stage === stage || (now - prevEntry.ts) < 250) {
+          return;
+        }
+      }
+      if (stateCache) {
+        stateCache.delete(state.conversationId);
+        stateCache.set(state.conversationId, { status: status, fullyIdle: fullyIdle, stage: stage, ts: now });
+        if (stateCache.size > 64) stateCache.delete(stateCache.keys().next().value);
+      }
+      bridge.onAgentState(String(tok), state.conversationId, status, fullyIdle, stage);
     }
   } catch (_) {}
 };
@@ -1334,7 +1388,11 @@ function isValidVerifiedId(id) {
 
 global.__AGY_VERIFIED_AGENT_GET__ = function (id) {
   if (!isValidVerifiedId(id)) return false;
-  if (agVerifiedStatus && agVerifiedStatus.get(id) === 1) return true;
+  if (agVerifiedStatus) {
+    var cached = agVerifiedStatus.get(id);
+    if (cached === 1) return true;
+    if (cached === 2) return false;
+  }
   try {
     var bridge = global.Android;
     var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;

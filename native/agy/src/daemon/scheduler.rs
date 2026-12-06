@@ -1,12 +1,11 @@
 use crate::daemon::executor::{
-    log_line, load_tasks, notify, now_secs, read_head_lines, read_last_jsonl_record, save_tasks,
-    DaemonPaths, TaskPool,
+    gateway_post_command, log_line, load_tasks, notify, now_secs, read_head_lines,
+    read_last_jsonl_record, save_tasks, DaemonPaths, TaskPool,
 };
 use crate::daemon::triggers::{
     check_battery_condition, check_file_watcher, check_github_repo, start_webhook_listener,
     GitHubCheckResult,
 };
-use crate::gateway::GatewayClient;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -503,8 +502,7 @@ fn sync_doze_alarm(paths: &DaemonPaths, tasks: &[Value], now: f64, st: &mut Watc
             return;
         }
     }
-    let mut client = GatewayClient::new(paths.ph.home.clone());
-    let resp = client.post_command("daemon_alarm_sync", &json!({"trigger_at_ms": next_ms}), 2.0);
+    let resp = gateway_post_command(&paths.ph.home, "daemon_alarm_sync", &json!({"trigger_at_ms": next_ms}), 2.0);
     if resp.get("ok").and_then(Value::as_bool) == Some(true) {
         st.last_alarm_ms = Some(next_ms);
     }

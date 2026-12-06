@@ -50,6 +50,12 @@ public final class SeedPackageInstaller {
         boolean changed = false;
         boolean updated = false;
         for (String packageName : packages) {
+            if ("ready".equals(state.getProperty(packageName + ".status"))) {
+                File readyBin = new File(prefix, "bin/" + executableNameForPackage(packageName));
+                if (readyBin.isFile() && readyBin.canExecute()) {
+                    continue;
+                }
+            }
             boolean isNodePkg = isNodeToolchainPackage(packageName);
             File pkgLogFile = isNodePkg
                     ? prepareLogFile(new File(context.getFilesDir(), NODE_BOOTSTRAP_LOG_REL))
