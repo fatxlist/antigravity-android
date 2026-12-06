@@ -46,6 +46,7 @@ if [ "${AGY_REUSE_MAIN_CHUNKS:-0}" = "1" ] && [ -d "$GEN_DIR/main" ]; then
     if [ "$ALL_CHUNKS_OK" = "1" ]; then
         REUSED_MAIN_DIR="$(mktemp -d "$TMP_DIR/agy-reused-main.XXXXXX")"
         mv "$GEN_DIR/main" "$REUSED_MAIN_DIR/main"
+        [ -s "$GEN_DIR/main.js" ] && mv "$GEN_DIR/main.js" "$REUSED_MAIN_DIR/main.js"
         echo "web: reusing cached generated/main/ (AGY_REUSE_MAIN_CHUNKS=1)"
     fi
 fi
@@ -173,6 +174,7 @@ MAIN_CHUNKS=12
 MAIN_SPLIT_DIR="$GEN_DIR/main"
 if [ -n "$REUSED_MAIN_DIR" ] && [ -d "$REUSED_MAIN_DIR/main" ]; then
     mv "$REUSED_MAIN_DIR/main" "$MAIN_SPLIT_DIR"
+    [ -s "$REUSED_MAIN_DIR/main.js" ] && mv "$REUSED_MAIN_DIR/main.js" "$GEN_DIR/main.js"
 else
     # Patch only a staged copy: never dirty the checked-in upstream main.js.
     [ -f "$SCRIPT_DIR/main.js" ] || die "main.js not found"
@@ -186,7 +188,7 @@ else
     else
         die "python3 not found"
     fi
-    "$PYTHON_BIN" "$SCRIPT_DIR/patch_main.py" "$GEN_DIR/main.js" \
+    "$PYTHON_BIN" -B "$SCRIPT_DIR/patch_main.py" "$GEN_DIR/main.js" \
         || die "web/patch_main.py failed"
 
     if command -v node >/dev/null 2>&1; then
@@ -214,28 +216,31 @@ while [ "$i" -lt "${#bundle_names[@]}" ]; do
 done
 
 if command -v node >/dev/null 2>&1; then
-    printf 'node --check:\n'
-    i=0
-    while [ "$i" -lt "${#bundle_names[@]}" ]; do
-        dest="$GEN_DIR/${bundle_names[$i]}"
-        if node --check "$dest"; then
-            printf '  ok   %s\n' "${bundle_names[$i]}"
-        else
-            die "node --check failed: ${bundle_names[$i]}"
-        fi
-        i=$((i + 1))
+    printf 'node syntax check:\n'
+    CHECK_FILES=()
+    for bname in "${bundle_names[@]}"; do
+        CHECK_FILES+=("$GEN_DIR/$bname")
     done
     if [ -z "$REUSED_MAIN_DIR" ]; then
-        node --check "$GEN_DIR/main.js" || die "node --check failed: generated/main.js"
+        CHECK_FILES+=("$GEN_DIR/main.js")
         for chunk in "$MAIN_SPLIT_DIR"/main-*.js; do
             [ -f "$chunk" ] || die "missing main chunk: $chunk"
-            if node --check "$chunk"; then
-                printf '  ok   main/%s\n' "$(basename "$chunk")"
-            else
-                die "node --check failed: $chunk"
-            fi
+            CHECK_FILES+=("$chunk")
         done
     fi
+    node -e '
+const fs = require("fs"), path = require("path"), vm = require("vm");
+const genDir = process.argv[1];
+for (const p of process.argv.slice(2)) {
+  try {
+    new vm.Script(fs.readFileSync(p, "utf8"), { filename: p });
+    console.log("  ok   " + path.relative(genDir, p));
+  } catch (err) {
+    console.error("node syntax check failed: " + p + "\n" + err.message);
+    process.exit(1);
+  }
+}
+' "$GEN_DIR" "${CHECK_FILES[@]}" || die "node syntax check failed"
 else
     printf 'node not found; skipped node --check\n'
 fi

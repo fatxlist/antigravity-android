@@ -50,11 +50,24 @@ def run_pipeline(target_path: str, verify: bool = False, dry_run: bool = False, 
         print(f"[FATAL] Target binary not found: {target_path}", file=sys.stderr)
         return False
 
+    size = os.path.getsize(target_path)
+    data = bytearray(size)
     with open(target_path, "rb") as f:
-        orig_bytes = f.read()
+        pos = 0
+        with memoryview(data) as view:
+            while pos < size:
+                n = f.readinto(view[pos:])
+                if not n:
+                    break
+                pos += n
+        if pos < size:
+            del data[pos:]
+        else:
+            tail = f.read()
+            if tail:
+                data.extend(tail)
 
-    sha_init = sha256_bytes(orig_bytes)
-    data = bytearray(orig_bytes)
+    sha_init = sha256_bytes(data)
     mode = {"verify": verify, "dry_run": dry_run, "allow_missing": allow_missing}
 
     print(f"[*] Core target: {target_path} ({len(data):,} bytes)")
@@ -81,19 +94,18 @@ def run_pipeline(target_path: str, verify: bool = False, dry_run: bool = False, 
         print("\n[OK] Verification PASSED: Core binary contains all required patch signatures.")
         return True
 
-    final_bytes = bytes(data)
-    sha_final = sha256_bytes(final_bytes)
+    sha_final = sha256_bytes(data)
     print(f"[*] Final SHA-256:   {sha_final}")
 
     if not dry_run:
         if sha_init != sha_final:
             with open(target_path, "wb") as f:
-                f.write(final_bytes)
+                f.write(data)
             print(f"[OK] Patches committed to: {target_path}")
         else:
             print("[OK] Binary was already patched. No bytes changed.")
 
-    rep = reporter.build_report(target_path, sha_init, sha_final, len(final_bytes), group_results, mode, overall_ok)
+    rep = reporter.build_report(target_path, sha_init, sha_final, len(data), group_results, mode, overall_ok)
     if manifest_path:
         os.makedirs(os.path.dirname(os.path.abspath(manifest_path)), exist_ok=True)
         with open(manifest_path, "w", encoding="utf-8") as f:

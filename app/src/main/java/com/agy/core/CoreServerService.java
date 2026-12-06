@@ -260,28 +260,36 @@ public final class CoreServerService extends Service {
 
     private void startBackgroundDaemon() {
         new Thread(() -> {
-            // Env install (phase 2) can take longer on first run; retry until the
-            // daemon binary appears or the service is destroyed.
-            final int maxAttempts = 20;
-            final long delayMs = 3000;
+            // Env install (phase 2) can take longer on first run; retry with backoff until the
+            // native binary or python daemon appears or the service is destroyed.
+            final int maxAttempts = 10;
             for (int attempt = 1; attempt <= maxAttempts && CoreRuntimeState.serviceActive && !destroyed; attempt++) {
+                File nativeUsrAgy = new File(getFilesDir(), "usr/bin/agy");
+                File nativeRtAgy = new File(getFilesDir(), "runtime/bin/agy");
+                boolean hasNativeAgy = (!"1".equals(System.getenv("AGY_DISABLE_NATIVE")))
+                        && ((nativeUsrAgy.isFile() && nativeUsrAgy.canExecute())
+                        || (nativeRtAgy.isFile() && nativeRtAgy.canExecute()));
+                long delayMs = attempt == 1 ? (hasNativeAgy ? 1500L : 3000L)
+                        : (attempt <= 4 ? 3000L : (attempt <= 7 ? 6000L : 10000L));
                 try {
-                    Thread.sleep(attempt == 1 ? 5000 : delayMs);
+                    Thread.sleep(delayMs);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
                 }
-                File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
-                if (!daemonBin.isFile()) {
-                    continue;
-                }
-                if (!daemonBin.canExecute() && !daemonBin.setExecutable(true, false)) {
-                    Log.w(TAG, "agy-daemon exists but is not executable");
-                    continue;
-                }
-                File python3 = new File(getFilesDir(), "usr/bin/python3");
-                if (!python3.isFile()) {
-                    continue;
+                if (!hasNativeAgy) {
+                    File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
+                    if (!daemonBin.isFile()) {
+                        continue;
+                    }
+                    if (!daemonBin.canExecute() && !daemonBin.setExecutable(true, false)) {
+                        Log.w(TAG, "agy-daemon exists but is not executable");
+                        continue;
+                    }
+                    File python3 = new File(getFilesDir(), "usr/bin/python3");
+                    if (!python3.isFile()) {
+                        continue;
+                    }
                 }
                 try {
                     Log.i(TAG, "Starting autonomous background daemon (attempt " + attempt + ")...");

@@ -22,7 +22,33 @@ import pipeline
 TARGET_SHA = "381d59e52c4cd489a172caa2ebd3f6ae29ded756023fd703a2e3e3bdbbea8863"
 DEFAULT_DEST = "/data/user/0/com.agy/files/standalone_runtime"
 
-def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> bool:
+def _can_reuse_existing(dest_runtime_dir: str, core_dir: str, target_sha: str, native_agy_bin: str) -> bool:
+    import json
+    manifest_path = os.path.join(dest_runtime_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return False
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        files = manifest.get("files", {})
+        if files.get("bin/liblanguage_server.so", "").lower() != target_sha.lower():
+            return False
+        manifest_mtime = os.path.getmtime(manifest_path)
+        for rel in ("shims", "certs", "seed", "glibc"):
+            src_dir = os.path.join(core_dir, rel)
+            for root, _, fns in os.walk(src_dir):
+                for fn in fns:
+                    if os.path.getmtime(os.path.join(root, fn)) > manifest_mtime:
+                        return False
+        if native_agy_bin and os.path.isfile(native_agy_bin):
+            expected_agy = files.get("bin/agy", "").lower()
+            if expected_agy != manifest_verifier.hash_file(native_agy_bin).lower():
+                return False
+        return bool(manifest_verifier.verify_manifest(manifest_path, dest_runtime_dir))
+    except Exception:
+        return False
+
+def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "", reuse_existing: bool = False) -> bool:
     print("=" * 60)
     print("  PREPARING NEW MODULAR RUNTIME")
     print("=" * 60)
@@ -31,11 +57,15 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> b
     core_dir = os.path.join(MODULES_DIR, "core")
     archive_path = os.path.join(core_dir, "pristine", "language_server.tar.gz")
 
+    target_sha = TARGET_SHA
+    if (reuse_existing or os.environ.get("AGY_REUSE_RUNTIME") == "1") and _can_reuse_existing(dest_runtime_dir, core_dir, target_sha, native_agy_bin):
+        print(f"[OK] Reusing verified existing runtime -> {dest_runtime_dir}")
+        return True
+
     tmp_dir = tempfile.mkdtemp(prefix="agy_staging_")
     app_base = "/data/user/0/com.agy.dev" if os.path.exists("/data/user/0/com.agy.dev") and os.access("/data/user/0/com.agy.dev", os.W_OK) else "/data/user/0/com.agy"
     cache_dir = os.environ.get("AGY_CACHE_DIR", os.path.join(app_base, "cache") if os.access(app_base, os.W_OK) else os.path.join(tempfile.gettempdir(), "agy_cache"))
     os.makedirs(cache_dir, exist_ok=True)
-    target_sha = TARGET_SHA
     cache_tag = f"language_server_patched_{target_sha[:8]}"
     cached_patched = os.path.join(cache_dir, cache_tag)
     try:
@@ -54,12 +84,12 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> b
             import hashlib
             hasher = hashlib.sha256()
             with open(cached_patched, "rb") as f:
-                while chunk := f.read(65536):
+                while chunk := f.read(1048576):
                     hasher.update(chunk)
             if hasher.hexdigest() == target_sha:
                 cache_valid = True
                 print(f"\n[1-2/4] Reusing cached patched core (SHA-256 verified: {target_sha[:8]}...)...")
-                shutil.copyfile(cached_patched, staged_bin)
+                core_src = cached_patched
             else:
                 print(f"\n[!] Cached core SHA mismatch ({hasher.hexdigest()[:8]} != {target_sha[:8]}); re-patching...")
 
@@ -74,8 +104,11 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> b
             ok_patch = pipeline.run_pipeline(staged_bin, dry_run=False, verify=False, allow_missing=False)
             assert ok_patch, "Patch pipeline failed!"
             print("  [OK] Patches applied and verified.")
+            core_src = staged_bin
             try:
-                shutil.copyfile(staged_bin, cached_patched)
+                tmp_cache = f"{cached_patched}.tmp.{os.getpid()}"
+                shutil.copyfile(staged_bin, tmp_cache)
+                os.replace(tmp_cache, cached_patched)
             except Exception:
                 pass
 
@@ -84,7 +117,7 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "") -> b
         if os.path.exists(dest_runtime_dir):
             shutil.rmtree(dest_runtime_dir)
         
-        manifest = assemble.assemble_runtime(staged_bin, core_dir, dest_runtime_dir, native_agy_bin=native_agy_bin)
+        manifest = assemble.assemble_runtime(core_src, core_dir, dest_runtime_dir, native_agy_bin=native_agy_bin)
         print(f"  [OK] Runtime assembled with {len(manifest['files'])} files.")
 
         # 4. Verify cryptographic manifest

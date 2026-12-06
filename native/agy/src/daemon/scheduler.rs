@@ -143,7 +143,7 @@ fn discover_transcripts(paths: &DaemonPaths, st: &mut WatcherState, now: f64) ->
         return Vec::new();
     };
     let sig = (meta.mtime(), meta.mtime_nsec(), meta.len());
-    if st.brain_sig == Some(sig) && (now - st.brain_scan_ts) < 30.0 && !st.brain_paths.is_empty() {
+    if st.brain_sig == Some(sig) && (now - st.brain_scan_ts) < 30.0 && st.brain_scan_ts > 0.0 {
         return st.brain_paths.clone();
     }
     let mut found = Vec::new();
@@ -331,7 +331,7 @@ fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: b
         .iter()
         .any(|t| t.get("enabled").and_then(Value::as_bool) == Some(true));
     let max_wait = if has_inotify && st.working_convos.is_empty() && !has_enabled_tasks {
-        120.0
+        300.0
     } else {
         30.0
     };

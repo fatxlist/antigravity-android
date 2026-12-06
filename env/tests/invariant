@@ -16,26 +16,76 @@ fail=0
 ok()  { printf 'PASS  %s\n' "$1"; }
 bad() { printf 'FAIL  %s\n' "$1"; fail=$((fail + 1)); }
 
-# 1. pkg/ and overlay/ copied byte-for-byte (ignoring stray source __pycache__/*.pyc, README.md, and deduplicated overlay/bin/agy)
-for src in pkg overlay; do
-    n=0; bad_n=0
-    while IFS= read -r -d '' f; do
-        case "$f" in
-            */__pycache__/*|*.pyc|*.pyo|*/README.md) continue ;;
-        esac
-        if [ "$f" = "$ENV_DIR/overlay/bin/agy" ]; then
-            continue
-        fi
-        n=$((n + 1))
-        rel="${f#"$ENV_DIR/$src/"}"
-        dst="$DIST/env/$src/$rel"
-        if [ ! -f "$dst" ]; then bad "missing: $src/$rel"; bad_n=$((bad_n + 1)); continue; fi
-        if [ "$(sha256sum "$f" | cut -d' ' -f1)" != "$(sha256sum "$dst" | cut -d' ' -f1)" ]; then
-            bad "content differs: $src/$rel"; bad_n=$((bad_n + 1));
-        fi
-    done < <(find "$ENV_DIR/$src" -type f -print0)
-    [ "$bad_n" = 0 ] && ok "$src: $n files 1:1" || true
-done
+# 1 & 4. Single-pass Python check: pkg/ & overlay/ 1:1, no stray artifacts/duplicate agy, no CRLF
+if "$PYTHON" -B -c '
+import hashlib, os, sys
+
+env_dir, dist_dir = sys.argv[1], sys.argv[2]
+skip_agy = os.path.join(env_dir, "overlay", "bin", "agy")
+errors = []
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+for src in ("pkg", "overlay"):
+    n = 0
+    bad_n = 0
+    src_root = os.path.join(env_dir, src)
+    dst_root = os.path.join(dist_dir, "env", src)
+    for r, dirs, fns in os.walk(src_root):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for fn in fns:
+            if fn.endswith((".pyc", ".pyo")) or fn == "README.md":
+                continue
+            f = os.path.join(r, fn)
+            if f == skip_agy:
+                continue
+            n += 1
+            rel = os.path.relpath(f, src_root)
+            dst = os.path.join(dst_root, rel)
+            if not os.path.isfile(dst):
+                errors.append(f"missing: {src}/{rel}")
+                bad_n += 1
+            elif sha256(f) != sha256(dst):
+                errors.append(f"content differs: {src}/{rel}")
+                bad_n += 1
+    if bad_n == 0:
+        print(f"PASS  {src}: {n} files 1:1")
+
+crlf_hits = []
+dup_agy = os.path.join(dist_dir, "env", "overlay", "bin", "agy")
+for sub in ("pkg", "overlay"):
+    sub_dir = os.path.join(dist_dir, "env", sub)
+    for r, _, fns in os.walk(sub_dir):
+        for fn in fns:
+            p = os.path.join(r, fn)
+            rel = os.path.relpath(p, dist_dir)
+            if "/__pycache__/" in p or fn.endswith((".tmp", ".part", ".pyc", ".pyo")) or fn == "README.md":
+                errors.append(f"stray build artifact: {rel}")
+            if p == dup_agy:
+                errors.append(f"duplicate binary staged: {rel}")
+            with open(p, "rb") as f:
+                data = f.read()
+            if b"\x00" not in data[:8192] and b"\r\n" in data:
+                crlf_hits.append(p)
+
+if crlf_hits:
+    errors.append("CRLF detected in staged env text files: " + "\n".join(crlf_hits))
+else:
+    print("PASS  staged pkg/overlay free of CRLF and bytecode")
+
+for e in errors:
+    print(f"FAIL  {e}")
+sys.exit(1 if errors else 0)
+' "$ENV_DIR" "$DIST"; then
+    :
+else
+    fail=$((fail + 1))
+fi
 
 # 2. seed package policy is staged byte-for-byte and the manifest is current
 if [ -f "$ENV_DIR/seed-packages.txt" ]; then
@@ -62,46 +112,19 @@ assert {"nodejs-lts", "npm"} <= m_seeds, f"manifest missing: {m_seeds}"
 ' "$ENV_DIR/seed-packages.txt" "$DIST/env/seed-packages.txt" "$DIST/env/manifest.json" \
     && ok "seed packages & manifest include nodejs-lts and npm" || bad "seed packages/manifest missing nodejs-lts or npm"
 
-# 3. bootstrap archive present and preserves symlinks
+# 3. bootstrap archive present and preserves symlinks (single tar listing)
 TAR="$DIST/env/bootstrap/bootstrap.tar.gz"
 if [ -f "$TAR" ]; then
-    links="$(tar -tvzf "$TAR" 2>/dev/null | grep -c '^l')"
+    tar_list="$(tar -tvzf "$TAR" 2>/dev/null || true)"
+    links="$(printf '%s\n' "$tar_list" | grep -c '^l' || true)"
     [ "$links" -ge 240 ] && ok "bootstrap symlinks preserved: $links" || bad "bootstrap symlinks: $links"
-    if tar -tvzf "$TAR" 2>/dev/null | grep 'bin/sh -> dash' >/dev/null; then
+    if [[ "$tar_list" == *"bin/sh -> dash"* ]]; then
         ok "bootstrap bin/sh symlink"
     else
         bad "bootstrap bin/sh symlink"
     fi
 else
     bad "missing bootstrap.tar.gz"
-fi
-
-# 4. no build metadata, __pycache__, *.pyc, README.md, duplicate overlay/bin/agy, or Windows CRLF leaked into staged pkg/overlay
-while IFS= read -r -d '' f; do
-    case "$f" in
-        *.tmp|*.part|*.pyc|*.pyo|*/__pycache__/*|*/README.md) bad "stray build artifact: ${f#"$DIST/"}" ;;
-    esac
-    if [ "$f" = "$DIST/env/overlay/bin/agy" ]; then
-        bad "duplicate binary staged: ${f#"$DIST/"}"
-    fi
-done < <(find "$DIST/env/pkg" "$DIST/env/overlay" -type f -print0)
-
-crlf_hits="$("$PYTHON" -B -c '
-import os, sys
-hits = []
-for root_dir in sys.argv[1:]:
-    for r, _, fns in os.walk(root_dir):
-        for fn in fns:
-            p = os.path.join(r, fn)
-            data = open(p, "rb").read()
-            if b"\x00" not in data[:8192] and b"\r\n" in data:
-                hits.append(p)
-print("\n".join(hits))
-' "$DIST/env/pkg" "$DIST/env/overlay")"
-if [ -n "$crlf_hits" ]; then
-    bad "CRLF detected in staged env text files: $crlf_hits"
-else
-    ok "staged pkg/overlay free of CRLF and bytecode"
 fi
 
 printf '== failures: %s ==\n' "$fail"

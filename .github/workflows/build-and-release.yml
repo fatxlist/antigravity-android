@@ -87,6 +87,14 @@ jobs:
           path: env/bootstrap/bootstrap.tar.gz
           key: env-bootstrap-v1-${{ hashFiles('env/bootstrap/bootstrap-aarch64.zip', 'env/scripts/pack_bootstrap.py') }}
 
+      - name: Cache Android Build Jars
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/android.jar
+            tools/r8.jar
+          key: android-build-jars-v1-api28-r8-8.2.42
+
       - name: Locate Android Build Tools
         run: |
           FOUND_BT=""

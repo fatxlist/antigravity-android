@@ -15,8 +15,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
@@ -77,16 +79,21 @@ public final class NativeAgentStateObserver {
     public NativeAgentStateObserver(Context ctx) {
         this.context = ctx.getApplicationContext();
         this.notifications = new AgentNotifications(this.context);
-        this.pool = Executors.newFixedThreadPool(MAX_WATCHES, new ThreadFactory() {
-            private int serial;
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                MAX_WATCHES, MAX_WATCHES, 30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(),
+                new ThreadFactory() {
+                    private int serial;
 
-            @Override
-            public synchronized Thread newThread(Runnable runnable) {
-                Thread thread = new Thread(runnable, "AGYNativeObserver-" + (++serial));
-                thread.setDaemon(true);
-                return thread;
-            }
-        });
+                    @Override
+                    public synchronized Thread newThread(Runnable runnable) {
+                        Thread thread = new Thread(runnable, "AGYNativeObserver-" + (++serial));
+                        thread.setDaemon(true);
+                        return thread;
+                    }
+                });
+        executor.allowCoreThreadTimeOut(true);
+        this.pool = executor;
     }
 
     public synchronized void start() {

@@ -342,38 +342,22 @@ pub struct TaskPool {
     paths: DaemonPaths,
     queue: Arc<(Mutex<std::collections::VecDeque<Value>>, Condvar)>,
     running: Arc<Mutex<std::collections::HashSet<String>>>,
+    workers: Arc<Mutex<usize>>,
+    tasks_lock: Arc<Mutex<()>>,
 }
 
 impl TaskPool {
-    pub fn new(paths: DaemonPaths) -> Self {
-        let queue = Arc::new((Mutex::new(std::collections::VecDeque::<Value>::new()), Condvar::new()));
-        let running = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
-        let tasks_lock = Arc::new(Mutex::new(()));
+    const MAX_WORKERS: usize = 2;
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-        for _ in 0..4 {
-            let q = Arc::clone(&queue);
-            let r = Arc::clone(&running);
-            let tl = Arc::clone(&tasks_lock);
-            let p = paths.clone();
-            std::thread::spawn(move || loop {
-                let task = {
-                    let (lk, cv) = &*q;
-                    let mut g = match lk.lock() {
-                        Ok(g) => g,
-                        Err(_) => return,
-                    };
-                    while g.is_empty() {
-                        g = match cv.wait(g) {
-                            Ok(g) => g,
-                            Err(_) => return,
-                        };
-                    }
-                    g.pop_front().unwrap()
-                };
-                run_task_worker(&p, &task, &r, &tl);
-            });
+    pub fn new(paths: DaemonPaths) -> Self {
+        Self {
+            paths,
+            queue: Arc::new((Mutex::new(std::collections::VecDeque::<Value>::new()), Condvar::new())),
+            running: Arc::new(Mutex::new(std::collections::HashSet::<String>::new())),
+            workers: Arc::new(Mutex::new(0)),
+            tasks_lock: Arc::new(Mutex::new(())),
         }
-        Self { paths, queue, running }
     }
 
     pub fn submit(&self, task: Value) {
@@ -389,6 +373,52 @@ impl TaskPool {
         if let Ok(mut g) = lk.lock() {
             g.push_back(task);
             cv.notify_one();
+        }
+        let should_spawn = if let Ok(mut w) = self.workers.lock() {
+            if *w < Self::MAX_WORKERS {
+                *w += 1;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if should_spawn {
+            let q = Arc::clone(&self.queue);
+            let r = Arc::clone(&self.running);
+            let w = Arc::clone(&self.workers);
+            let tl = Arc::clone(&self.tasks_lock);
+            let p = self.paths.clone();
+            std::thread::spawn(move || loop {
+                let task = {
+                    let (lk, cv) = &*q;
+                    let mut g = match lk.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    while g.is_empty() {
+                        let (ng, res) = match cv.wait_timeout(g, Self::IDLE_TIMEOUT) {
+                            Ok(pair) => pair,
+                            Err(_) => {
+                                if let Ok(mut wc) = w.lock() {
+                                    *wc = wc.saturating_sub(1);
+                                }
+                                return;
+                            }
+                        };
+                        g = ng;
+                        if g.is_empty() && res.timed_out() {
+                            if let Ok(mut wc) = w.lock() {
+                                *wc = wc.saturating_sub(1);
+                            }
+                            return;
+                        }
+                    }
+                    g.pop_front().unwrap()
+                };
+                run_task_worker(&p, &task, &r, &tl);
+            });
         }
     }
 }

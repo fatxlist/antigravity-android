@@ -66,15 +66,14 @@ def _latest_mtime(path, skip_files=(), skip_paths=()):
 
 
 def can_reuse_staged_runtime(runtime_dst, project_root=PROJECT_ROOT):
-    if os.environ.get("AGY_NATIVE_BIN"):
-        return False
     manifest_path = os.path.join(runtime_dst, "manifest.json")
     if not os.path.isfile(manifest_path):
         return False
     try:
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
-        core_sha = manifest.get("files", {}).get("bin/liblanguage_server.so", "").lower()
+        files = manifest.get("files", {})
+        core_sha = files.get("bin/liblanguage_server.so", "").lower()
         if core_sha != prepare_runtime.TARGET_SHA.lower():
             return False
         manifest_mtime = os.path.getmtime(manifest_path)
@@ -82,9 +81,12 @@ def can_reuse_staged_runtime(runtime_dst, project_root=PROJECT_ROOT):
             src_dir = os.path.join(project_root, "modules", "core", rel)
             if _latest_mtime(src_dir) > manifest_mtime:
                 return False
-        native_agy = os.path.join(project_root, "env", "overlay", "bin", "agy")
-        if os.path.isfile(native_agy) and _latest_mtime(native_agy) > manifest_mtime:
-            return False
+        native_agy = os.environ.get("AGY_NATIVE_BIN") or os.path.join(project_root, "env", "overlay", "bin", "agy")
+        if os.path.isfile(native_agy):
+            if _latest_mtime(native_agy) > manifest_mtime:
+                return False
+            if files.get("bin/agy", "").lower() != manifest_verifier.hash_file(native_agy).lower():
+                return False
         return bool(manifest_verifier.verify_manifest(manifest_path, runtime_dst))
     except Exception:
         return False
@@ -178,13 +180,32 @@ def stage_assets(staging_dir, fast_build=False):
             print(f"[OK] Staged web assets.")
 
     def _stage_env():
+        import filecmp
         env_src = os.path.join(PROJECT_ROOT, "env", "dist", "env")
         env_dst = os.path.join(assets_dir, "env")
         override_native_agy = os.environ.get("AGY_NATIVE_BIN", "")
         if env_assets_need_rebuild(PROJECT_ROOT):
             print(f"[*] env manifest missing or stale, rebuilding env assets...")
             subprocess.check_call(["bash", os.path.join(PROJECT_ROOT, "env", "build.sh"), "assets"])
-        if fast_build and not override_native_agy and can_reuse_staged_env(env_src, env_dst):
+        can_reuse_env = False
+        if fast_build:
+            if not override_native_agy:
+                can_reuse_env = can_reuse_staged_env(env_src, env_dst)
+            elif os.path.isfile(override_native_agy):
+                dst_agy = os.path.join(env_dst, "overlay", "bin", "agy")
+                src_m = os.path.join(env_src, "manifest.json")
+                dst_m = os.path.join(env_dst, "manifest.json")
+                dst_tar = os.path.join(env_dst, "bootstrap", "bootstrap.tar.gz")
+                if (os.path.isfile(dst_agy) and os.path.isfile(src_m) and os.path.isfile(dst_m)
+                        and os.path.isfile(dst_tar)
+                        and os.path.getmtime(src_m) <= os.path.getmtime(dst_m)
+                        and filecmp.cmp(override_native_agy, dst_agy, shallow=False)):
+                    chk = subprocess.run(
+                        [sys.executable, "-B", os.path.join(PROJECT_ROOT, "env", "scripts", "make_manifest.py"), "--check", env_dst],
+                        capture_output=True, text=True,
+                    )
+                    can_reuse_env = (chk.returncode == 0)
+        if can_reuse_env:
             print(f"[FAST] Reusing verified staged env assets -> {env_dst}")
         else:
             print(f"[*] Staging env assets from {env_src} -> {env_dst}...")

@@ -32,8 +32,10 @@ import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Minimal, low-privilege JavaScript bridge for the app UI. It is visible to
@@ -56,15 +58,24 @@ public final class AndroidBridge {
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
     private volatile WeakReference<MainActivity> activityRef;
-    private final ExecutorService authExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
-        private int idx;
-        @Override
-        public synchronized Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "AgyBridgeAuth-" + (++idx));
-            t.setDaemon(true);
-            return t;
-        }
-    });
+    private final ExecutorService authExecutor = createAuthExecutor();
+
+    private static ExecutorService createAuthExecutor() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                1, 2, 15L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(16),
+                new ThreadFactory() {
+                    private int idx;
+                    @Override
+                    public synchronized Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "AgyBridgeAuth-" + (++idx));
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
 
     public AndroidBridge(Context context, RuntimeManager runtime,
                          ShizukuBridge shizuku, ThemeManager theme) {

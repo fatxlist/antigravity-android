@@ -60,7 +60,7 @@ class TestBuilder(unittest.TestCase):
         import subprocess
         project_root = os.path.abspath(os.path.join(BUILDER_DIR, "..", ".."))
         build_dir = os.path.join(self.tmp_dir, "build")
-        cmd = [sys.executable, os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir]
+        cmd = [sys.executable, "-B", os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir]
         res = subprocess.run(cmd, capture_output=True, text=True, cwd=project_root)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(os.path.isfile(os.path.join(build_dir, "res", "values", "gen.xml")))
@@ -76,7 +76,7 @@ class TestBuilder(unittest.TestCase):
 
         # Test release mode (com.agy) -> single call
         build_dir = os.path.join(self.tmp_dir, "build_rel")
-        cmd_cfg = [sys.executable, os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir]
+        cmd_cfg = [sys.executable, "-B", os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir]
         subprocess.run(cmd_cfg, check=True, cwd=project_root)
         gen_dir = os.path.join(build_dir, "gen")
         manifest = os.path.join(build_dir, "AndroidManifest.xml")
@@ -90,7 +90,7 @@ class TestBuilder(unittest.TestCase):
 
         # Test dev mode (com.agy.dev) -> generates both com.agy.dev.R and fallback com.agy.R
         build_dir_dev = os.path.join(self.tmp_dir, "build_dev")
-        subprocess.run(cmd_cfg[:2] + [build_dir_dev], check=True, cwd=project_root, env={**os.environ, "DEV_MODE": "1"})
+        subprocess.run(cmd_cfg[:3] + [build_dir_dev], check=True, cwd=project_root, env={**os.environ, "DEV_MODE": "1"})
         gen_dir_dev = os.path.join(build_dir_dev, "gen")
         manifest_dev = os.path.join(build_dir_dev, "AndroidManifest.xml")
         overlay_res_dev = os.path.join(build_dir_dev, "res")
@@ -110,7 +110,7 @@ class TestBuilder(unittest.TestCase):
         r8_jar = os.path.join(tools_dir, "r8.jar")
 
         build_dir = os.path.join(self.tmp_dir, "build_pipeline")
-        subprocess.run([sys.executable, os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir], check=True, cwd=project_root)
+        subprocess.run([sys.executable, "-B", os.path.join(BUILDER_DIR, "01_gen_config.py"), build_dir], check=True, cwd=project_root)
         gen_dir = os.path.join(build_dir, "gen")
         manifest = os.path.join(build_dir, "AndroidManifest.xml")
         res_dir = os.path.join(project_root, "app", "src", "main", "res")

@@ -32,7 +32,8 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 echo -e "${BLUE}=== STEP 1: Preparing and Assembling Patched Runtime ===${NC}"
-python3 "$SCRIPT_DIR/prepare_runtime.py" "$RT"
+export AGY_REUSE_RUNTIME="${AGY_REUSE_RUNTIME:-1}"
+python3 -B "$SCRIPT_DIR/prepare_runtime.py" "$RT"
 
 echo -e "\n${BLUE}=== STEP 2: Starting Standalone Core Server with I/O Bus ===${NC}"
 bash "$SCRIPT_DIR/start_core.sh" "$RT" "$PORT"

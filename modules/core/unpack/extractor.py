@@ -28,7 +28,7 @@ def extract_core(src_path: str, dest_path: str, binary_name: str = "language_ser
                 raise ValueError(f"Binary '{binary_name}' not found inside archive: {src_path}")
             
             with tar.extractfile(member) as source_f, open(dest_path, "wb") as dest_f:
-                shutil.copyfileobj(source_f, dest_f)
+                shutil.copyfileobj(source_f, dest_f, 1024 * 1024)
     elif magic[:4] == b"\x7fELF":
         shutil.copyfile(src_path, dest_path)
     else:

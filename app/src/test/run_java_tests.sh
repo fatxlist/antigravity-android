@@ -12,13 +12,41 @@ if [ ! -f "$ANDROID_JAR" ]; then
     exit 1
 fi
 
-WORK_DIR="$(mktemp -d)"
-trap 'rm -rf "$WORK_DIR"' EXIT
+CACHE_BASE="${TMPDIR:-${HOME:-/tmp}/.tmp}/agy-java-test-cache"
+mkdir -p "$CACHE_BASE"
 
-python3 -B "$PROJECT_ROOT/modules/builder/01_gen_config.py" "$WORK_DIR" >/dev/null
+FINGERPRINT="$(python3 -B - "$PROJECT_ROOT" "$ANDROID_JAR" "$SCRIPT_DIR" << 'PYEOF'
+import hashlib, os, sys
+root, android_jar, test_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+h = hashlib.sha256()
+st = os.stat(android_jar)
+h.update(f"jar:{st.st_size}:{int(st.st_mtime)}".encode())
+app_env = os.path.join(root, "config", "app.env")
+if os.path.isfile(app_env):
+    with open(app_env, "rb") as f:
+        h.update(f.read())
+for d in (os.path.join(root, "app", "src", "main", "java"), os.path.join(test_dir, "java"), os.path.join(test_dir, "stubs")):
+    if not os.path.isdir(d):
+        continue
+    for r, _, fns in os.walk(d):
+        for fn in sorted(fns):
+            if fn.endswith(".java"):
+                p = os.path.join(r, fn)
+                h.update(os.path.relpath(p, root).encode())
+                with open(p, "rb") as f:
+                    h.update(f.read())
+print(h.hexdigest()[:16])
+PYEOF
+)"
 
-# Generate minimal R.java stub covering all R.<type>.<name> references in app/src/main/java.
-python3 -B - "$PROJECT_ROOT/app/src/main/java" "$WORK_DIR/gen/com/agy/R.java" << 'PYEOF'
+CACHE_DIR="$CACHE_BASE/$FINGERPRINT"
+if [ "${AGY_JAVA_TEST_NOCACHE:-0}" = "1" ] || [ ! -f "$CACHE_DIR/.compiled" ]; then
+    rm -rf "$CACHE_DIR"
+    mkdir -p "$CACHE_DIR/gen" "$CACHE_DIR/classes" "$CACHE_DIR/stubs"
+
+    python3 -B "$PROJECT_ROOT/modules/builder/01_gen_config.py" "$CACHE_DIR" >/dev/null
+
+    python3 -B - "$PROJECT_ROOT/app/src/main/java" "$CACHE_DIR/gen/com/agy/R.java" << 'PYEOF'
 import collections, os, re, sys
 
 src_root, out_path = sys.argv[1], sys.argv[2]
@@ -44,22 +72,27 @@ with open(out_path, "w", encoding="utf-8") as f:
     f.write("}\n")
 PYEOF
 
-find "$WORK_DIR/gen" "$PROJECT_ROOT/app/src/main/java" "$SCRIPT_DIR/java" \
-    -name "*.java" > "$WORK_DIR/sources.txt"
+    find "$CACHE_DIR/gen" "$PROJECT_ROOT/app/src/main/java" "$SCRIPT_DIR/java" \
+        -name "*.java" > "$CACHE_DIR/sources.txt"
 
-mkdir -p "$WORK_DIR/classes" "$WORK_DIR/stubs"
-javac -source 8 -target 8 -encoding UTF-8 -Xlint:all,-deprecation,-options,-serial -Werror \
-    -cp "$ANDROID_JAR" \
-    -d "$WORK_DIR/classes" \
-    "@$WORK_DIR/sources.txt"
+    javac -J-Xmx512m -source 8 -target 8 -encoding UTF-8 -Xlint:all,-deprecation,-options,-serial -Werror \
+        -cp "$ANDROID_JAR" \
+        -d "$CACHE_DIR/classes" \
+        "@$CACHE_DIR/sources.txt"
 
-if [ -d "$SCRIPT_DIR/stubs" ]; then
-    find "$SCRIPT_DIR/stubs" -name "*.java" > "$WORK_DIR/stubs_sources.txt"
-    if [ -s "$WORK_DIR/stubs_sources.txt" ]; then
-        javac -source 8 -target 8 -encoding UTF-8 -Xlint:all,-deprecation,-options,-serial -Werror \
-            -d "$WORK_DIR/stubs" \
-            "@$WORK_DIR/stubs_sources.txt"
+    if [ -d "$SCRIPT_DIR/stubs" ]; then
+        find "$SCRIPT_DIR/stubs" -name "*.java" > "$CACHE_DIR/stubs_sources.txt"
+        if [ -s "$CACHE_DIR/stubs_sources.txt" ]; then
+            javac -J-Xmx512m -source 8 -target 8 -encoding UTF-8 -Xlint:all,-deprecation,-options,-serial -Werror \
+                -d "$CACHE_DIR/stubs" \
+                "@$CACHE_DIR/stubs_sources.txt"
+        fi
     fi
+
+    : > "$CACHE_DIR/.compiled"
+    for old in "$CACHE_BASE"/*; do
+        [ -d "$old" ] && [ "$old" != "$CACHE_DIR" ] && rm -rf "$old"
+    done
 fi
 
-java -cp "$WORK_DIR/classes:$WORK_DIR/stubs:$ANDROID_JAR" com.agy.UnitTests
+java -Xmx512m -cp "$CACHE_DIR/classes:$CACHE_DIR/stubs:$ANDROID_JAR" com.agy.UnitTests

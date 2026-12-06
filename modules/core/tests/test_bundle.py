@@ -21,26 +21,21 @@ import manifest_verifier
 class TestBundle(unittest.TestCase):
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
-        self.archive_path = os.path.join(MODULE_ROOT, "pristine", "language_server.tar.gz")
+        self.staged_core = os.path.join(self.tmp_dir, "staged_core")
+        with open(self.staged_core, "wb") as f:
+            f.write(b"\x7fELF\x02\x01\x01" + b"\x00" * 4089)
 
     def tearDown(self):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_01_dry_run_assembly(self):
-        dest_bin = os.path.join(self.tmp_dir, "staged_core")
-        # Extract core first
-        extractor.extract_core(self.archive_path, dest_bin)
-        
         # Test dry-run
-        res = assemble.assemble_runtime(dest_bin, MODULE_ROOT, os.path.join(self.tmp_dir, "rt"), dry_run=True)
+        res = assemble.assemble_runtime(self.staged_core, MODULE_ROOT, os.path.join(self.tmp_dir, "rt"), dry_run=True)
         self.assertTrue(res.get("dry_run"))
 
     def test_02_full_assembly(self):
-        dest_bin = os.path.join(self.tmp_dir, "staged_core")
-        extractor.extract_core(self.archive_path, dest_bin)
-
         rt_dir = os.path.join(self.tmp_dir, "rt")
-        manifest = assemble.assemble_runtime(dest_bin, MODULE_ROOT, rt_dir, dry_run=False)
+        manifest = assemble.assemble_runtime(self.staged_core, MODULE_ROOT, rt_dir, dry_run=False)
         
         self.assertIn("files", manifest)
         self.assertGreater(len(manifest["files"]), 15)

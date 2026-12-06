@@ -26,10 +26,14 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: sync-core-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   sync-core:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
