@@ -55,10 +55,10 @@ public final class ExecHandler {
     private final LogRingBuffer logBuffer;
     private final ConcurrentHashMap<String, ExecTask> tasks = new ConcurrentHashMap<>();
     private final ThreadPoolExecutor taskExecutor = new ThreadPoolExecutor(
-            2, 8, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+            1, 4, 15L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
             daemonFactory("ExecTask-"));
     private final ThreadPoolExecutor drainExecutor = new ThreadPoolExecutor(
-            2, 16, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+            2, 8, 15L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
             daemonFactory("ExecDrain-"));
 
     public ExecHandler(Context context, CommandHistory history, LogRingBuffer logBuffer) {

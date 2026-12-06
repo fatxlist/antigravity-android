@@ -30,7 +30,9 @@ class TestCoreExtractor(unittest.TestCase):
         self.assertEqual(t, "tar_gz")
 
     def test_02_extract_binary(self):
-        dest_bin = os.path.join(self.tmp_dir, "language_server")
+        shared_bin = os.environ.get("AGY_TEST_CORE_BIN", "").strip()
+        dest_bin = shared_bin if shared_bin else os.path.join(self.tmp_dir, "language_server")
+        os.makedirs(os.path.dirname(os.path.abspath(dest_bin)), exist_ok=True)
         ok = extractor.extract_core(self.archive_path, dest_bin)
         self.assertTrue(ok)
         self.assertTrue(os.path.isfile(dest_bin))

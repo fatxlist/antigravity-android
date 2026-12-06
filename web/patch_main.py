@@ -23,6 +23,27 @@ import tempfile
 IDENT_RE = r"[A-Za-z0-9_$]+"
 
 
+def _find_in_windows(text, anchor, regex, before, after):
+    matches = []
+    seen = set()
+    pos = 0
+    alen = len(anchor)
+    tlen = len(text)
+    while True:
+        idx = text.find(anchor, pos)
+        if idx == -1:
+            break
+        ws = max(0, idx - before)
+        we = min(tlen, idx + alen + after)
+        for m in regex.finditer(text, ws, we):
+            key = (m.start(), m.end())
+            if key not in seen:
+                seen.add(key)
+                matches.append(m)
+        pos = idx + alen
+    return matches
+
+
 def _identifier_declared(content, ident):
     """Verify a minified component identifier is declared in the bundle."""
     if not ident or not re.fullmatch(IDENT_RE, ident):
@@ -408,25 +429,27 @@ def _inject_any_file_attachments(content):
             rf'({IDENT_RE})\.size>1048576\)({IDENT_RE})\?\.\("Text file size exceeds 1MB limit"\),'
             rf'({IDENT_RE})\(({IDENT_RE})\.VALIDATION_CHECK_FAILED,Error\("Text file size exceeds 1MB limit"\)\)'
         )
-        patched, limit_count = limit_re.subn(
-            r'\1.size>10485760)\2?.("Text file size exceeds 10MB limit"),'
-            r'\3(\4.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 10MB limit"))',
-            patched,
-            count=1,
-        )
-        if limit_count:
+        limit_matches = _find_in_windows(patched, 'Text file size exceeds 1MB limit', limit_re, 120, 260)
+        if limit_matches:
+            m = limit_matches[0]
+            repl = m.expand(
+                r'\1.size>10485760)\2?.("Text file size exceeds 10MB limit"),'
+                r'\3(\4.VALIDATION_CHECK_FAILED,Error("Text file size exceeds 10MB limit"))'
+            )
+            patched = patched[: m.start()] + repl + patched[m.end() :]
             changed = True
 
     if '==="application/octet-stream"' not in patched:
         mime_re = re.compile(
             rf'if\(!({IDENT_RE})\|\|\1\.get\(({IDENT_RE})\)===!0\)return!1;({IDENT_RE})=({IDENT_RE})\(\3\.name\);'
         )
-        patched, mime_count = mime_re.subn(
-            r'if(!\1||\1.get(\2)===!0||\2==="text/plain"||\2.startsWith("text/")||\2==="application/json"||\2==="application/octet-stream")return!1;\3=\4(\3.name);',
-            patched,
-            count=1,
-        )
-        if mime_count:
+        mime_matches = _find_in_windows(patched, ')===!0)return!1;', mime_re, 120, 120)
+        if mime_matches:
+            m = mime_matches[0]
+            repl = m.expand(
+                r'if(!\1||\1.get(\2)===!0||\2==="text/plain"||\2.startsWith("text/")||\2==="application/json"||\2==="application/octet-stream")return!1;\3=\4(\3.name);'
+            )
+            patched = patched[: m.start()] + repl + patched[m.end() :]
             changed = True
 
     if changed:
@@ -497,34 +520,43 @@ def _inject_terminal_swipe_ignore(content):
     fn_re = re.compile(
         rf'function\s+({IDENT_RE})\(({IDENT_RE})\)\{{return!!\2\?\.closest\("\[data-base-ui-swipe-ignore\]"\)\}}'
     )
-    m_fn = fn_re.search(patched)
-    if m_fn:
+    fn_matches = _find_in_windows(patched, 'closest("[data-base-ui-swipe-ignore]")', fn_re, 120, 40)
+    if fn_matches:
+        m_fn = fn_matches[0]
         repl = f'function {m_fn.group(1)}({m_fn.group(2)}){{return!!{m_fn.group(2)}?.closest("{_TERM_SWIPE_SEL}")}}'
-        patched = patched.replace(m_fn.group(0), repl, 1)
+        patched = patched[: m_fn.start()] + repl + patched[m_fn.end() :]
         changed = True
 
     chk_re = re.compile(
         rf"(!({IDENT_RE})\|\|!\2\.closest\('button,a,input,textarea,\[role=\"button\"\],\[data-base-ui-swipe-ignore\],\[data-swipe-ignore\]'\))"
     )
-    m_chk = chk_re.search(patched)
-    if m_chk:
+    chk_matches = _find_in_windows(
+        patched,
+        "closest('button,a,input,textarea,[role=\"button\"],[data-base-ui-swipe-ignore],[data-swipe-ignore]')",
+        chk_re,
+        80,
+        20,
+    )
+    if chk_matches:
+        m_chk = chk_matches[0]
         v = m_chk.group(2)
         repl = (
             f"!{v}||!{v}.closest('button,a,input,textarea,[role=\"button\"],[data-base-ui-swipe-ignore],[data-swipe-ignore],"
             ".xterm,[data-testid=\"terminal-surface\"],[data-testid=\"terminal-view\"],.terminal,.xterm-scrollable-element')"
         )
-        patched = patched.replace(m_chk.group(0), repl, 1)
+        patched = patched[: m_chk.start()] + repl + patched[m_chk.end() :]
         changed = True
 
     surf_re = re.compile(
         rf'({IDENT_RE}\.createElement\("div",\{{?"data-testid":"terminal-surface",)(\s*className:"w-full h-full relative overflow-hidden")'
     )
-    m_surf = surf_re.search(patched)
-    if m_surf:
+    surf_matches = _find_in_windows(patched, '"data-testid":"terminal-surface"', surf_re, 80, 120)
+    if surf_matches:
+        m_surf = surf_matches[0]
         repl = (
             f'{m_surf.group(1)}"data-base-ui-swipe-ignore":"","data-swipe-ignore":"","data-terminal-touch-scroll":"1",{m_surf.group(2)}'
         )
-        patched = patched.replace(m_surf.group(0), repl, 1)
+        patched = patched[: m_surf.start()] + repl + patched[m_surf.end() :]
         changed = True
 
     if changed:
@@ -613,9 +645,9 @@ def _force_plugin_auth_redirect_mode(content):
         rf"{IDENT_RE}\({IDENT_RE}\.Web,\2\)\|\|{IDENT_RE}\({IDENT_RE}\.Extension\.Cider,\2\)"
         rf"\)\?2:1\}}"
     )
-    matches = list(pattern.finditer(content))
+    matches = _find_in_windows(content, '.Extension.Cider,', pattern, 160, 60)
     if not matches:
-        if already_re.search(content):
+        if _find_in_windows(content, '{return 1}', already_re, 60, 10):
             print("[web-patch] Plugin auth sign-in mode already forced to redirect (1)")
         else:
             print(
@@ -799,7 +831,7 @@ def _fix_stop_button_already_stopped(content):
     pat = re.compile(
         rf'catch\(({IDENT_RE})\)\{{({IDENT_RE})\(\),({IDENT_RE})\(({IDENT_RE})\.CONVERSATION_STOP_FAILED,\1\),({IDENT_RE})\(\{{title:"Failed to stop agent",\s*message:({IDENT_RE})\(\1\),tag:"stop-conversation-error"\}}\)\}}'
     )
-    matches = list(pat.finditer(content))
+    matches = _find_in_windows(content, '.CONVERSATION_STOP_FAILED,', pat, 120, 220)
     if len(matches) != 1:
         print(
             f"[web-patch] WARNING: expected 1 stop-button catch match, got {len(matches)}; skipping.",
@@ -844,7 +876,7 @@ def _fix_spurious_signout_on_resume(content):
         rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),\s*(?P=n),\s*(?P=k),\s*(?P=g)\)\)\)))',
         re.DOTALL,
     )
-    matches = list(pat.finditer(content))
+    matches = _find_in_windows(content, '.AUTH_STATUS_VALIDATION_FAILED,', pat, 2500, 500)
     if len(matches) != 1:
         print(
             f"[web-patch] WARNING: expected 1 auth status validation match, got {len(matches)}; skipping.",
@@ -885,10 +917,11 @@ def _hoist_pr_markdown_styles(content):
         print("[web-patch] CustomMarkdown style hoisting already present in main.js")
         return content, False
 
-    disp_m = re.search(rf'({IDENT_RE})\.displayName="CustomMarkdown"', content)
-    if not disp_m:
+    disp_matches = _find_in_windows(content, '.displayName="CustomMarkdown"', re.compile(rf'({IDENT_RE})\.displayName="CustomMarkdown"'), 64, 10)
+    if not disp_matches:
         print("[web-patch] WARNING: CustomMarkdown displayName anchor not found; skipping.", file=sys.stderr)
         return content, False
+    disp_m = disp_matches[0]
 
     comp = disp_m.group(1)
     comp_re = re.compile(rf'var\s+{re.escape(comp)}=({IDENT_RE})\.memo\(')
@@ -995,7 +1028,7 @@ def _optimize_scroll_distance(content):
         rf'function\s+({IDENT_RE})\(({IDENT_RE})\)\{{var\s+({IDENT_RE})=typeof\s+\2\.querySelector==="function"\?\2\.querySelector\(\'\[data-turn-content="latest"\]\'\):null;'
         rf'return\s+\3\?\(\3=\3\.getBoundingClientRect\(\)\.bottom,\2=\2\.getBoundingClientRect\(\)\.bottom,\3-\2\):\2\.scrollHeight-\2\.clientHeight-\2\.scrollTop\}}'
     )
-    matches = list(pat.finditer(content))
+    matches = _find_in_windows(content, '[data-turn-content="latest"]', pat, 180, 260)
     if len(matches) != 1:
         print(
             f"[web-patch] WARNING: expected 1 scroll-distance fn match, got {len(matches)}; skipping.",

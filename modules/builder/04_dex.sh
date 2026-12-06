@@ -28,7 +28,7 @@ if [ "${DEV_MODE:-0}" != "1" ] || [ "${RELEASE_OPT:-0}" = "1" ]; then
     D8_ARGS+=(--release)
 fi
 
-java -cp "$R8_JAR" com.android.tools.r8.D8 \
+java -Xmx512m -cp "$R8_JAR" com.android.tools.r8.D8 \
     "${D8_ARGS[@]}" \
     "@$CLASS_LIST"
 

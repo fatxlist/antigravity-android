@@ -32,9 +32,9 @@ public final class LocalAssetServer {
     private static final int MIN_BUF_BYTES = 4 * 1024;
     private static final int MAX_BUF_BYTES = 64 * 1024;
 
-    public static final int MAX_CACHED_ENTRIES = 64;
+    public static final int MAX_CACHED_ENTRIES = 32;
     public static final int MAX_CACHED_FILE_BYTES = 256 * 1024;
-    public static final long MAX_CACHE_TOTAL_BYTES = 4L * 1024L * 1024L;
+    public static final long MAX_CACHE_TOTAL_BYTES = 2L * 1024L * 1024L;
     private static final int MAX_PATH_CACHE_ENTRIES = 256;
 
     /** Result of resolving a request path against the web root. */

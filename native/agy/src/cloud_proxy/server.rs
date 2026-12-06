@@ -107,8 +107,8 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(180))
         .timeout_write(Duration::from_secs(30))
-        .max_idle_connections(16)
-        .max_idle_connections_per_host(8)
+        .max_idle_connections(6)
+        .max_idle_connections_per_host(4)
         .redirects(0)
         .build();
 
@@ -121,40 +121,17 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
     });
 
     const WORKER_THREADS: usize = 4;
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
-
-    for _ in 0..WORKER_THREADS {
-        let q = Arc::clone(&queue);
-        let st = Arc::clone(&state);
-        std::thread::spawn(move || loop {
-            let mut stream = {
-                let (lock, cv) = &*q;
-                let mut guard = match lock.lock() {
-                    Ok(g) => g,
-                    Err(_) => return,
-                };
-                while guard.is_empty() {
-                    guard = match cv.wait(guard) {
-                        Ok(g) => g,
-                        Err(_) => return,
-                    };
-                }
-                guard.pop_front().unwrap()
-            };
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-            let _ = stream.set_nodelay(true);
-            handle_connection(&st, &mut stream);
-            st.active_conns.fetch_sub(1, Ordering::Relaxed);
-        });
-    }
+    let workers: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
 
     for incoming in listener.incoming() {
-        let Ok(mut stream) = incoming else { continue };
+        let Ok(stream) = incoming else { continue };
         let cur = state.active_conns.load(Ordering::Relaxed);
         if cur >= MAX_ACTIVE_CONNS {
-            let _ = write_json(&mut stream, 503, b"{\"error\":\"too many concurrent connections\"}");
+            let mut s = stream;
+            let _ = write_json(&mut s, 503, b"{\"error\":\"too many concurrent connections\"}");
             continue;
         }
         state.active_conns.fetch_add(1, Ordering::Relaxed);
@@ -164,6 +141,55 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             cv.notify_one();
         } else {
             state.active_conns.fetch_sub(1, Ordering::Relaxed);
+            continue;
+        }
+        let should_spawn = if let Ok(mut w) = workers.lock() {
+            if *w < WORKER_THREADS {
+                *w += 1;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if should_spawn {
+            let q = Arc::clone(&queue);
+            let st = Arc::clone(&state);
+            let w = Arc::clone(&workers);
+            std::thread::spawn(move || loop {
+                let mut stream = {
+                    let (lock, cv) = &*q;
+                    let mut guard = match lock.lock() {
+                        Ok(g) => g,
+                        Err(_) => break,
+                    };
+                    while guard.is_empty() {
+                        let (ng, res) = match cv.wait_timeout(guard, IDLE_TIMEOUT) {
+                            Ok(pair) => pair,
+                            Err(_) => {
+                                if let Ok(mut wc) = w.lock() {
+                                    *wc = wc.saturating_sub(1);
+                                }
+                                return;
+                            }
+                        };
+                        guard = ng;
+                        if guard.is_empty() && res.timed_out() {
+                            if let Ok(mut wc) = w.lock() {
+                                *wc = wc.saturating_sub(1);
+                            }
+                            return;
+                        }
+                    }
+                    guard.pop_front().unwrap()
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                let _ = stream.set_nodelay(true);
+                handle_connection(&st, &mut stream);
+                st.active_conns.fetch_sub(1, Ordering::Relaxed);
+            });
         }
     }
     Ok(())

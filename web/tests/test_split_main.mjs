@@ -99,6 +99,27 @@ function testRealBundle() {
     return;
   }
 
+  if (process.env.AGY_VERIFY_EXISTING_CHUNKS === '1') {
+    const existingDir = path.join(WEB_DIR, 'generated', 'main');
+    const allExist = Array.from({ length: 12 }, (_, i) =>
+      fs.existsSync(path.join(existingDir, `main-${String(i).padStart(2, '0')}.js`))
+    ).every(Boolean);
+    if (allExist) {
+      let maxBytes = 0;
+      for (let i = 0; i < 12; i++) {
+        const name = `main-${String(i).padStart(2, '0')}.js`;
+        const chunkPath = path.join(existingDir, name);
+        const size = fs.statSync(chunkPath).size;
+        if (size > maxBytes) maxBytes = size;
+        assert.ok(size > 0, `empty ${name}`);
+        assert.ok(size < 2.5 * 1024 * 1024, `${name} size ${size} exceeds 2.5 MiB`);
+        new vm.Script(fs.readFileSync(chunkPath, 'utf8'), { filename: name });
+      }
+      console.log(`test_split_main: existing bundle OK (12 chunks, max ${(maxBytes / 1024).toFixed(1)} KiB)`);
+      return;
+    }
+  }
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-split-real-'));
   try {
     const res = splitBundle(mainJs, tmpDir, 12);
@@ -114,7 +135,7 @@ function testRealBundle() {
         size < 2.5 * 1024 * 1024,
         `${name} size ${size} exceeds 2.5 MiB`
       );
-      execFileSync(process.execPath, ['--check', chunkPath], { stdio: 'pipe' });
+      new vm.Script(fs.readFileSync(chunkPath, 'utf8'), { filename: name });
     }
     console.log(`test_split_main: real bundle OK (12 chunks, max ${(maxBytes / 1024).toFixed(1)} KiB)`);
   } finally {

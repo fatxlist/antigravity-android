@@ -62,7 +62,6 @@
     <application
         android:allowBackup="false"
         android:hardwareAccelerated="true"
-        android:largeHeap="true"
         android:extractNativeLibs="true"
         android:resizeableActivity="true"
         android:enableOnBackInvokedCallback="true"

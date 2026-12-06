@@ -207,9 +207,9 @@ public final class SystemGatewayServer {
 
     private static ExecutorService createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                4,
-                24,
-                30L,
+                2,
+                8,
+                15L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(32),
                 new ThreadFactory() {

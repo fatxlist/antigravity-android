@@ -22,7 +22,7 @@ GEN_COUNT=$(find "$GEN_DIR" -name '*.java' | wc -l)
 mkdir -p "$BUILD_DIR"
 find "$SRC_DIR" "$GEN_DIR" -name '*.java' | sed 's/.*/"&"/' > "$ARG_FILE"
 
-javac -encoding UTF-8 -J-Dfile.encoding=UTF-8 \
+javac -encoding UTF-8 -J-Dfile.encoding=UTF-8 -J-Xmx512m \
     -source 1.8 -target 1.8 \
     -Xlint:all,-deprecation,-options,-serial -Werror \
     -d "$OBJ_DIR" \

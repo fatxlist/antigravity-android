@@ -131,9 +131,10 @@ function arm() {
 
   if (isUiRendered()) return;
 
+  var observer = null;
   try {
     if (global.MutationObserver) {
-      var observer = new MutationObserver(function () {
+      observer = new MutationObserver(function () {
         if (isUiRendered()) {
           try { observer.disconnect(); } catch (e) {}
         }
@@ -148,12 +149,18 @@ function arm() {
   var poller = global.setInterval(function () {
     if (isUiRendered() || state.signalled) {
       global.clearInterval(poller);
+      if (observer) {
+        try { observer.disconnect(); } catch (e) {}
+      }
     }
-  }, 40);
+  }, 150);
 
   // Fallback: 5.5 seconds maximum waiting time
   global.setTimeout(function () {
     global.clearInterval(poller);
+    if (observer) {
+      try { observer.disconnect(); } catch (e) {}
+    }
     if (isUiRendered()) {
       return;
     }

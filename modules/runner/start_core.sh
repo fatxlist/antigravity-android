@@ -103,6 +103,9 @@ export SHELL="$RT/bin/bash"
 export LANG="C.UTF-8"
 export LC_ALL="C.UTF-8"
 export GODEBUG="netdns=go"
+export GOMEMLIMIT="${GOMEMLIMIT:-256MiB}"
+export GOGC="${GOGC:-50}"
+export GOMAXPROCS="${GOMAXPROCS:-2}"
 export ANTIGRAVITY_VSCODE_HOST="1"
 export BROWSER="$RT/bin/xdg-open"
 
@@ -129,8 +132,10 @@ CMD+=(
     --https_server_port "$PORT"
     --csrf_token "$CSRF_TOKEN"
     --app_data_dir "antigravity-app-standalone"
-    --enable_sidecars
 )
+if [ "${AGY_ENABLE_SIDECARS:-0}" = "1" ]; then
+    CMD+=(--enable_sidecars)
+fi
 
 echo "[*] Launching core server on port $PORT..."
 echo "[*] Connecting stdout/stderr to modules/io stream splitter..."
