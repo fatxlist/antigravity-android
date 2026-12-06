@@ -646,6 +646,16 @@ def _merge_stage_into_prefix(stage_dir: str, prefix: str, dir_modes: Dict[str, i
             os.replace(sp, dp)
 
 
+def _is_agy_fallback_shim(path: str) -> bool:
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 512:
+            return False
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return "# AGY fallback" in f.read(256)
+    except OSError:
+        return False
+
+
 def _post_install_hooks(prefix: str, pkg_files: List[str]) -> None:
     # 1. Expose core OpenJDK tools directly in $PREFIX/bin
     jvm_tools = {"java", "javac", "jar", "jarsigner", "javap", "javadoc", "keytool", "jps"}
@@ -676,7 +686,7 @@ def _post_install_hooks(prefix: str, pkg_files: List[str]) -> None:
         if not (os.path.isfile(bin_file) or os.path.islink(bin_file)):
             continue
         bridge_path = os.path.join(runtime_bin, bname)
-        if os.path.exists(bridge_path):
+        if os.path.exists(bridge_path) and not _is_agy_fallback_shim(bridge_path):
             continue
         script = (
             "#!/system/bin/sh\n"

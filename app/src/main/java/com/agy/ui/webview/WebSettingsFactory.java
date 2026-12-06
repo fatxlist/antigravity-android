@@ -39,6 +39,9 @@ public final class WebSettingsFactory {
         boolean desktop = DesktopModePrefs.isDesktopMode(view.getContext());
         applyDesktopMode(view, desktop);
 
+        int textZoom = TextZoomPrefs.getTextZoom(view.getContext());
+        applyTextZoom(view, textZoom);
+
         // The app document uses its pinned HTTPS loopback origin; file:// access
         // is disabled, and compatibility mixed-content mode lets loopback HTTP
         // dev-server preview iframes load while AgyWebViewClient, CSP, and
@@ -54,6 +57,12 @@ public final class WebSettingsFactory {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                settings.setOffscreenPreRaster(false);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static void applyDesktopMode(WebView view, boolean desktop) {
@@ -66,5 +75,9 @@ public final class WebSettingsFactory {
         // via width + initial-scale on tablets while keeping phones at device-width / 1.0.
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
+    }
+
+    public static void applyTextZoom(WebView view, int zoom) {
+        view.getSettings().setTextZoom(TextZoomPrefs.clamp(zoom));
     }
 }

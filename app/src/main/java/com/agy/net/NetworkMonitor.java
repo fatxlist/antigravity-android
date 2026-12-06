@@ -8,9 +8,9 @@ import android.os.Build;
 import android.util.Log;
 
 /**
- * Watches the system default network and notifies its listener on every
- * connectivity change. Degrades to a no-op (older device, missing permission,
- * SecurityException) instead of breaking core startup.
+ * Observes default network changes on API 24+ so {@code etc//resolv.conf} can
+ * be refreshed automatically and UI stream recovery is notified on real
+ * offline-to-online recovery or active network switches.
  */
 public final class NetworkMonitor {
 
@@ -20,42 +20,88 @@ public final class NetworkMonitor {
         void onNetworkChanged();
     }
 
+    public interface RecoveryListener {
+        void onNetworkRecovered();
+    }
+
     private final Context appContext;
     private final Listener listener;
+    private final RecoveryListener recoveryListener;
+    private final Object stateLock = new Object();
 
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback callback;
     private boolean registered;
+    private boolean offline;
+    private boolean ignoreInitialAvailable;
+    private Network currentNetwork;
 
     public NetworkMonitor(Context context, Listener listener) {
+        this(context, listener, null);
+    }
+
+    public NetworkMonitor(Context context, Listener listener, RecoveryListener recoveryListener) {
         this.appContext = context.getApplicationContext();
         this.listener = listener;
+        this.recoveryListener = recoveryListener;
     }
 
     /** Idempotent. Safe to call from any thread; never throws. */
     public synchronized void register() {
-        if (registered) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            Log.i(TAG, "default network callback needs API 24; DNS refresh disabled");
+        if (registered || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             return;
         }
         try {
-            ConnectivityManager cm =
+            final ConnectivityManager cm =
                     (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) {
                 Log.w(TAG, "ConnectivityManager unavailable; DNS refresh disabled");
                 return;
             }
+            final Network initialNet = cm.getActiveNetwork();
+            synchronized (stateLock) {
+                this.currentNetwork = initialNet;
+                this.offline = (initialNet == null);
+                this.ignoreInitialAvailable = (initialNet != null);
+            }
             ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
                     notifyChanged();
+                    boolean recovered = false;
+                    synchronized (stateLock) {
+                        boolean sameAsCurrent = currentNetwork != null && currentNetwork.equals(network);
+                        if (ignoreInitialAvailable && !offline
+                                && (currentNetwork == null || sameAsCurrent)) {
+                            ignoreInitialAvailable = false;
+                        } else if (offline) {
+                            offline = false;
+                            ignoreInitialAvailable = false;
+                            currentNetwork = network;
+                            recovered = true;
+                        } else {
+                            ignoreInitialAvailable = false;
+                            if (!sameAsCurrent) {
+                                recovered = true;
+                            }
+                            currentNetwork = network;
+                        }
+                    }
+                    if (recovered) {
+                        notifyRecovered();
+                    }
                 }
 
                 @Override
                 public void onLost(Network network) {
+                    synchronized (stateLock) {
+                        if (currentNetwork == null || currentNetwork.equals(network)
+                                || cm.getActiveNetwork() == null) {
+                            offline = true;
+                            ignoreInitialAvailable = false;
+                            currentNetwork = null;
+                        }
+                    }
                     notifyChanged();
                 }
 
@@ -81,6 +127,11 @@ public final class NetworkMonitor {
         if (!registered || connectivityManager == null || callback == null) {
             registered = false;
             callback = null;
+            synchronized (stateLock) {
+                currentNetwork = null;
+                offline = false;
+                ignoreInitialAvailable = false;
+            }
             return;
         }
         try {
@@ -91,14 +142,33 @@ public final class NetworkMonitor {
             registered = false;
             connectivityManager = null;
             callback = null;
+            synchronized (stateLock) {
+                currentNetwork = null;
+                offline = false;
+                ignoreInitialAvailable = false;
+            }
         }
     }
 
     private void notifyChanged() {
+        if (listener == null) {
+            return;
+        }
         try {
             listener.onNetworkChanged();
         } catch (Exception e) {
             Log.w(TAG, "network change listener failed", e);
+        }
+    }
+
+    private void notifyRecovered() {
+        if (recoveryListener == null) {
+            return;
+        }
+        try {
+            recoveryListener.onNetworkRecovered();
+        } catch (Exception e) {
+            Log.w(TAG, "network recovery listener failed", e);
         }
     }
 }

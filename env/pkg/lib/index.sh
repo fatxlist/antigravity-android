@@ -11,10 +11,13 @@ index_parse() {
     awk -f "$PKG_LIB/index.awk" "$1"
 }
 
-# index_rebuild FILE.Packages -> writes FILE.tsv
+# index_rebuild FILE.Packages -> writes FILE.tsv (mtime-cached unless PKG_FORCE_REBUILD=1)
 index_rebuild() {
     [ -f "$1" ] || return 1
     local tsv="${1%.Packages}.tsv"
+    if [ "${PKG_FORCE_REBUILD:-0}" != "1" ] && [ -s "$tsv" ] && [ "$tsv" -nt "$1" ]; then
+        return 0
+    fi
     if _has_pkg_core; then
         _pkg_core index-parse "$1" > "$tsv.tmp" && mv "$tsv.tmp" "$tsv"
         return $?
@@ -24,7 +27,11 @@ index_rebuild() {
 
 index_rebuild_all() {
     if _has_pkg_core; then
-        _pkg_core index-rebuild "$PKG_INDEX"
+        if [ "${PKG_FORCE_REBUILD:-0}" = "1" ]; then
+            _pkg_core index-rebuild "$PKG_INDEX" --force
+        else
+            _pkg_core index-rebuild "$PKG_INDEX"
+        fi
         return $?
     fi
     local f

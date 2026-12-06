@@ -50,15 +50,23 @@ public final class NetworkMonitorHolder {
         }
     }
 
-    /** Registers the default-network callback once; refreshes DNS on changes. */
+    /** Registers the default-network callback once; refreshes DNS on changes and notifies recovery listeners. */
     public synchronized void start() {
         if (monitor == null) {
-            monitor = new NetworkMonitor(appContext, new NetworkMonitor.Listener() {
-                @Override
-                public void onNetworkChanged() {
-                    scheduleDnsWrite();
-                }
-            });
+            monitor = new NetworkMonitor(
+                    appContext,
+                    new NetworkMonitor.Listener() {
+                        @Override
+                        public void onNetworkChanged() {
+                            scheduleDnsWrite();
+                        }
+                    },
+                    new NetworkMonitor.RecoveryListener() {
+                        @Override
+                        public void onNetworkRecovered() {
+                            triggerImmediateRecovery();
+                        }
+                    });
         }
         monitor.register();
     }
@@ -77,6 +85,15 @@ public final class NetworkMonitorHolder {
                     } catch (Throwable ignored) {
                     }
                 }
+            }
+        }, DNS_WRITE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void triggerImmediateRecovery() {
+        dnsExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                NetworkConfigWriter.write(appContext);
                 for (Runnable listener : NETWORK_CHANGE_LISTENERS) {
                     try {
                         listener.run();
@@ -84,7 +101,7 @@ public final class NetworkMonitorHolder {
                     }
                 }
             }
-        }, DNS_WRITE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+        });
     }
 
     /** Safe to call on teardown, repeatedly. */

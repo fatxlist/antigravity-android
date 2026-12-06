@@ -9,8 +9,11 @@ import android.util.Log;
 
 import com.agy.runtime.RuntimeManager;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -70,6 +73,8 @@ public final class CoreServerService extends Service {
         openUrlWatcher.start();
 
         coreEventWatcher = new CoreEventWatcher(this);
+
+        pruneStaleHubFilesAsync();
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
@@ -328,6 +333,72 @@ public final class CoreServerService extends Service {
             }
         } catch (Exception e) {
             Log.w(TAG, "Failed to stop agy-daemon: " + e.getMessage());
+        }
+    }
+
+    private void pruneStaleHubFilesAsync() {
+        final File daemonDir = new File(runtime.getAppDataDir(), "daemon");
+        Thread t = new Thread(() -> pruneStaleHubFiles(daemonDir), "AgyHubPruner");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Removes stale {@code hub_*.json} files whose recorded PID is no longer a live core process. */
+    public static int pruneStaleHubFiles(File daemonDir) {
+        if (daemonDir == null || !daemonDir.isDirectory()) {
+            return 0;
+        }
+        File[] files = daemonDir.listFiles();
+        if (files == null) {
+            return 0;
+        }
+        int removed = 0;
+        for (File f : files) {
+            String name = f.getName();
+            if (!f.isFile() || !name.startsWith("hub_") || !name.endsWith(".json")) {
+                continue;
+            }
+            if (!isHubFilePidAlive(f) && f.delete()) {
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            Log.i(TAG, "Pruned " + removed + " stale hub discovery file(s)");
+        }
+        return removed;
+    }
+
+    private static boolean isHubFilePidAlive(File hubFile) {
+        try {
+            byte[] buf = new byte[4096];
+            int n;
+            try (FileInputStream fis = new FileInputStream(hubFile)) {
+                n = fis.read(buf);
+            }
+            if (n <= 0) {
+                return false;
+            }
+            JSONObject obj = new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
+            int pid = obj.optInt("pid", -1);
+            if (pid <= 0) {
+                return false;
+            }
+            File cmdFile = new File("/proc/" + pid + "/cmdline");
+            if (!cmdFile.isFile() || !cmdFile.canRead()) {
+                return false;
+            }
+            byte[] cmdBuf = new byte[512];
+            int cn;
+            try (FileInputStream cfis = new FileInputStream(cmdFile)) {
+                cn = cfis.read(cmdBuf);
+            }
+            if (cn <= 0) {
+                return false;
+            }
+            String cmd = new String(cmdBuf, 0, cn, StandardCharsets.UTF_8);
+            return cmd.contains("language_server") || cmd.contains("libloader");
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

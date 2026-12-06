@@ -417,7 +417,12 @@ function createMockDom() {
   windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-secret-123';
   windowObj.Android = {
     isDesktopMode: () => desktopState,
-    setDesktopMode: (v) => { desktopState = !!v; calls.desktop.push(!!v); },
+    setDesktopMode: (tok, v) => {
+      if (tok === 'tok-secret-123') {
+        desktopState = !!v;
+        calls.desktop.push(!!v);
+      }
+    },
     isExtraKeysVisible: () => extraKeysState,
     setExtraKeysVisible: (v) => { extraKeysState = !!v; calls.extraKeys.push(!!v); },
     isSidecarsEnabled: () => sidecarsState,

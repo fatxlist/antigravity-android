@@ -152,7 +152,13 @@ def _inject_desktop_mode(content):
         "var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});"
         f"var onDesktopToggle=(0,{react_id}.useCallback)(v=>{{"
         "setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));"
-        "if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(v)}catch(_){}},[]);"
+        "if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);"
+        f"var [textZoom,setTextZoom]=(0,{react_id}.useState)(()=>{{"
+        "try{if(window.Android&&typeof window.Android.getTextZoom==='function')return window.Android.getTextZoom();"
+        "var s=localStorage.getItem('ag_text_zoom');return s===null?100:Number(s)||100}catch(_){return 100}});"
+        f"var onTextZoomChange=(0,{react_id}.useCallback)(e=>{{"
+        "var v=Number(e&&e.target?e.target.value:e)||100;setTextZoom(v);try{localStorage.setItem('ag_text_zoom',String(v));"
+        "if(window.Android&&typeof window.Android.setTextZoom==='function')window.Android.setTextZoom(window.__AG_NATIVE_BRIDGE_TOKEN__||'',v)}catch(_){}},[]);"
     )
     if hook_anchor.startswith(";return"):
         injected_hook = ";" + hook_code + hook_anchor[1:]
@@ -164,6 +170,10 @@ def _inject_desktop_mode(content):
         orig_theme
         + f',{react_id}.createElement({item_comp},{{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",'
         + f"rightElement:{react_id}.createElement({switch_comp},{{checked:isDesktop,onCheckedChange:onDesktopToggle}})}})"
+        + f',{react_id}.createElement({item_comp},{{label:"Interface Scale",description:"Adjust text and UI zoom level ("+textZoom+"%)",'
+        + f'rightElement:{react_id}.createElement("div",{{style:{{display:"flex",alignItems:"center",gap:"8px"}}}},'
+        + f'{react_id}.createElement("input",{{type:"range",min:50,max:200,step:5,value:textZoom,onChange:onTextZoomChange,style:{{width:"110px",accentColor:"var(--primary, #3b82f6)"}}}}),'
+        + f'{react_id}.createElement("span",{{style:{{minWidth:"38px",textAlign:"right",fontSize:"12px",opacity:0.8}}}},textZoom+"%"))}})'
     )
 
     patched = content.replace(hook_anchor, injected_hook, 1)
@@ -1176,6 +1186,102 @@ def _unlock_generative_ui(content):
     return content.replace(target, replacement, 1), True
 
 
+def _patch_voice_audio_worklet_blob(content):
+    """Use Blob URL fallback for AudioWorklet addModule so Android WebView avoids data: URL blocks."""
+    if '.audioWorklet.addModule(window.URL&&window.Blob?URL.createObjectURL' in content:
+        print("[web-patch] Voice AudioWorklet Blob URL already present in main.js")
+        return content, False
+    wk_anchor = '.audioWorklet.addModule("data:application/javascript;base64,"+btoa('
+    wk_idx = content.find(wk_anchor)
+    if wk_idx == -1:
+        print("[web-patch] WARNING: audioWorklet addModule anchor not found; skipping.", file=sys.stderr)
+        return content, False
+    wk_win_start = max(0, wk_idx - 120)
+    wk_win_end = min(len(content), wk_idx + 140)
+    wk_win = content[wk_win_start:wk_win_end]
+    worklet_m = re.search(
+        rf'({IDENT_RE})\(await\s+({IDENT_RE})\(({IDENT_RE})\.audioWorklet\.addModule\("data:application/javascript;base64,"\+btoa\(({IDENT_RE})\)\)\)\)',
+        wk_win,
+    )
+    if not worklet_m:
+        print("[web-patch] WARNING: audioWorklet addModule signature not matched; skipping.", file=sys.stderr)
+        return content, False
+    cb, await_fn, ctx_var, src_var = worklet_m.groups()
+    repl = (
+        f'{cb}(await {await_fn}({ctx_var}.audioWorklet.addModule('
+        f'window.URL&&window.Blob?URL.createObjectURL(new Blob([{src_var}],{{type:"application/javascript"}})):'
+        f'"data:application/javascript;base64,"+btoa({src_var}))))'
+    )
+    patched = content[: wk_win_start + worklet_m.start()] + repl + content[wk_win_start + worklet_m.end() :]
+    print("[web-patch] Patched voice AudioWorklet addModule to use Blob URL fallback")
+    return patched, True
+
+
+def _patch_voice_abort_error_message(content):
+    """Separate AbortError from NotReadableError in voice microphone error handler."""
+    if '"Microphone connection was aborted. Please retry."' in content:
+        print("[web-patch] Voice AbortError message already patched in main.js")
+        return content, False
+    err_anchor = 'case "NotReadableError":case "AbortError":'
+    err_idx = content.find(err_anchor)
+    if err_idx == -1:
+        print("[web-patch] WARNING: voice NotReadableError/AbortError anchor not found; skipping.", file=sys.stderr)
+        return content, False
+    err_win = content[err_idx : min(len(content), err_idx + 200)]
+    err_m = re.search(
+        rf'case "NotReadableError":case "AbortError":return ({IDENT_RE})\("Microphone is in use or unavailable\."\);',
+        err_win,
+    )
+    if not err_m:
+        print("[web-patch] WARNING: voice NotReadableError/AbortError return not matched; skipping.", file=sys.stderr)
+        return content, False
+    err_fn = err_m.group(1)
+    repl = (
+        f'case "NotReadableError":return {err_fn}("Microphone is in use or unavailable.");'
+        f'case "AbortError":return {err_fn}("Microphone connection was aborted. Please retry.");'
+    )
+    patched = content.replace(err_m.group(0), repl, 1)
+    print("[web-patch] Patched voice AbortError message")
+    return patched, True
+
+
+def _patch_voice_left_home_race(content):
+    """Prevent voice unmount cleanup from aborting an in-flight voice session startup."""
+    idx = content.find('("left_home")')
+    if idx == -1:
+        print("[web-patch] WARNING: voice left_home anchor not found; skipping.", file=sys.stderr)
+        return content, False
+    sub_start = max(0, idx - 80)
+    sub_end = min(len(content), idx + 20)
+    sub = content[sub_start:sub_end]
+    if re.search(rf'{IDENT_RE}\.current!=={IDENT_RE}\|\|{IDENT_RE}\|\|{IDENT_RE}\|\|{IDENT_RE}\("left_home"\)', sub):
+        print("[web-patch] Voice left_home unmount race guard already present in main.js")
+        return content, False
+    anchor_m = re.search(
+        rf'({IDENT_RE})\.current!==({IDENT_RE})\|\|({IDENT_RE})\|\|({IDENT_RE})\("left_home"\)',
+        sub,
+    )
+    if not anchor_m:
+        print("[web-patch] WARNING: voice left_home anchor not matched; skipping.", file=sys.stderr)
+        return content, False
+    ref_v, yc_v, jc_v, zc_v = anchor_m.groups()
+    win = content[max(0, idx - 12000) : min(len(content), idx + 12000)]
+    guard_m = re.search(
+        rf'if\(!\(({IDENT_RE})\|\|{re.escape(jc_v)}\|\|[^\n{{]+\)\)\{{\1=!0;var\s+{IDENT_RE}=\+\+{re.escape(yc_v)};',
+        win,
+    )
+    if not guard_m:
+        print("[web-patch] WARNING: voice starting-flag guard not matched; skipping left_home patch.", file=sys.stderr)
+        return content, False
+    xc_v = guard_m.group(1)
+    repl = f'{ref_v}.current!=={yc_v}||{jc_v}||{xc_v}||{zc_v}("left_home")'
+    abs_start = sub_start + anchor_m.start()
+    abs_end = sub_start + anchor_m.end()
+    patched = content[:abs_start] + repl + content[abs_end:]
+    print(f"[web-patch] Patched voice left_home unmount race condition (starting={xc_v})")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1203,6 +1309,9 @@ def patch_main(file_path):
         _optimize_scroll_distance,
         _optimize_pagination_and_scroll_anchor,
         _unlock_generative_ui,
+        _patch_voice_audio_worklet_blob,
+        _patch_voice_abort_error_message,
+        _patch_voice_left_home_race,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

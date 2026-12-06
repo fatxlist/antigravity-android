@@ -38,6 +38,8 @@ import com.agy.ui.extra.VoiceDictationController;
 import com.agy.ui.webview.AppHtmlInjector;
 import com.agy.ui.webview.LocalAssetServer;
 import com.agy.ui.webview.LoopbackSidecarProxy;
+import com.agy.ui.webview.TextZoomPrefs;
+import com.agy.install.TermuxPrefixRewriter;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
@@ -1158,7 +1160,59 @@ public final class UnitTests {
         testPhase4EnvAgySync();
         testCoreIdleShutdownPolicyAndController();
         testResourceOptimizations();
+        testTier1ForkPortAdditions();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
+    }
+
+    private static void testTier1ForkPortAdditions() throws Exception {
+        check("TextZoomPrefs clamps low", TextZoomPrefs.clamp(30) == TextZoomPrefs.MIN_ZOOM);
+        check("TextZoomPrefs keeps mid", TextZoomPrefs.clamp(125) == 125);
+        check("TextZoomPrefs clamps high", TextZoomPrefs.clamp(250) == TextZoomPrefs.MAX_ZOOM);
+
+        File tmpRoot = createTempTestDir("agy_tier1_test_");
+        try {
+            File daemonDir = new File(tmpRoot, "daemon");
+            check("daemon dir created", daemonDir.mkdirs());
+            File staleHub = new File(daemonDir, "hub_9999999.json");
+            File otherFile = new File(daemonDir, "keep.json");
+            AtomicFileWriter.writeText(staleHub, "{\"pid\":9999999}\n");
+            AtomicFileWriter.writeText(otherFile, "{\"ok\":true}\n");
+            int pruned = CoreServerService.pruneStaleHubFiles(daemonDir);
+            check("pruned stale hub file", pruned == 1 && !staleHub.exists() && otherFile.exists());
+
+            checkEquals("extractPackageName com.agy", "com.agy",
+                    TermuxPrefixRewriter.extractPackageName("/data/data/com.agy/files/usr"));
+
+            byte[] tData = "/data/data/com.termux".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] rData = "/data/data/com.agy///".getBytes(StandardCharsets.ISO_8859_1);
+            File elfFile = new File(tmpRoot, "sample_elf");
+            byte[] elfBytes = new byte[64];
+            elfBytes[0] = 0x7f;
+            elfBytes[1] = 'E';
+            elfBytes[2] = 'L';
+            elfBytes[3] = 'F';
+            System.arraycopy(tData, 0, elfBytes, 24, tData.length);
+            AtomicFileWriter.writeBytes(elfFile, elfBytes);
+            check("patchElfFile rewrites termux prefix", TermuxPrefixRewriter.patchElfFile(elfFile, tData, rData));
+            String patchedElfStr = new String(Files.readAllBytes(elfFile.toPath()), StandardCharsets.ISO_8859_1);
+            check("patched ELF contains com.agy///", patchedElfStr.contains("/data/data/com.agy///"));
+
+            File nonElf = new File(tmpRoot, "plain.txt");
+            AtomicFileWriter.writeText(nonElf, "hello /data/data/com.termux world");
+            check("patchElfFile skips non-ELF", !TermuxPrefixRewriter.patchElfFile(nonElf, tData, rData));
+
+            File bashFile = new File(tmpRoot, "bash");
+            byte[] p1 = "/data/data/com.termux/files/usr/etc/profile\0".getBytes(StandardCharsets.ISO_8859_1);
+            byte[] bashBytes = new byte[80];
+            System.arraycopy(p1, 0, bashBytes, 10, p1.length);
+            AtomicFileWriter.writeBytes(bashFile, bashBytes);
+            TermuxPrefixRewriter.patchBashBinary(bashFile);
+            String bashStr = new String(Files.readAllBytes(bashFile.toPath()), StandardCharsets.ISO_8859_1);
+            check("patchBashBinary removes termux profile path",
+                    !bashStr.contains("com.termux") && bashStr.contains("/etc/profile\0"));
+        } finally {
+            deleteRecursively(tmpRoot);
+        }
     }
 
     private static void testLoopbackSidecarProxyAndCsp() throws Exception {
@@ -1269,6 +1323,16 @@ public final class UnitTests {
                 "https://github.com/login/oauth/authorize?client_id=1",
                 GoogleOAuthUrlRewriter.ensureAccountChooser(
                         "https://github.com/login/oauth/authorize?client_id=1"));
+        checkEquals(
+                "strips login_hint, authuser, and prompt=none",
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&prompt=consent%20select_account#h",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&login_hint=a@b.com&authuser=0&prompt=none%20consent#h"));
+        checkEquals(
+                "replaces standalone prompt=none with select_account",
+                "https://accounts.google.com/o/oauth2/v2/auth?prompt=select_account",
+                GoogleOAuthUrlRewriter.ensureAccountChooser(
+                        "https://accounts.google.com/o/oauth2/v2/auth?login_hint=x&prompt=none"));
 
         check("rejects Go Post deadline error log",
                 OpenUrlWatcher.extractLaunchableUrl(
