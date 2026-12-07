@@ -1,12 +1,17 @@
 package com.agy.core;
 
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
 
+import com.agy.bridge.AgentNotifications;
+import com.agy.gateway.handlers.NotificationHandler;
 import com.agy.runtime.RuntimeManager;
 
 import org.json.JSONObject;
@@ -42,6 +47,16 @@ public final class CoreServerService extends Service {
     private volatile boolean idleStopping = false;
     private CoreIdleController.Host idleHost;
     private volatile Thread daemonStarterThread;
+    private volatile boolean supervisorStarted = false;
+    private BroadcastReceiver ipcCommandReceiver;
+    private volatile AgentNotifications agentNotifications;
+    private volatile NotificationHandler notificationHandler;
+    private final Runnable ipcStateBroadcaster = new Runnable() {
+        @Override
+        public void run() {
+            CoreIpc.broadcastCoreState(CoreServerService.this);
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -75,11 +90,15 @@ public final class CoreServerService extends Service {
 
         coreEventWatcher = new CoreEventWatcher(this);
 
-        pruneStaleHubFilesAsync();
-
-        supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
-                this::onSupervisorTerminated);
-        supervisor.start();
+        CoreRuntimeState.addStateListener(ipcStateBroadcaster);
+        NativeAgentStateObserver.setActiveStateListener(new NativeAgentStateObserver.ActiveStateListener() {
+            @Override
+            public void onActiveStateChanged(boolean hasActiveAgents) {
+                CoreIpc.broadcastActiveAgentsChanged(CoreServerService.this, hasActiveAgents);
+                CoreIpc.broadcastCoreState(CoreServerService.this);
+            }
+        });
+        registerIpcCommandReceiver();
 
         Thread observerInit = new Thread(() -> {
             com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this);
@@ -466,6 +485,9 @@ public final class CoreServerService extends Service {
         destroyed = true;
         idleStopping = false;
         CoreRuntimeState.idleStopping = false;
+        CoreRuntimeState.removeStateListener(ipcStateBroadcaster);
+        NativeAgentStateObserver.setActiveStateListener(null);
+        unregisterIpcCommandReceiver();
         CoreIdleController.getShared().detachService(idleHost);
         CoreRuntimeState.serviceActive = false;
         Thread starter = daemonStarterThread;
@@ -494,6 +516,7 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.lastError = null;
         CoreRuntimeState.restarting = false;
         CoreRuntimeState.notifyStateChanged();
+        CoreIpc.broadcastCoreState(this);
         final File filesDir = getFilesDir();
         final String pkgName = getPackageName();
         final int gwPort = resolveGatewayPort();
@@ -520,6 +543,10 @@ public final class CoreServerService extends Service {
         lastStartId = startId;
         idleStopping = false;
         CoreRuntimeState.idleStopping = false;
+        String seedCsrf = intent != null
+                ? intent.getStringExtra(CoreServiceLauncher.EXTRA_SEED_CSRF_TOKEN)
+                : null;
+        ensureSupervisorStarted(seedCsrf);
         if (intent != null && DaemonAlarmReceiver.ACTION_DAEMON_WAKEUP.equals(intent.getAction())) {
             if (wakeLock != null) {
                 wakeLock.renewLease(this, 30_000L);
@@ -530,6 +557,198 @@ public final class CoreServerService extends Service {
         }
         WakeLockHolder.releaseWakeupBridge();
         return START_STICKY;
+    }
+
+    private synchronized void ensureSupervisorStarted(String seedCsrf) {
+        if (supervisorStarted || destroyed) {
+            CoreIpc.broadcastCoreState(this);
+            return;
+        }
+        supervisorStarted = true;
+        CoreRuntimeState.adoptSeedCsrfToken(seedCsrf);
+        CoreRuntimeState.csrfToken = runtime.getCsrfToken();
+        pruneStaleHubFilesAsync();
+        supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
+                this::onSupervisorTerminated);
+        supervisor.start();
+        CoreIpc.broadcastCoreState(this);
+    }
+
+    private AgentNotifications getOrCreateAgentNotifications() {
+        AgentNotifications existing = agentNotifications;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (this) {
+            if (agentNotifications == null) {
+                agentNotifications = new AgentNotifications(this);
+            }
+            return agentNotifications;
+        }
+    }
+
+    private NotificationHandler getOrCreateNotificationHandler() {
+        NotificationHandler existing = notificationHandler;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (this) {
+            if (notificationHandler == null) {
+                notificationHandler = new NotificationHandler(this);
+            }
+            return notificationHandler;
+        }
+    }
+
+    private void registerIpcCommandReceiver() {
+        if (ipcCommandReceiver != null) {
+            return;
+        }
+        ipcCommandReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent == null || destroyed) {
+                    return;
+                }
+                String cmd = intent.getStringExtra(CoreIpc.EXTRA_CMD);
+                if (cmd == null) {
+                    return;
+                }
+                handleIpcCommand(cmd, intent);
+            }
+        };
+        CoreIpc.registerInternalReceiver(this, ipcCommandReceiver,
+                new IntentFilter(CoreIpc.ACTION_CORE_COMMAND));
+    }
+
+    private void unregisterIpcCommandReceiver() {
+        BroadcastReceiver receiver = ipcCommandReceiver;
+        ipcCommandReceiver = null;
+        if (receiver != null) {
+            try {
+                unregisterReceiver(receiver);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void handleIpcCommand(String cmd, Intent intent) {
+        switch (cmd) {
+            case CoreIpc.CMD_REQUEST_STATE_SYNC:
+                CoreIpc.broadcastCoreState(this);
+                break;
+            case CoreIpc.CMD_UI_FOREGROUND: {
+                boolean fg = intent.getBooleanExtra(CoreIpc.EXTRA_FOREGROUND, false);
+                CoreIdleController.getShared().setUiForeground(fg);
+                CoreProcessSupervisor.setCoreBackgroundPriority(!fg);
+                AgentNotifications.setForegroundState(fg);
+                if (!fg && wakeLock != null) {
+                    wakeLock.renewLease(this, WakeLockHolder.PAUSE_GRACE_LEASE_MS);
+                }
+                break;
+            }
+            case CoreIpc.CMD_AGENT_STATE: {
+                String convId = intent.getStringExtra(CoreIpc.EXTRA_CONVERSATION_ID);
+                int status = intent.getIntExtra(CoreIpc.EXTRA_STATUS, 0);
+                boolean fullyIdle = intent.getBooleanExtra(CoreIpc.EXTRA_FULLY_IDLE, false);
+                String stage = intent.getStringExtra(CoreIpc.EXTRA_STAGE);
+                if (convId != null) {
+                    NativeAgentStateObserver.onUiState(convId, status, fullyIdle);
+                    getOrCreateAgentNotifications().observe(convId, status, fullyIdle, stage);
+                }
+                break;
+            }
+            case CoreIpc.CMD_CONVERSATION_SUMMARY: {
+                String convId = intent.getStringExtra(CoreIpc.EXTRA_CONVERSATION_ID);
+                String summary = intent.getStringExtra(CoreIpc.EXTRA_SUMMARY);
+                AgentNotifications.rememberTitle(convId, summary);
+                break;
+            }
+            case CoreIpc.CMD_VISIBLE_CONVERSATION: {
+                String convId = intent.getStringExtra(CoreIpc.EXTRA_CONVERSATION_ID);
+                AgentNotifications.setVisibleConversation(convId);
+                break;
+            }
+            case CoreIpc.CMD_WEB_NOTIFICATION: {
+                if (AgentNotifications.isAppInForeground()) {
+                    break;
+                }
+                String title = intent.getStringExtra(CoreIpc.EXTRA_TITLE);
+                String body = intent.getStringExtra(CoreIpc.EXTRA_BODY);
+                String tag = intent.getStringExtra(CoreIpc.EXTRA_TAG);
+                boolean silent = intent.getBooleanExtra(CoreIpc.EXTRA_SILENT, false);
+                postWebNotificationInCore(title, body, tag, silent);
+                break;
+            }
+            case CoreIpc.CMD_WAKE_LEASE: {
+                long dur = intent.getLongExtra(CoreIpc.EXTRA_DURATION_MS, WakeLockHolder.ACTIVITY_LEASE_MS);
+                CoreIdleController.getShared().noteActivity("js_wake_lease");
+                if (wakeLock != null) {
+                    wakeLock.renewLeaseThrottled(this,
+                            dur > 0 ? dur : WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+                }
+                break;
+            }
+            case CoreIpc.CMD_JS_AGENT_ACTIVE: {
+                boolean active = intent.getBooleanExtra(CoreIpc.EXTRA_ACTIVE, false);
+                CoreIdleController.getShared().setJsAgentActive(active);
+                if (wakeLock != null) {
+                    wakeLock.setTagHeld(this, "js_agent_turn", active);
+                }
+                break;
+            }
+            case CoreIpc.CMD_IDLE_TIMEOUT_CHANGED: {
+                long timeoutMs = intent.getLongExtra(CoreIpc.EXTRA_TIMEOUT_MS, CoreIdlePolicy.DEFAULT_IDLE_TIMEOUT_MS);
+                CoreIdleController.getShared().onTimeoutSettingChanged(timeoutMs);
+                break;
+            }
+            case CoreIpc.CMD_CHECK_QUOTA_RESETS: {
+                Thread t = new Thread(() -> com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this),
+                        "AgyQuotaResetCheck");
+                t.setDaemon(true);
+                t.start();
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private void postWebNotificationInCore(String title, String body, String tag, boolean silent) {
+        String cleanTitle = title != null ? title.trim() : "";
+        if (cleanTitle.isEmpty()) {
+            cleanTitle = "Antigravity";
+        }
+        String cleanBody = body != null ? body.trim() : "";
+        String safeTag = (tag != null && !tag.trim().isEmpty()) ? tag.trim() : "agy_web_agent";
+        String joined = (cleanTitle + " " + cleanBody + " " + safeTag).toLowerCase(java.util.Locale.US);
+        boolean actionable = joined.contains("approval") || joined.contains("permission")
+                || joined.contains("input") || joined.contains("question")
+                || joined.contains("waiting") || joined.contains("attention")
+                || joined.contains("error") || joined.contains("failed")
+                || joined.contains("quota");
+        if (!actionable) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+                    .matcher(safeTag);
+            String convId = m.find() ? m.group(1) : "";
+            if (!AgentNotifications.tryClaimCompletionSlot(convId, System.currentTimeMillis())) {
+                return;
+            }
+        }
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("action", "post");
+            payload.put("tag", safeTag);
+            payload.put("title", cleanTitle);
+            payload.put("message", cleanBody);
+            payload.put("channel", silent
+                    ? NotificationHandler.CHANNEL_SUBAGENTS
+                    : NotificationHandler.CHANNEL_ALERTS);
+            payload.put("only_alert_once", true);
+            getOrCreateNotificationHandler().handle(payload);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

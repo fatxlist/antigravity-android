@@ -93,11 +93,15 @@ public final class SystemGatewayServer {
     }
 
     public static int getActivePort() {
-        return activePort;
+        if (serverRunning) {
+            return activePort;
+        }
+        int cached = com.agy.core.CoreIpc.getCachedGatewayPort();
+        return cached > 0 ? cached : activePort;
     }
 
     public static boolean isServerRunning() {
-        return serverRunning;
+        return serverRunning || com.agy.core.CoreIpc.isCachedGatewayRunning();
     }
 
     private File logsDir() {
@@ -174,6 +178,7 @@ public final class SystemGatewayServer {
                 }
                 activePort = port;
                 serverRunning = true;
+                CoreRuntimeState.notifyStateChanged();
                 Log.i(TAG, "System Gateway listening on http://127.0.0.1:" + port + "/gateway");
                 try {
                     File pFile = new File(logsDir(), "gateway.port");
@@ -207,6 +212,7 @@ public final class SystemGatewayServer {
     public synchronized void stop() {
         running = false;
         serverRunning = false;
+        CoreRuntimeState.notifyStateChanged();
         if (serverSocket != null) {
             try {
                 serverSocket.close();

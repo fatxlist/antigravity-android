@@ -112,6 +112,7 @@ public final class NetworkMonitorHolder {
                     } catch (Throwable ignored) {
                     }
                 }
+                com.agy.core.CoreIpc.broadcastNetworkRecovered(appContext);
             }
         });
     }

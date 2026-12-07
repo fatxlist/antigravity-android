@@ -37,7 +37,8 @@ public final class AppLifecycle {
         if (host == null) {
             return;
         }
-        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        boolean shouldFree = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+                || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
         if (!shouldFree) {
@@ -51,6 +52,15 @@ public final class AppLifecycle {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                WebView wv = host.getWebView();
+                if (wv != null) {
+                    try {
+                        wv.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('agy:memory-trim',{detail:{reason:'trim'}}));",
+                                null);
+                    } catch (Throwable ignored) {
+                    }
+                }
                 host.clearAssetCache();
                 host.freeMemory();
             }

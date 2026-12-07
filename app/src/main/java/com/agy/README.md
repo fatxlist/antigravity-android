@@ -1,10 +1,11 @@
 # com.agy
 
 ## Overview
-Root Java package for the Antigravity Android native host shell (`com.agy` / `com.agy.dev`), organizing thirteen top-level packages covering the WebView UI, JavaScript bridge, core `language_server` supervisor, safe filesystem deletion, loopback System Gateway, Bionic userspace installer, runtime lifecycle orchestration, OAuth handoff, Shizuku execution, networking, theming, logging, and shared platform utilities.
+Root Java package for the Antigravity Android native host shell (`com.agy` / `com.agy.dev`), anchored by `AgyApplication` (multi-process initialization and `:core` WebView data directory suffix isolation) and organizing thirteen top-level packages covering the WebView UI, JavaScript bridge, core `language_server` supervisor, safe filesystem deletion, loopback System Gateway, Bionic userspace installer, runtime lifecycle orchestration, OAuth handoff, Shizuku execution, networking, theming, logging, and shared platform utilities.
 
 ## Subdirectories & Boundaries
 - `bridge`: [./bridge/README.md](./bridge/README.md) - Token-gated `AndroidBridge` WebView `@JavascriptInterface` surface and engine/theme/UI adapter bridges.
+- `client`: [./client/README.md](./client/README.md) - Pinned-TLS ConnectRPC client (`CoreRpcClient`, `TrajectoryStreamClient`), streaming frame parser (`StreamingTrajectoryFrameParser`), 1-chat `ConversationStore`, and read-only SQLite summary loader (`ConversationSummaryDbReader`).
 - `core`: [./core/README.md](./core/README.md) - Foreground services (`CoreServerService`, `VoiceForegroundService`), `language_server` process supervisor, pinned-TLS readiness probe, stream/URL/event watchers, Doze/boot receivers (`DaemonAlarmReceiver`, `BootCompletedReceiver`), and interactive ConnectRPC `ApprovalActionReceiver`.
 - `fs`: [./fs/README.md](./fs/README.md) - Allowlist/denylist-guarded, non-following local project folder deletion (`ProjectFolderDeleter`).
 - `gateway`: [./gateway/README.md](./gateway/README.md) - Authenticated loopback-only `SystemGatewayServer` (`127.0.0.1`, default port `45160`), `GatewayDispatcher`, and domain handlers (`./gateway/handlers/README.md`).
@@ -15,5 +16,5 @@ Root Java package for the Antigravity Android native host shell (`com.agy` / `co
 - `runtime`: [./runtime/README.md](./runtime/README.md) - Phase 1 core/web extraction and manifest verification (`CoreInstaller`, `ManifestVerifier`), Phase 2 background env/seed scheduling (`EnvInstallScheduler`), DNS config updates, onboarding/MCP/skills seeding (`OnboardingSeeder`), shell/URL/torch bridge generation (`ShellBridgeInstaller`), and Camera2 flashlight control (`TorchReceiver`).
 - `shell`: [./shell/README.md](./shell/README.md) - Rootless Shizuku `rish` binary discovery (`RishLocator`) and sanitized, timeout- and output-bounded elevated command execution (`RishExecutor`, `ShizukuBridge`).
 - `theme`: [./theme/README.md](./theme/README.md) - Theme resolution/persistence (`ThemeManager`, `ThemeController`, `ThemePrefs`), edge-to-edge bar styling (`EdgeToEdge`, `ActivityPainter`), API 30+ IME inset animation (`ImeInsetsAnimator`), and dynamic launcher icon switching (`LauncherIconSwitcher`).
-- `ui`: [./ui/README.md](./ui/README.md) - Host `MainActivity`, Share Sheet trampoline `ShareReceiverActivity`, and six child UI packages (`download`, `extra`, `launcher`, `lifecycle`, `splash`, `webview`).
+- `ui`: [./ui/README.md](./ui/README.md) - Host `MainActivity`, Share Sheet trampoline `ShareReceiverActivity`, and seven child UI packages (`download`, `extra`, `launcher`, `lifecycle`, `nativechat`, `splash`, `webview`).
 - `util`: [./util/README.md](./util/README.md) - Shared file/asset/atomic I/O, POSIX permissions, canonical path and loopback origin validators, secret redaction, SHA-256 hashing, shell quoting, SAF tree-URI helpers, `AppFileProvider`, and external URI/activity dispatch.

@@ -39,7 +39,10 @@ public final class CloudProxySupervisor {
     }
 
     public static boolean isRunning() {
-        return running && isAlive(proxyProcess) && probeHealthz(PORT, 150);
+        if (running && isAlive(proxyProcess) && probeHealthz(PORT, 150)) {
+            return true;
+        }
+        return CoreIpc.isCachedCloudProxyRunning() && probeHealthz(PORT, 150);
     }
 
     public static String getActiveEndpointUrl() {
@@ -105,6 +108,7 @@ public final class CloudProxySupervisor {
                 }
                 if (probeHealthz(PORT, 150)) {
                     running = true;
+                    CoreRuntimeState.notifyStateChanged();
                     Log.i(TAG, "cloud-proxy ready on 127.0.0.1:" + PORT);
                     return true;
                 }
@@ -121,6 +125,7 @@ public final class CloudProxySupervisor {
     }
 
     public static synchronized void stop() {
+        boolean wasRunning = running;
         running = false;
         Process proc = proxyProcess;
         proxyProcess = null;
@@ -132,6 +137,9 @@ public final class CloudProxySupervisor {
                 }
             } catch (Throwable ignored) {
             }
+        }
+        if (wasRunning) {
+            CoreRuntimeState.notifyStateChanged();
         }
     }
 

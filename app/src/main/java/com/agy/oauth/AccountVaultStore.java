@@ -12,6 +12,9 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -58,6 +61,43 @@ public final class AccountVaultStore {
     private AccountVaultStore() {
     }
 
+    private static final class VaultFileLock implements AutoCloseable {
+        private final RandomAccessFile raf;
+        private final FileChannel channel;
+        private final FileLock lock;
+
+        VaultFileLock(RandomAccessFile raf, FileChannel channel, FileLock lock) {
+            this.raf = raf;
+            this.channel = channel;
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() {
+            try { if (lock != null) lock.release(); } catch (Throwable ignored) {}
+            try { if (channel != null) channel.close(); } catch (Throwable ignored) {}
+            try { if (raf != null) raf.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static VaultFileLock acquireVaultFileLock(File vaultFile) {
+        if (vaultFile == null) {
+            return null;
+        }
+        try {
+            File dir = vaultFile.getParentFile();
+            if (dir != null && !dir.exists()) {
+                dir.mkdirs();
+            }
+            RandomAccessFile raf = new RandomAccessFile(vaultFile.getAbsolutePath() + ".lock", "rw");
+            FileChannel ch = raf.getChannel();
+            FileLock fl = ch.lock();
+            return new VaultFileLock(raf, ch, fl);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static File vaultFile(Context context) {
         if (context == null) {
             return null;
@@ -75,8 +115,13 @@ public final class AccountVaultStore {
     /** File-based overload for pure JVM testing and isolated token storage. */
     public static String syncCurrentAccount(File tokenFile, File vaultFile, String profileJson) {
         synchronized (LOCK) {
-            syncCurrentAccountLocked(tokenFile, vaultFile, profileJson);
-            return listAccountsLocked(tokenFile, vaultFile).toString();
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                syncCurrentAccountLocked(tokenFile, vaultFile, profileJson);
+                return listAccountsLocked(tokenFile, vaultFile).toString();
+            }
         }
     }
 
@@ -87,7 +132,12 @@ public final class AccountVaultStore {
 
     public static String listAccountsJson(File tokenFile, File vaultFile) {
         synchronized (LOCK) {
-            return listAccountsLocked(tokenFile, vaultFile).toString();
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                return listAccountsLocked(tokenFile, vaultFile).toString();
+            }
         }
     }
 
@@ -99,7 +149,11 @@ public final class AccountVaultStore {
     public static String activateAccount(File tokenFile, File vaultFile,
                                          String accountId, String outgoingProfileJson) {
         synchronized (LOCK) {
-            JSONObject result = new JSONObject();
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                JSONObject result = new JSONObject();
             try {
                 if (tokenFile == null || vaultFile == null) {
                     result.put("ok", false);
@@ -157,6 +211,7 @@ public final class AccountVaultStore {
                 }
             }
             return result.toString();
+            }
         }
     }
 
@@ -191,10 +246,14 @@ public final class AccountVaultStore {
     public static String markAccountQuotaStatus(File tokenFile, File vaultFile, String accountId,
                                                 long limitedUntilMs, String errorCode, String modelLabel) {
         synchronized (LOCK) {
-            try {
-                if (vaultFile == null) {
-                    return "[]";
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
                 }
+                try {
+                    if (vaultFile == null) {
+                        return "[]";
+                    }
                 JSONObject vault = readVaultLocked(vaultFile);
                 String targetId = accountId != null ? accountId.trim() : "";
                 if (targetId.isEmpty()) {
@@ -234,6 +293,7 @@ public final class AccountVaultStore {
                 Log.w(TAG, "markAccountQuotaStatus failed: " + e.getMessage());
             }
             return listAccountsLocked(tokenFile, vaultFile).toString();
+            }
         }
     }
 
@@ -255,8 +315,12 @@ public final class AccountVaultStore {
             return false;
         }
         synchronized (LOCK) {
-            try {
-                JSONObject raw = new JSONObject(snapshotJson);
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                try {
+                    JSONObject raw = new JSONObject(snapshotJson);
                 long nowMs = System.currentTimeMillis();
                 JSONObject sanitized = sanitizeQuotaSnapshot(raw, nowMs);
                 if (sanitized == null) {
@@ -297,6 +361,7 @@ public final class AccountVaultStore {
             } catch (Exception e) {
                 Log.w(TAG, "updateQuotaSnapshot failed: " + e.getMessage());
                 return false;
+            }
             }
         }
     }
@@ -359,10 +424,14 @@ public final class AccountVaultStore {
 
     public static String findNextHealthyAccount(File tokenFile, File vaultFile, long nowMs) {
         synchronized (LOCK) {
-            try {
-                if (vaultFile == null) {
-                    return "{}";
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
                 }
+                try {
+                    if (vaultFile == null) {
+                        return "{}";
+                    }
                 JSONObject vault = readVaultLocked(vaultFile);
                 String activeId = resolveActiveAccountId(tokenFile, vault);
                 JSONArray accounts = vault.optJSONArray("accounts");
@@ -386,15 +455,20 @@ public final class AccountVaultStore {
                 Log.w(TAG, "findNextHealthyAccount failed: " + e.getMessage());
                 return "{}";
             }
+            }
         }
     }
 
     public static String removeAccount(File tokenFile, File vaultFile, String accountId) {
         synchronized (LOCK) {
-            try {
-                if (vaultFile == null) {
-                    return "[]";
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
                 }
+                try {
+                    if (vaultFile == null) {
+                        return "[]";
+                    }
                 String targetId = accountId != null ? accountId.trim() : "";
                 if (!targetId.isEmpty()) {
                     JSONObject vault = readVaultLocked(vaultFile);
@@ -418,6 +492,7 @@ public final class AccountVaultStore {
                 Log.w(TAG, "removeAccount failed: " + e.getMessage());
             }
             return listAccountsLocked(tokenFile, vaultFile).toString();
+            }
         }
     }
 
@@ -876,8 +951,12 @@ public final class AccountVaultStore {
             return due;
         }
         synchronized (LOCK) {
-            try {
-                JSONObject vault = readVaultLocked(vaultFile);
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                try {
+                    JSONObject vault = readVaultLocked(vaultFile);
                 JSONArray accounts = vault.optJSONArray("accounts");
                 if (accounts == null || accounts.length() == 0) {
                     return due;
@@ -921,6 +1000,7 @@ public final class AccountVaultStore {
             } catch (Exception e) {
                 Log.w(TAG, "collectDueQuotaResets failed: " + e.getMessage());
             }
+            }
         }
         return due;
     }
@@ -931,9 +1011,13 @@ public final class AccountVaultStore {
             return 0L;
         }
         synchronized (LOCK) {
-            long earliest = Long.MAX_VALUE;
-            try {
-                JSONObject vault = readVaultLocked(vaultFile);
+            try (VaultFileLock vaultLock = acquireVaultFileLock(vaultFile)) {
+                if (vaultLock == null) {
+                    // no-op: satisfies -Xlint:try
+                }
+                long earliest = Long.MAX_VALUE;
+                try {
+                    JSONObject vault = readVaultLocked(vaultFile);
                 JSONArray accounts = vault.optJSONArray("accounts");
                 if (accounts == null) {
                     return 0L;
@@ -952,6 +1036,7 @@ public final class AccountVaultStore {
             } catch (Exception ignored) {
             }
             return earliest == Long.MAX_VALUE ? 0L : earliest;
+            }
         }
     }
 

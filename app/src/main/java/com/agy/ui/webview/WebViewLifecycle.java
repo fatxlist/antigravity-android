@@ -41,13 +41,17 @@ public final class WebViewLifecycle {
         }
     }
 
-    /** Pauses page callbacks while the host activity is not visible (keeps process-global timers running for headless MCP). */
+    /**
+     * Pauses page callbacks and process-global JS timers while the UI activity is hidden.
+     * Safe in multi-process mode because headless MCP automation runs in {@code :core}.
+     */
     public static void pause(WebView webView) {
         if (webView == null) {
             return;
         }
         try {
             webView.onPause();
+            webView.pauseTimers();
         } catch (Exception e) {
             Log.w(TAG, "failed to pause webView", e);
         }

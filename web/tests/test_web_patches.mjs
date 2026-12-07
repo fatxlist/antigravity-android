@@ -941,8 +941,10 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('--agy-safe-bottom'), 'Safe-area bottom CSS variable must be defined');
   assert.ok(injectedStyle.textContent.includes('html.agy-extra-keys'), 'Extra-keys bottom safe-area override must be present');
   assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
-  assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility');
-  assert.ok(!injectedStyle.textContent.includes('content-visibility: auto'), 'content-visibility:auto must not be applied (breaks scroll anchoring)');
+  assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility on latest');
+  assert.ok(injectedStyle.textContent.includes(':not([data-turn-content="latest"])'), 'Non-latest turns must be scoped for content-visibility');
+  assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Scoped content-visibility:auto must be enabled');
+  assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto'), 'contain-intrinsic-size:auto must be paired with content-visibility');
   assert.equal(document.documentElement.classList.contains('no-animations'), false, 'no-animations class must be opt-in (off by default)');
   winProxy.__agSetReduceAnimations(true);
   assert.equal(document.documentElement.classList.contains('no-animations'), true, '__agSetReduceAnimations(true) must enable no-animations');
@@ -950,6 +952,8 @@ function createMockDom() {
   assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
   assert.ok(!injectedStyle.textContent.includes('overflow: visible !important'), 'shimmer text must never force overflow:visible (prevents timer overlap)');
   assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'shimmer override must be present');
+  assert.ok(injectedStyle.textContent.includes('agy-compositor-pulse'), 'compositor low-FPS pulse keyframes must be present');
+  assert.ok(injectedStyle.textContent.includes('steps('), 'low-FPS stepped animation timing must be present');
   assert.ok(!injectedStyle.textContent.includes('will-change: transform'), 'permanent will-change: transform must be removed');
   assert.ok(injectedStyle.textContent.includes('[data-testid="autoscroll-viewport"],'), 'Autoscroll viewport must suppress its mask-image');
 

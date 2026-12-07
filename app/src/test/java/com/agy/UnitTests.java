@@ -1180,6 +1180,7 @@ public final class UnitTests {
         testCoreIdleShutdownPolicyAndController();
         testResourceOptimizations();
         testTier1ForkPortAdditions();
+        testMultiProcessCoreIpcAndReclaim();
         System.out.println("[OK] Java unit tests passed (" + passed + " checks).");
     }
 
@@ -2218,15 +2219,17 @@ public final class UnitTests {
 
         check("frame rate normal touching=0",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 0) == 0f);
-        check("frame rate normal idle=0",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 0f);
+        check("frame rate normal idle=20",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 0) == 20f);
         check("frame rate moderate touching=60",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 2) == 60f);
-        check("frame rate moderate idle=30",
-                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 2) == 30f);
-        check("frame rate severe=30",
+        check("frame rate moderate idle=20",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 2) == 20f);
+        check("frame rate severe=30/20",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
-                        && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 30f);
+                        && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 20f);
+        check("UiReclaimPolicy.BG_TRIM_DELAY_MS == 5000",
+                com.agy.ui.lifecycle.UiReclaimPolicy.BG_TRIM_DELAY_MS == 5_000L);
 
         // Wave 1 checks: native agy daemon detection, streaming Connect update parser, CommandRecord cap
         File w1Tmp = createTempTestDir("agy_wave1_");
@@ -2317,4 +2320,94 @@ public final class UnitTests {
             deleteRecursively(w3Tmp);
         }
     }
+
+    private static void testMultiProcessCoreIpcAndReclaim() throws Exception {
+        File tmp = createTempTestDir("agy_multiprocess_test");
+        try {
+            File prefsFile = new File(tmp, "core_prefs.json");
+            com.agy.core.CorePrefsStore.putLong(prefsFile, "idle_ms", 120_000L);
+            check("CorePrefsStore.hasKey long", com.agy.core.CorePrefsStore.hasKey(prefsFile, "idle_ms"));
+            check("CorePrefsStore.getLong",
+                    com.agy.core.CorePrefsStore.getLong(prefsFile, "idle_ms", -1L) == 120_000L);
+            com.agy.core.CorePrefsStore.putBoolean(prefsFile, "keep_alive", true);
+            check("CorePrefsStore.getBoolean",
+                    com.agy.core.CorePrefsStore.getBoolean(prefsFile, "keep_alive", false));
+
+            long now = System.currentTimeMillis();
+            com.agy.core.CorePrefsStore.putFinishedTimestamp(prefsFile, "conv-old", now - 20_000L, 5_000L, 2);
+            com.agy.core.CorePrefsStore.putFinishedTimestamp(prefsFile, "conv-1", now - 1_000L, 5_000L, 2);
+            com.agy.core.CorePrefsStore.putFinishedTimestamp(prefsFile, "conv-2", now, 5_000L, 2);
+            check("CorePrefsStore prunes expired finished timestamp",
+                    com.agy.core.CorePrefsStore.getFinishedTimestamp(prefsFile, "conv-old") == 0L);
+            check("CorePrefsStore retains active finished timestamp",
+                    com.agy.core.CorePrefsStore.getFinishedTimestamp(prefsFile, "conv-2") == now);
+            com.agy.core.CorePrefsStore.removeFinishedTimestamp(prefsFile, "conv-1");
+            check("CorePrefsStore removes finished timestamp",
+                    com.agy.core.CorePrefsStore.getFinishedTimestamp(prefsFile, "conv-1") == 0L);
+
+            com.agy.core.CoreRuntimeState.resetCsrfToken();
+            String seeded = com.agy.core.CoreRuntimeState.adoptSeedCsrfToken("seed-csrf-token-123");
+            checkEquals("adoptSeedCsrfToken adopts seed", "seed-csrf-token-123", seeded);
+            checkEquals("getOrCreateCsrfToken returns adopted seed",
+                    "seed-csrf-token-123", com.agy.core.CoreRuntimeState.getOrCreateCsrfToken());
+            com.agy.core.CoreRuntimeState.applyIpcSnapshot(
+                    "https://127.0.0.1:41234", 41234, "ipc-csrf-456", 4242, "", false, 3, true, false);
+            checkEquals("applyIpcSnapshot updates serverUrl",
+                    "https://127.0.0.1:41234", com.agy.core.CoreRuntimeState.serverUrl);
+            check("applyIpcSnapshot updates httpsPort and corePid",
+                    com.agy.core.CoreRuntimeState.httpsPort == 41234
+                            && com.agy.core.CoreRuntimeState.corePid == 4242
+                            && com.agy.core.CoreRuntimeState.readyGeneration == 3);
+            com.agy.core.CoreRuntimeState.resetForRestart();
+            check("resetForRestart clears mirrored state and csrfToken",
+                    com.agy.core.CoreRuntimeState.serverUrl == null
+                            && com.agy.core.CoreRuntimeState.corePid == -1
+                            && !com.agy.core.CoreRuntimeState.restarting
+                            && !com.agy.core.CoreRuntimeState.serviceActive
+                            && com.agy.core.CoreRuntimeState.csrfToken == null);
+
+            com.agy.core.CoreIpc.DiskCoreState diskState = com.agy.core.CoreIpc.parseCoreStateJson(
+                    "{\"ready\":true,\"https_port\":42100,\"csrf_token\":\"tok-abc\","
+                            + "\"base_url\":\"https://127.0.0.1:42100\",\"gateway_port\":45158,\"pid\":9001}");
+            check("CoreIpc.parseCoreStateJson parses fields",
+                    diskState != null && diskState.ready && diskState.httpsPort == 42100
+                            && "tok-abc".equals(diskState.csrfToken)
+                            && diskState.gatewayPort == 45158 && diskState.pid == 9001);
+            com.agy.core.CoreIpc.recordUiFinished("conv-ui", true);
+            check("CoreIpc.wasUiRecentlyFinished true within window",
+                    com.agy.core.CoreIpc.wasUiRecentlyFinished("conv-ui", System.currentTimeMillis(), 10_000L));
+            com.agy.core.CoreIpc.recordUiFinished("conv-ui", false);
+            check("CoreIpc.wasUiRecentlyFinished false after clear",
+                    !com.agy.core.CoreIpc.wasUiRecentlyFinished("conv-ui", System.currentTimeMillis(), 10_000L));
+
+            check("UiReclaimPolicy.normalizeTimeoutMs <= 0 disables",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.normalizeTimeoutMs(0L) == 0L);
+            check("UiReclaimPolicy.normalizeTimeoutMs clamps min",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.normalizeTimeoutMs(5_000L)
+                            == com.agy.ui.lifecycle.UiReclaimPolicy.MIN_RECLAIM_TIMEOUT_MS);
+            check("UiReclaimPolicy.normalizeTimeoutMs clamps max",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.normalizeTimeoutMs(9_999_999L)
+                            == com.agy.ui.lifecycle.UiReclaimPolicy.MAX_RECLAIM_TIMEOUT_MS);
+            check("UiReclaimPolicy.shouldReclaimUi true when backgrounded and enabled",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(false, false, false, false, 180_000L));
+            check("UiReclaimPolicy.shouldReclaimUi false when resumed or keepAlive or disabled",
+                    !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(true, false, false, false, 180_000L)
+                            && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(false, false, true, false, 180_000L)
+                            && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(false, false, false, false, 0L));
+
+            File tokenFile = new File(tmp, "oauth_token.json");
+            File vaultFile = new File(tmp, "account_vault.json");
+            java.nio.file.Files.write(tokenFile.toPath(),
+                    "{\"token\":{\"access_token\":\"tok-1\",\"refresh_token\":\"ref-1\"}}"
+                            .getBytes(StandardCharsets.UTF_8));
+            com.agy.oauth.AccountVaultStore.syncCurrentAccount(
+                    tokenFile, vaultFile, "{\"email\":\"dev@example.com\",\"name\":\"Dev\"}");
+            String accountsJson = com.agy.oauth.AccountVaultStore.listAccountsJson(tokenFile, vaultFile);
+            check("AccountVaultStore file-locked sync and list",
+                    accountsJson.contains("dev@example.com") && new File(tmp, "account_vault.json.lock").exists());
+        } finally {
+            deleteRecursively(tmp);
+        }
+    }
+
 }

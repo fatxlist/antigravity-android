@@ -1054,23 +1054,45 @@ def _optimize_scroll_distance(content):
 
 
 def _optimize_pagination_and_scroll_anchor(content):
-    """Tune upward pagination batch size and coordinate scroll-anchor restore with passive rAF scroll."""
+    """Tighten step windowing/virtualization and coordinate scroll-anchor restore with passive rAF scroll."""
     patched = content
     changed = False
 
-    pag_old = "expansion:{minBatchSize:15,multiplier:.5,maxBatchSize:50},timing:{throttleMs:100,"
-    pag_new = "expansion:{minBatchSize:8,multiplier:.35,maxBatchSize:15},timing:{throttleMs:150,"
-    if pag_new in patched:
-        print("[web-patch] Upward pagination tuning already present in main.js")
-    elif patched.count(pag_old) == 1:
-        patched = patched.replace(pag_old, pag_new, 1)
-        changed = True
-        print("[web-patch] Tuned upward pagination batch size in main.js")
+    win_re = re.compile(
+        rf'var\s+(?P<ttb>{IDENT_RE})=\{{startIndex:-50\}},(?P<utb>{IDENT_RE})=\{{startIndex:-1\}},'
+        rf'(?P<vtb>{IDENT_RE})=\{{startIndex:0,endIndexExclusive:0\}},'
+        rf'(?P<wtb>{IDENT_RE})=\{{expansion:\{{minBatchSize:15,multiplier:\.5,maxBatchSize:50\}},'
+        rf'timing:\{{throttleMs:100,retryDelayMs:1E3,oppositeDirectionCooldownMs:1E3\}},'
+        rf'trigger:\{{innerRadiusPx:600,contractionSafetyPx:3E3,outerRadiusPx:5E3\}}\}}'
+    )
+    if "contractionSafetyPx:900,outerRadiusPx:1500" in patched:
+        print("[web-patch] Step windowing/virtualization tuning already present in main.js")
     else:
-        print(
-            f"[web-patch] WARNING: expected 1 pagination config match, got {patched.count(pag_old)}; skipping.",
-            file=sys.stderr,
-        )
+        win_matches = _find_in_windows(patched, "contractionSafetyPx:3E3", win_re, 320, 120)
+        if len(win_matches) == 1:
+            wm = win_matches[0]
+            win_new = (
+                f'var {wm.group("ttb")}={{startIndex:-20}},{wm.group("utb")}={{startIndex:-1}},'
+                f'{wm.group("vtb")}={{startIndex:0,endIndexExclusive:0}},'
+                f'{wm.group("wtb")}={{expansion:{{minBatchSize:8,multiplier:.35,maxBatchSize:15}},'
+                f'timing:{{throttleMs:150,retryDelayMs:1E3,oppositeDirectionCooldownMs:600}},'
+                f'trigger:{{innerRadiusPx:450,contractionSafetyPx:900,outerRadiusPx:1500}}}}'
+            )
+            patched = patched[: wm.start()] + win_new + patched[wm.end() :]
+            changed = True
+            print("[web-patch] Patched step windowing/virtualization config in main.js")
+        else:
+            pag_old = "expansion:{minBatchSize:15,multiplier:.5,maxBatchSize:50},timing:{throttleMs:100,"
+            pag_new = "expansion:{minBatchSize:8,multiplier:.35,maxBatchSize:15},timing:{throttleMs:150,"
+            if patched.count(pag_old) == 1:
+                patched = patched.replace(pag_old, pag_new, 1)
+                changed = True
+                print("[web-patch] Tuned upward pagination batch size in main.js")
+            else:
+                print(
+                    f"[web-patch] WARNING: expected 1 step-window match, got {len(win_matches)}; skipping.",
+                    file=sys.stderr,
+                )
 
     if "_agRestoreAnchor" in patched:
         print("[web-patch] Scroll anchor coordination already present in main.js")
@@ -1402,6 +1424,154 @@ def _inject_quota_telemetry(content):
     return patched, changed
 
 
+def _inject_token_coalescing(content):
+    """Coalesce high-frequency streaming token updates in createAgentStateSession (66ms FG / 500ms BG)."""
+    if "__agTokenCoalesce" in content:
+        print("[web-patch] Token coalescing already present in main.js")
+        return content, False
+
+    pat = re.compile(
+        rf'function\s+(?P<fn>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE}),(?P<c>{IDENT_RE}),(?P<d>{IDENT_RE})\)\{{'
+        rf'var\s+(?P<f>{IDENT_RE})=new\s+(?P<gg>{IDENT_RE}),(?P<g>{IDENT_RE})=(?P<uf>{IDENT_RE})\((?P=c)\),'
+        rf'(?P<h>{IDENT_RE})="",(?P<k>{IDENT_RE})=new\s+AbortController;'
+        rf'(?P<uda>{IDENT_RE})\((?P=a),(?P=c),(?P<l>{IDENT_RE})=>\{{(?P=g)=(?P=l);(?P=f)\.fire\((?P=l)\)\}},'
+        rf'(?P=k),\{{' + r'\.\.\.' + rf'(?P=d),onSubscriberIdChanged:(?P<l2>{IDENT_RE})=>\{{(?P=h)=(?P=l2);(?P=d)\?\.onSubscriberIdChanged\?\.\((?P=l2)\)\}}\}}\)'
+        rf'\.catch\((?P<l3>{IDENT_RE})=>\{{(?P=k)\.signal\.aborted\|\|console\.error\("\[createAgentStateSession\] unexpected stream rejection:",String\((?P=l3)\)\)\}}\);'
+        rf'return\{{getState:\(\)=>(?P=g),onDidChange:(?P=f)\.event,dispose:\(\)=>\{{(?P=k)\.abort\("disposed"\);(?P=f)\.dispose\(\)\}},'
+        rf'requestPageUpdate:(?P<req>.+?\}}\)\))\}}\}}'
+    )
+    matches = _find_in_windows(content, "[createAgentStateSession] unexpected stream rejection:", pat, 420, 420)
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 createAgentStateSession match, got {len(matches)}; skipping token coalescing.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    fn = m.group("fn")
+    a, b, c, d = m.group("a"), m.group("b"), m.group("c"), m.group("d")
+    f_var, gg, g_var, uf = m.group("f"), m.group("gg"), m.group("g"), m.group("uf")
+    h_var, k_var, uda, l_var = m.group("h"), m.group("k"), m.group("uda"), m.group("l")
+    l2, l3, req = m.group("l2"), m.group("l3"), m.group("req")
+
+    repl = (
+        f'function {fn}({a},{b},{c},{d}){{void "__agTokenCoalesce";'
+        f'var {f_var}=new {gg},{g_var}={uf}({c}),{h_var}="",{k_var}=new AbortController,'
+        f'_agInit=0,_agSt=void 0,_agTot=-1,_agS0=void 0,_agS1=void 0,_agT=0,_agPd=0,'
+        f'_agFl=()=>{{if(_agT){{clearTimeout(_agT);_agT=0}}_agPd=0;{f_var}.fire({g_var})}},'
+        f'_agVis=()=>{{typeof document!=="undefined"&&!document.hidden&&_agPd&&_agFl()}};'
+        f'typeof document!=="undefined"&&document.addEventListener("visibilitychange",_agVis,{{passive:!0}});'
+        f'{uda}({a},{c},{l_var}=>{{{g_var}={l_var};'
+        f'var _sl={l_var}?.trajectorySlice?.stepsSlice,_ns={l_var}?.status,_nt={l_var}?.trajectorySlice?.totalStepsLength??0,'
+        f'_s0=_sl?.startIndex,_s1=_sl?.endIndexExclusive,'
+        f'_stChg=_ns!==_agSt,_imm=!_agInit||_stChg||_nt!==_agTot||_s0!==_agS0||_s1!==_agS1;'
+        f'_agInit=1;_agSt=_ns;_agTot=_nt;_agS0=_s0;_agS1=_s1;'
+        f'var _hd=typeof document!=="undefined"&&document.hidden;'
+        f'if(_imm&&(!_hd||_stChg))_agFl();'
+        f'else{{_agPd=1;if(!_agT)_agT=setTimeout(_agFl,_hd?500:66)}}}},'
+        f'{k_var},{{...{d},onSubscriberIdChanged:{l2}=>{{{h_var}={l2};{d}?.onSubscriberIdChanged?.({l2})}}}})'
+        f'.catch({l3}=>{{{k_var}.signal.aborted||console.error("[createAgentStateSession] unexpected stream rejection:",String({l3}))}});'
+        f'return{{getState:()=>{g_var},onDidChange:{f_var}.event,dispose:()=>{{if(_agT){{clearTimeout(_agT);_agT=0}}_agPd=0;'
+        f'typeof document!=="undefined"&&document.removeEventListener("visibilitychange",_agVis);'
+        f'{k_var}.abort("disposed");{f_var}.dispose()}},requestPageUpdate:{req}}}}}'
+    )
+    patched = content[: m.start()] + repl + content[m.end() :]
+    print(f"[web-patch] Patched token coalescing in main.js (fn={fn})")
+    return patched, True
+
+
+def _inject_store_lru_caches(content):
+    """Bound AgentStateProvider idle cache, inline style Map, and oversized RTK Query TTLs."""
+    if "__agStoreLru" in content:
+        print("[web-patch] Store LRU caches already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    # 1. AgentStateProvider cache (Xtb / bub / aub) + agy:memory-trim eviction
+    xtb_re = re.compile(
+        rf'function\s+(?P<bub>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE}),(?P<c>{IDENT_RE})\)\{{'
+        rf'(?P=c)\.gcTimer!==void 0&&clearTimeout\((?P=c)\.gcTimer\);'
+        rf'(?P=c)\.gcTimer=setTimeout\(\(\)=>\{{(?P=a)\.(?P<states>{IDENT_RE})\.get\((?P=b)\)===(?P=c)&&(?P=c)\.holds<=0&&(?P<aub>{IDENT_RE})\((?P=a),(?P=b)\)\}},3E4\)\}}\s*'
+        rf'class\s+(?P<xtb>{IDENT_RE})\{{constructor\((?P<ca>{IDENT_RE})\)\{{this\.(?P=states)=new\s+Map;'
+    )
+    xtb_matches = _find_in_windows(patched, ".holds<=0&&", xtb_re, 180, 420)
+    if len(xtb_matches) == 1:
+        xm = xtb_matches[0]
+        bub, a, b, c = xm.group("bub"), xm.group("a"), xm.group("b"), xm.group("c")
+        states, aub, xtb, ca = xm.group("states"), xm.group("aub"), xm.group("xtb"), xm.group("ca")
+        disp_re = re.compile(
+            rf'dispose\(\)\{{for\(let\s+\[(?P<da>{IDENT_RE})\]of\s+this\.{re.escape(states)}\.entries\(\)\){re.escape(aub)}\(this,(?P=da)\)\}}'
+        )
+        disp_matches = _find_in_windows(patched, f"class {xtb}{{", disp_re, 0, 2000)
+        xtb_repl = (
+            f'function {bub}({a},{b},{c}){{void "__agStoreLru";'
+            f'{c}.gcTimer!==void 0&&clearTimeout({c}.gcTimer);'
+            f'var _m={a}.{states};_m.delete({b});_m.set({b},{c});'
+            f'var _idle=0;for(var _e of _m.values())_e.holds<=0&&_idle++;'
+            f'if(_idle>2)for(var [_k,_v]of[..._m.entries()])if(_v.holds<=0&&_k!=={b}&&_idle>2){{{aub}({a},_k);_idle--}}'
+            f'{c}.gcTimer=setTimeout(()=>{{{a}.{states}.get({b})==={c}&&{c}.holds<=0&&{aub}({a},{b})}},1E4)}}'
+            f'class {xtb}{{constructor({ca}){{this.{states}=new Map;'
+            f'this._agTrim=()=>{{for(let [_k,_v]of[...this.{states}.entries()])_v.holds<=0&&{aub}(this,_k)}};'
+            f'typeof window!=="undefined"&&window.addEventListener("agy:memory-trim",this._agTrim);'
+        )
+        patched = patched[: xm.start()] + xtb_repl + patched[xm.end() :]
+        if len(disp_matches) == 1:
+            dm = _find_in_windows(patched, f"class {xtb}{{", disp_re, 0, 2400)
+            if len(dm) == 1:
+                da = dm[0].group("da")
+                disp_repl = (
+                    f'dispose(){{typeof window!=="undefined"&&this._agTrim&&window.removeEventListener("agy:memory-trim",this._agTrim);'
+                    f'for(let [{da}]of this.{states}.entries()){aub}(this,{da})}}'
+                )
+                patched = patched[: dm[0].start()] + disp_repl + patched[dm[0].end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Xtb AgentStateProvider match count={len(xtb_matches)}; skipping.", file=sys.stderr)
+
+    # 2. Inline style parser Map (Lma) LRU cap at 256 entries
+    lma_re = re.compile(
+        rf'const\s+(?P<lma>{IDENT_RE})=new\s+Map;(?P<mid>.*?)if\((?P<d>{IDENT_RE})\)return\s+(?P=d);(?P<body>.*?)'
+        rf'(?P=lma)\.set\((?P<c>{IDENT_RE}),(?P=d)\);return\s+(?P=d)'
+    )
+    lma_matches = _find_in_windows(patched, r'\0no-color', lma_re, 180, 320)
+    if len(lma_matches) == 1:
+        lm = lma_matches[0]
+        lma, mid, d, body, c = lm.group("lma"), lm.group("mid"), lm.group("d"), lm.group("body"), lm.group("c")
+        lma_repl = (
+            f'const {lma}=new Map;{mid}'
+            f'if({d})return {lma}.delete({c}),{lma}.set({c},{d}),{d};{body}'
+            f'if({lma}.size>=256){{var _ok={lma}.keys().next().value;_ok!==void 0&&{lma}.delete(_ok)}}'
+            f'{lma}.set({c},{d});return {d}'
+        )
+        patched = patched[: lm.start()] + lma_repl + patched[lm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Lma style cache match count={len(lma_matches)}; skipping.", file=sys.stderr)
+
+    # 3. Cap oversized RTK Query keepUnusedDataFor TTLs (never touching Infinity)
+    ttl_rules = [
+        (re.compile(r'(reducerPath:"turnsApi",baseQuery:[A-Za-z0-9_$]+\(\),keepUnusedDataFor:)600\b'), r'\g<1>45'),
+        (re.compile(r'(reducerPath:"voiceChatsApi",baseQuery:[A-Za-z0-9_$]+\(\),keepUnusedDataFor:)600\b'), r'\g<1>60'),
+        (re.compile(rf'(`\$\{{{IDENT_RE}\}}\\0\$\{{{IDENT_RE}\}}`\),keepUnusedDataFor:)1800\b'), r'\g<1>60'),
+        (re.compile(r'(reducerPath:"onboardingPersonasApi",baseQuery:[A-Za-z0-9_$]+\(\),keepUnusedDataFor:)3600\b'), r'\g<1>60'),
+        (re.compile(r'(reducerPath:"commandPluginApi",[^}]{0,120}keepUnusedDataFor:)300\b'), r'\g<1>60'),
+        (re.compile(r'(reducerPath:"customizationsApi",[^}]{0,120}keepUnusedDataFor:)300\b'), r'\g<1>60'),
+        (re.compile(r'("pluginVariableSpecs:all"\),keepUnusedDataFor:)300\b'), r'\g<1>60'),
+    ]
+    for pat, repl in ttl_rules:
+        patched_next, n_sub = pat.subn(repl, patched)
+        if n_sub > 0:
+            patched = patched_next
+            changed = True
+
+    if changed:
+        print("[web-patch] Patched store LRU caches and RTK TTL caps in main.js")
+    return patched, changed
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1428,6 +1598,8 @@ def patch_main(file_path):
         _hoist_pr_markdown_styles,
         _optimize_scroll_distance,
         _optimize_pagination_and_scroll_anchor,
+        _inject_token_coalescing,
+        _inject_store_lru_caches,
         _unlock_generative_ui,
         _patch_voice_audio_worklet_blob,
         _patch_voice_abort_error_message,
