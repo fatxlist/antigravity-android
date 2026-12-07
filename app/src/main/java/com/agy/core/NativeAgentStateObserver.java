@@ -204,16 +204,28 @@ public final class NativeAgentStateObserver {
         if (app == null || !valid(id)) {
             return false;
         }
+        long now = System.currentTimeMillis();
+        if (CoreIpc.wasUiRecentlyFinished(id, now, FINISHED_VALID_MS)) {
+            return true;
+        }
+        long storeWhen = CorePrefsStore.getFinishedTimestamp(app, id);
+        if (storeWhen > 0L && now >= storeWhen && (now - storeWhen) <= FINISHED_VALID_MS) {
+            return true;
+        }
         long when = app.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getLong(FINISHED_PREFIX + id, 0L);
-        long now = System.currentTimeMillis();
         return when > 0L && now >= when && (now - when) <= FINISHED_VALID_MS;
     }
 
     private void setNativeFinished(String id, boolean finished) {
+        long now = System.currentTimeMillis();
+        if (finished) {
+            CorePrefsStore.putFinishedTimestamp(context, id, now, FINISHED_VALID_MS, MAX_FINISHED_RETAINED);
+        } else {
+            CorePrefsStore.removeFinishedTimestamp(context, id);
+        }
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = prefs.edit();
-        long now = System.currentTimeMillis();
         if (finished) {
             editor.putLong(FINISHED_PREFIX + id, now);
             for (String staleKey : collectExpiredFinishedKeys(prefs.getAll(), now, FINISHED_VALID_MS, MAX_FINISHED_RETAINED - 1)) {
@@ -225,7 +237,10 @@ public final class NativeAgentStateObserver {
             editor.remove(FINISHED_PREFIX + id);
         }
         editor.apply();
-        MainActivity.dispatchNativeAgentState(id, finished);
+        CoreIpc.broadcastNativeAgentState(context, id, finished);
+        if (!com.agy.AgyApplication.isCoreProcess(context)) {
+            MainActivity.dispatchNativeAgentState(id, finished);
+        }
     }
 
     private static void pruneFinishedPrefs(SharedPreferences prefs, long nowMs) {

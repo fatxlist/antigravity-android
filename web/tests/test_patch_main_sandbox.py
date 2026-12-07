@@ -140,5 +140,55 @@ class AnyFileAttachmentsPatchTest(unittest.TestCase):
         self.assertEqual(patched, patched2)
 
 
+class Level1And2MainPatchesTest(unittest.TestCase):
+    SAMPLE = (
+        '/* Desktop Mode */\n'
+        'function vda(a,b,c,d){var f=new gg,g=Uf(c),h="",k=new AbortController;'
+        'uda(a,c,l=>{g=l;f.fire(l)},k,{...d,onSubscriberIdChanged:l=>{h=l;d?.onSubscriberIdChanged?.(l)}})'
+        '.catch(l=>{k.signal.aborted||console.error("[createAgentStateSession] unexpected stream rejection:",String(l))});'
+        'return{getState:()=>g,onDidChange:f.event,dispose:()=>{k.abort("disposed");f.dispose()},'
+        'requestPageUpdate:async l=>b(vc(Req,{conversationId:c,subscriberId:h,stepPageBounds:l}))}}\n'
+        'var Ttb={startIndex:-50},Utb={startIndex:-1},Vtb={startIndex:0,endIndexExclusive:0},'
+        'Wtb={expansion:{minBatchSize:15,multiplier:.5,maxBatchSize:50},'
+        'timing:{throttleMs:100,retryDelayMs:1E3,oppositeDirectionCooldownMs:1E3},'
+        'trigger:{innerRadiusPx:600,contractionSafetyPx:3E3,outerRadiusPx:5E3}};\n'
+        'function aub(a,b){a.s.delete(b)}\n'
+        'function bub(a,b,c){c.gcTimer!==void 0&&clearTimeout(c.gcTimer);'
+        'c.gcTimer=setTimeout(()=>{a.s.get(b)===c&&c.holds<=0&&aub(a,b)},3E4)}'
+        'class Xtb{constructor(a){this.s=new Map;this._f=a}'
+        'dispose(){for(let [a]of this.s.entries())aub(this,a)}}\n'
+        'const Lma=new Map;function Pj(a,b=!1){if(a){var c=b?`${a}\\0no-color`:a,d=Lma.get(c);'
+        'if(d)return d;d={};Lma.set(c,d);return d}}\n'
+        'var turns=fr({reducerPath:"turnsApi",baseQuery:er(),keepUnusedDataFor:600});\n'
+        'var quota=fr({reducerPath:"quotaApi",baseQuery:er(),keepUnusedDataFor:Infinity});\n'
+    )
+
+    def test_token_coalescing_windowing_and_store_lru_idempotent(self):
+        out, ch1 = patch_main._inject_token_coalescing(self.SAMPLE)
+        self.assertTrue(ch1)
+        self.assertIn("__agTokenCoalesce", out)
+        self.assertIn("_hd?500:66", out)
+
+        out, ch2 = patch_main._optimize_pagination_and_scroll_anchor(out)
+        self.assertTrue(ch2)
+        self.assertIn("startIndex:-20", out)
+        self.assertIn("contractionSafetyPx:900,outerRadiusPx:1500", out)
+
+        out, ch3 = patch_main._inject_store_lru_caches(out)
+        self.assertTrue(ch3)
+        self.assertIn("__agStoreLru", out)
+        self.assertIn("agy:memory-trim", out)
+        self.assertIn("Lma.size>=256", out)
+        self.assertIn("keepUnusedDataFor:45", out)
+        self.assertIn("keepUnusedDataFor:Infinity", out)
+
+        # Idempotency
+        out2, c1 = patch_main._inject_token_coalescing(out)
+        out2, c2 = patch_main._optimize_pagination_and_scroll_anchor(out2)
+        out2, c3 = patch_main._inject_store_lru_caches(out2)
+        self.assertFalse(c1 or c2 or c3)
+        self.assertEqual(out, out2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

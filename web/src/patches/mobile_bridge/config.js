@@ -249,6 +249,30 @@ function setCoreIdleStopTimeoutMs(timeoutMs) {
   return num;
 }
 
+function getUiReclaimTimeoutMs() {
+  var android = getAndroid();
+  try {
+    if (android && typeof android.getUiReclaimTimeoutMs === 'function') {
+      var val = Number(android.getUiReclaimTimeoutMs(getNativeToken()));
+      if (!isNaN(val) && val >= 0) return val;
+    }
+  } catch (_) {}
+  return 180000;
+}
+
+function setUiReclaimTimeoutMs(timeoutMs) {
+  var num = Number(timeoutMs);
+  if (isNaN(num) || num < 0) num = 180000;
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setUiReclaimTimeoutMs === 'function') {
+      var saved = Number(android.setUiReclaimTimeoutMs(getNativeToken(), num));
+      if (!isNaN(saved) && saved >= 0) return saved;
+    }
+  } catch (_) {}
+  return num;
+}
+
 function getSidecarsEnabledState() {
   var android = getAndroid();
   try {

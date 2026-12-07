@@ -301,9 +301,14 @@ public final class CoreEnvironment {
         boolean userEnabled = false;
         if (context != null) {
             try {
-                userEnabled = context.getApplicationContext()
-                        .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .getBoolean(KEY_SIDECARS_ENABLED, false);
+                if (CorePrefsStore.hasKey(context, CorePrefsStore.KEY_SIDECARS_ENABLED)) {
+                    userEnabled = CorePrefsStore.getBoolean(
+                            context, CorePrefsStore.KEY_SIDECARS_ENABLED, false);
+                } else {
+                    userEnabled = context.getApplicationContext()
+                            .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                            .getBoolean(KEY_SIDECARS_ENABLED, false);
+                }
             } catch (Throwable ignored) {
             }
         }
@@ -312,6 +317,7 @@ public final class CoreEnvironment {
 
     public static boolean setSidecarsEnabled(Context context, boolean enabled) {
         if (context != null) {
+            CorePrefsStore.putBoolean(context, CorePrefsStore.KEY_SIDECARS_ENABLED, enabled);
             try {
                 context.getApplicationContext()
                         .getSharedPreferences(PREFS, Context.MODE_PRIVATE)

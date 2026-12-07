@@ -1,7 +1,10 @@
 package com.agy.ui;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.net.Uri;
@@ -31,10 +34,9 @@ import java.util.List;
 
 import com.agy.bridge.AgentNotifications;
 import com.agy.bridge.AndroidBridge;
-import com.agy.core.CoreProcessSupervisor;
+import com.agy.core.CoreIpc;
 import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
-import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.oauth.OAuthManager;
 import com.agy.runtime.CoreInstaller;
@@ -51,6 +53,7 @@ import com.agy.ui.lifecycle.AppLifecycle;
 import com.agy.ui.lifecycle.BackNavigator;
 import com.agy.ui.lifecycle.PredictiveBackHelper;
 import com.agy.ui.lifecycle.ThemeRefresher;
+import com.agy.ui.lifecycle.UiReclaimPolicy;
 import com.agy.ui.splash.SplashController;
 import com.agy.ui.webview.AgyWebChromeClient;
 import com.agy.ui.webview.DesktopModePrefs;
@@ -77,9 +80,52 @@ public class MainActivity extends Activity
     public static final int REQUEST_POST_NOTIFICATIONS = 1005;
     private static final String PREF_ASKED_NOTIFICATIONS = "asked_post_notifications";
     private static final long SPLASH_TIMEOUT_MS = 60000;
-    private static final long BACKGROUND_IDLE_GRACE_MS = 15000L;
+    private static final long UI_PROCESS_EXIT_DELAY_MS = 400L;
 
     public static volatile MainActivity activeActivity;
+    private static volatile Handler uiExitHandler;
+    private static final java.util.concurrent.atomic.AtomicBoolean UI_EXIT_ARMED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final Runnable UI_PROCESS_EXIT_RUNNABLE = new Runnable() {
+        @Override
+        public void run() {
+            if (!UI_EXIT_ARMED.get() || activeActivity != null || ShareReceiverActivity.isActive()) {
+                return;
+            }
+            Log.i(TAG, "Exiting backgrounded UI process after reclaim; :core stays alive");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+    };
+
+    private static Handler getUiExitHandler() {
+        Handler h = uiExitHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            uiExitHandler = h;
+        }
+        return h;
+    }
+
+    public static void cancelPendingUiProcessExit() {
+        UI_EXIT_ARMED.set(false);
+        Handler h = uiExitHandler;
+        if (h != null) {
+            h.removeCallbacks(UI_PROCESS_EXIT_RUNNABLE);
+        }
+    }
+
+    public static void scheduleUiProcessExitIfIdle(Context context) {
+        if (context == null || com.agy.AgyApplication.isCoreProcess(context)) {
+            return;
+        }
+        if (activeActivity != null || ShareReceiverActivity.isActive()) {
+            return;
+        }
+        UI_EXIT_ARMED.set(true);
+        Handler h = getUiExitHandler();
+        h.removeCallbacks(UI_PROCESS_EXIT_RUNNABLE);
+        h.postDelayed(UI_PROCESS_EXIT_RUNNABLE, UI_PROCESS_EXIT_DELAY_MS);
+    }
 
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -111,6 +157,10 @@ public class MainActivity extends Activity
     private boolean awaitingStorageSettingsReturn = false;
     private boolean destroying = false;
     private boolean pendingManualRestart = false;
+    private boolean reclaimingForBackground = false;
+    private boolean lastNotifiedVoiceActive = false;
+    private boolean lastNotifiedVoiceMuted = false;
+    private BroadcastReceiver coreIpcReceiver;
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
@@ -138,20 +188,30 @@ public class MainActivity extends Activity
         }
     };
 
-    private final Runnable idleBackgroundPauseTask = new Runnable() {
+    private final Runnable backgroundTrimTask = new Runnable() {
         @Override
         public void run() {
-            if (destroying || activityResumed || webViewHost == null || webViewPaused) {
+            if (destroying || activityResumed || webViewHost == null || shouldKeepWebViewAlive()) {
                 return;
             }
-            if (shouldKeepWebViewAlive()) {
+            webViewHost.clearAssetCache();
+            webViewHost.freeMemory();
+            logStartup("backgroundTrim freed WebView caches");
+        }
+    };
+
+    private final Runnable backgroundUiReclaimTask = new Runnable() {
+        @Override
+        public void run() {
+            long timeoutMs = UiReclaimPolicy.getTimeoutMs(MainActivity.this);
+            if (!UiReclaimPolicy.shouldReclaimUi(
+                    activityResumed, destroying, shouldKeepWebViewAlive(),
+                    isChangingConfigurations(), timeoutMs)) {
                 return;
             }
-            WebView wv = webViewHost.getWebView();
-            AppLifecycle.setRendererPriority(wv, false);
-            AppLifecycle.pause(wv);
-            webViewPaused = true;
-            logStartup("idleBackgroundPause paused=true");
+            reclaimingForBackground = true;
+            Log.i(TAG, "Reclaiming idle background UI activity/process after " + timeoutMs + "ms");
+            finish();
         }
     };
 
@@ -226,26 +286,28 @@ public class MainActivity extends Activity
             ensureCoreServiceRunningIfNeeded();
             return;
         }
-        if (CoreRuntimeState.serverUrl != null && webViewHost != null) {
+        if (CoreRuntimeState.serverUrl != null) {
             handler.removeCallbacks(splashDeadlineTask);
-            int generation = CoreRuntimeState.readyGeneration;
-            if (appLoaded && loadedGeneration == 0) {
-                loadedGeneration = generation;
-                logStartup("core_ready_attached_preload gen=" + generation);
-            } else if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
-                appLoaded = true;
-                pageFinished = false;
-                uiReady = false;
-                loadedGeneration = generation;
-                splash.clearFatal();
-                if (generation > 1) {
-                    splash.showLoading();
+            if (webViewHost != null) {
+                int generation = CoreRuntimeState.readyGeneration;
+                if (appLoaded && loadedGeneration == 0) {
+                    loadedGeneration = generation;
+                    logStartup("core_ready_attached_preload gen=" + generation);
+                } else if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
+                    appLoaded = true;
+                    pageFinished = false;
+                    uiReady = false;
+                    loadedGeneration = generation;
+                    splash.clearFatal();
+                    if (generation > 1) {
+                        splash.showLoading();
+                    }
+                    boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+                    webViewHost.loadApp(lastInsets, extraVisible);
+                    logStartup("loadApp gen=" + generation);
+                    handler.removeCallbacks(splashWatchdog);
+                    handler.postDelayed(splashWatchdog, 10000);
                 }
-                boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-                webViewHost.loadApp(lastInsets, extraVisible);
-                logStartup("loadApp gen=" + generation);
-                handler.removeCallbacks(splashWatchdog);
-                handler.postDelayed(splashWatchdog, 10000);
             }
             return;
         }
@@ -264,6 +326,7 @@ public class MainActivity extends Activity
     protected void onCreate(Bundle savedInstanceState) {
         startupBeginMs = SystemClock.elapsedRealtime();
         super.onCreate(savedInstanceState);
+        cancelPendingUiProcessExit();
         activeActivity = this;
         logStartup("onCreate");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -289,6 +352,7 @@ public class MainActivity extends Activity
             }
         });
 
+        CoreIpc.hydrateFromDisk(this);
         final String earlyCoreStartError = startCoreServiceReturningError();
 
         rootLayout = new FrameLayout(this);
@@ -308,41 +372,71 @@ public class MainActivity extends Activity
         shizukuBridge = new ShizukuBridge(this);
         androidBridge = new AndroidBridge(this, runtimeManager, shizukuBridge, themeManager);
         androidBridge.setActivity(this);
-        webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this, this);
-        webViewHost.setListener(this);
-        frameRateController = new AdaptiveFrameRateController(this, webViewHost.getWebView(), handler);
-        logStartup("webViewCreated");
+        frameRateController = new AdaptiveFrameRateController(this, null, handler);
 
-        contentColumn = new LinearLayout(this);
-        contentColumn.setOrientation(LinearLayout.VERTICAL);
-        contentColumn.setFitsSystemWindows(false);
-        WebView mainWebView = webViewHost.getWebView();
-        mainWebView.setFitsSystemWindows(false);
-        contentColumn.addView(mainWebView,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+        installRootInsetsListener();
 
-        extraKeysBar = new ExtraKeysBarView(this);
-        extraKeysBar.applyTheme(themeManager.isDark());
-        extraKeysBar.setVisibility(ExtraKeysBarView.isVisiblePref(this) ? View.VISIBLE : View.GONE);
-        extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
+        voiceDictation = new VoiceDictationController(this, new VoiceDictationController.Listener() {
             @Override
-            public void onKeyPressed(String key, boolean ctrlActive) {
-                dispatchExtraKeyToJs(key, ctrlActive);
+            public void onVoiceText(String text, boolean isFinal) {
+                deliverVoiceTextToJs(text, isFinal);
             }
 
             @Override
-            public void onHideRequested() {
-                ExtraKeysBarView.setVisiblePref(MainActivity.this, false);
-                setExtraKeysVisible(false);
-                notifyExtraKeysVisibilityChanged(false);
+            public void onDictationStateChanged(boolean listening, String error) {
+                notifyVoiceDictationStateChanged(listening, error);
             }
         });
-        contentColumn.addView(extraKeysBar,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        voiceServiceStateListener = new VoiceForegroundService.StateListener() {
+            @Override
+            public void onStateChanged(boolean active, boolean muted) {
+                notifyVoiceServiceStateChanged(active, muted);
+            }
+        };
+        VoiceForegroundService.setStateListener(voiceServiceStateListener);
+        registerCoreIpcReceiver();
+        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
+
+        handleSharedIntent(getIntent());
+        handleNotificationIntent(getIntent());
+
+        splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
+        backInvokedHandle = PredictiveBackHelper.register(this, new Runnable() {
+            @Override
+            public void run() {
+                handleBackNavigation();
+            }
+        });
+        rootLayout.requestApplyInsets();
+        requestStoragePermissions();
+
+        ensureWebViewInitialized();
+        if (earlyCoreStartError == null
+                && !appLoaded
+                && CoreRuntimeState.serverUrl == null
+                && webViewHost != null
+                && CoreInstaller.isWebExtracted(runtimeManager)) {
+            CoreRuntimeState.getOrCreateCsrfToken();
+            appLoaded = true;
+            pageFinished = false;
+            uiReady = false;
+            loadedGeneration = 0;
+            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+            webViewHost.loadApp(lastInsets, extraVisible);
+            logStartup("webview_preload_start");
+            handler.removeCallbacks(splashWatchdog);
+            handler.postDelayed(splashWatchdog, 10000);
+        }
+
+        if (earlyCoreStartError != null) {
+            showFatalError(earlyCoreStartError);
+        }
+    }
+
+    private void installRootInsetsListener() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ImeInsetsAnimator.install(contentColumn, new ImeInsetsAnimator.Listener() {
+            ImeInsetsAnimator.install(rootLayout, new ImeInsetsAnimator.Listener() {
                 @Override
                 public WindowInsets onApplyInsets(WindowInsets rawInsets,
                                                   EdgeToEdge.InsetsRect r,
@@ -387,7 +481,7 @@ public class MainActivity extends Activity
             });
         } else {
             final int imeThresholdPx = Math.round(100f * getResources().getDisplayMetrics().density);
-            contentColumn.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
                 @Override
                 public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                     EdgeToEdge.InsetsRect r = EdgeToEdge.resolveInsets(insets, imeThresholdPx);
@@ -403,78 +497,52 @@ public class MainActivity extends Activity
                 }
             });
         }
-        rootLayout.addView(contentColumn, 0, ViewParams.full());
+    }
 
-        voiceDictation = new VoiceDictationController(this, new VoiceDictationController.Listener() {
-            @Override
-            public void onVoiceText(String text, boolean isFinal) {
-                deliverVoiceTextToJs(text, isFinal);
-            }
-
-            @Override
-            public void onDictationStateChanged(boolean listening, String error) {
-                notifyVoiceDictationStateChanged(listening, error);
-            }
-        });
-
-        voiceServiceStateListener = new VoiceForegroundService.StateListener() {
-            @Override
-            public void onStateChanged(boolean active, boolean muted) {
-                notifyVoiceServiceStateChanged(active, muted);
-            }
-        };
-        VoiceForegroundService.setStateListener(voiceServiceStateListener);
-        NativeAgentStateObserver.setActiveStateListener(new NativeAgentStateObserver.ActiveStateListener() {
-            @Override
-            public void onActiveStateChanged(final boolean hasActiveAgents) {
-                handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        handler.removeCallbacks(idleBackgroundPauseTask);
-                        if (destroying || activityResumed || hasActiveAgents) {
-                            return;
-                        }
-                        if (webViewHost != null && !webViewPaused && !shouldKeepWebViewAlive()) {
-                            handler.postDelayed(idleBackgroundPauseTask, BACKGROUND_IDLE_GRACE_MS);
-                        }
-                    }
-                });
-            }
-        });
-        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
-
-        handleSharedIntent(getIntent());
-        handleNotificationIntent(getIntent());
-
-        splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
-        backInvokedHandle = PredictiveBackHelper.register(this, new Runnable() {
-            @Override
-            public void run() {
-                handleBackNavigation();
-            }
-        });
-        contentColumn.requestApplyInsets();
-        requestStoragePermissions();
-
-        if (earlyCoreStartError == null
-                && !appLoaded
-                && CoreRuntimeState.serverUrl == null
-                && webViewHost != null
-                && CoreInstaller.isWebExtracted(runtimeManager)) {
-            CoreRuntimeState.getOrCreateCsrfToken();
-            appLoaded = true;
-            pageFinished = false;
-            uiReady = false;
-            loadedGeneration = 0;
-            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-            webViewHost.loadApp(lastInsets, extraVisible);
-            logStartup("webview_preload_start");
-            handler.removeCallbacks(splashWatchdog);
-            handler.postDelayed(splashWatchdog, 10000);
+    private void ensureWebViewInitialized() {
+        if (webViewHost != null) {
+            return;
         }
+        webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this, this);
+        webViewHost.setListener(this);
+        if (frameRateController != null) {
+            frameRateController.setWebView(webViewHost.getWebView());
+        }
+        logStartup("webViewCreated");
 
-        if (earlyCoreStartError != null) {
-            showFatalError(earlyCoreStartError);
+        contentColumn = new LinearLayout(this);
+        contentColumn.setOrientation(LinearLayout.VERTICAL);
+        contentColumn.setFitsSystemWindows(false);
+        WebView mainWebView = webViewHost.getWebView();
+        mainWebView.setFitsSystemWindows(false);
+        contentColumn.addView(mainWebView,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+
+        extraKeysBar = new ExtraKeysBarView(this);
+        extraKeysBar.applyTheme(themeManager.isDark());
+        extraKeysBar.setVisibility(ExtraKeysBarView.isVisiblePref(this) ? View.VISIBLE : View.GONE);
+        extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
+            @Override
+            public void onKeyPressed(String key, boolean ctrlActive) {
+                dispatchExtraKeyToJs(key, ctrlActive);
+            }
+
+            @Override
+            public void onHideRequested() {
+                ExtraKeysBarView.setVisiblePref(MainActivity.this, false);
+                setExtraKeysVisible(false);
+                notifyExtraKeysVisibilityChanged(false);
+            }
+        });
+        contentColumn.addView(extraKeysBar,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rootLayout.addView(contentColumn, 0, ViewParams.full());
+        if (lastInsets != null) {
+            boolean extraVisible = extraKeysBar.getVisibility() == View.VISIBLE;
+            extraKeysBar.setBottomInset(extraVisible ? lastInsets.navBottom : 0);
+            applyImeBottomPadding(lastInsets.imeBottom, lastInsets.navBottom);
         }
     }
 
@@ -487,11 +555,83 @@ public class MainActivity extends Activity
 
     private String startCoreServiceReturningError() {
         try {
-            CoreServiceLauncher.start(this);
+            if (CoreRuntimeState.serverUrl != null) {
+                CoreServiceLauncher.start(this);
+                CoreIpc.requestStateSync(this);
+            } else {
+                String seed = CoreRuntimeState.getOrCreateCsrfToken();
+                CoreServiceLauncher.startWithSeedCsrf(this, seed);
+            }
             return null;
         } catch (Exception e) {
             return "cannot start core service: "
                     + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
+    }
+
+    private void registerCoreIpcReceiver() {
+        if (coreIpcReceiver != null) {
+            return;
+        }
+        coreIpcReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || destroying) {
+                    return;
+                }
+                String action = intent.getAction();
+                if (CoreIpc.ACTION_CORE_STATE_CHANGED.equals(action)) {
+                    CoreIpc.CoreStateSnapshot snap = CoreIpc.applyStateIntent(intent);
+                    if (snap != null && (snap.voiceActive != lastNotifiedVoiceActive
+                            || snap.voiceMuted != lastNotifiedVoiceMuted)) {
+                        lastNotifiedVoiceActive = snap.voiceActive;
+                        lastNotifiedVoiceMuted = snap.voiceMuted;
+                        notifyVoiceServiceStateChanged(snap.voiceActive, snap.voiceMuted);
+                    }
+                    handler.post(coreWatchTask);
+                } else if (CoreIpc.ACTION_NATIVE_AGENT_STATE.equals(action)) {
+                    String convId = intent.getStringExtra(CoreIpc.EXTRA_CONVERSATION_ID);
+                    boolean finished = intent.getBooleanExtra(CoreIpc.EXTRA_FINISHED, false);
+                    CoreIpc.recordUiFinished(convId, finished);
+                    dispatchNativeAgentState(convId, finished);
+                } else if (CoreIpc.ACTION_ACTIVE_AGENTS_CHANGED.equals(action)) {
+                    final boolean hasActive = intent.getBooleanExtra(CoreIpc.EXTRA_HAS_ACTIVE_AGENTS, false);
+                    CoreIpc.setCachedHasActiveAgents(hasActive);
+                } else if (CoreIpc.ACTION_NETWORK_RECOVERED.equals(action)) {
+                    networkChangeListener.run();
+                } else if (CoreIpc.ACTION_OPEN_EXTERNAL_URL.equals(action)) {
+                    final String url = intent.getStringExtra(CoreIpc.EXTRA_URL);
+                    if (activityResumed && !destroying && url != null && !url.isEmpty() && oauthManager != null) {
+                        handler.post(() -> oauthManager.openInBrowser(MainActivity.this, url));
+                    }
+                } else if (VoiceForegroundService.ACTION_VOICE_STATE_CHANGED.equals(action)) {
+                    boolean active = intent.getBooleanExtra(VoiceForegroundService.EXTRA_ACTIVE, false);
+                    boolean muted = intent.getBooleanExtra(VoiceForegroundService.EXTRA_MUTED, false);
+                    VoiceForegroundService.syncClientState(active, muted);
+                    lastNotifiedVoiceActive = active;
+                    lastNotifiedVoiceMuted = muted;
+                    notifyVoiceServiceStateChanged(active, muted);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(CoreIpc.ACTION_CORE_STATE_CHANGED);
+        filter.addAction(CoreIpc.ACTION_NATIVE_AGENT_STATE);
+        filter.addAction(CoreIpc.ACTION_ACTIVE_AGENTS_CHANGED);
+        filter.addAction(CoreIpc.ACTION_NETWORK_RECOVERED);
+        filter.addAction(CoreIpc.ACTION_OPEN_EXTERNAL_URL);
+        filter.addAction(VoiceForegroundService.ACTION_VOICE_STATE_CHANGED);
+        CoreIpc.registerInternalReceiver(this, coreIpcReceiver, filter);
+    }
+
+    private void unregisterCoreIpcReceiver() {
+        BroadcastReceiver receiver = coreIpcReceiver;
+        coreIpcReceiver = null;
+        if (receiver != null) {
+            try {
+                unregisterReceiver(receiver);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -532,6 +672,7 @@ public class MainActivity extends Activity
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         splash.showLoading();
         pendingManualRestart = true;
+        CoreRuntimeState.resetForRestart();
         CoreServiceLauncher.stop(this);
         try {
             java.io.File marker = new java.io.File(runtimeManager.getRuntimeDir(), com.agy.runtime.RuntimePaths.RUNTIME_MARKER);
@@ -562,6 +703,7 @@ public class MainActivity extends Activity
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         splash.showLoading();
         pendingManualRestart = true;
+        CoreRuntimeState.resetForRestart();
         CoreServiceLauncher.stop(this);
         handler.postDelayed(new Runnable() {
             @Override
@@ -1056,10 +1198,11 @@ public class MainActivity extends Activity
         activityResumed = false;
         uiReady = false;
         CoreRuntimeState.removeStateListener(coreStateListener);
-        NativeAgentStateObserver.setActiveStateListener(null);
+        unregisterCoreIpcReceiver();
         com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
-        handler.removeCallbacks(idleBackgroundPauseTask);
+        handler.removeCallbacks(backgroundTrimTask);
+        handler.removeCallbacks(backgroundUiReclaimTask);
         handler.removeCallbacks(splashDeadlineTask);
         handler.removeCallbacks(splashWatchdog);
         dismissLocalPreview();
@@ -1068,7 +1211,7 @@ public class MainActivity extends Activity
             voiceDictation = null;
         }
         if (activeActivity == this) {
-            com.agy.core.CoreIdleController.getShared().setUiForeground(false);
+            CoreIpc.sendUiForeground(this, false);
             VoiceForegroundService.setStateListener(null);
             activeActivity = null;
             com.agy.ui.download.FileDownloader.clearPendingTask();
@@ -1108,6 +1251,9 @@ public class MainActivity extends Activity
             destroyWebViewInstance(webViewHost.getWebView());
         }
         super.onDestroy();
+        if (reclaimingForBackground && !isChangingConfigurations()) {
+            scheduleUiProcessExitIfIdle(getApplicationContext());
+        }
     }
 
     @Override
@@ -1183,10 +1329,7 @@ public class MainActivity extends Activity
         if (frameRateController != null) {
             frameRateController.stop();
         }
-        CoreProcessSupervisor.setCoreBackgroundPriority(true);
-        com.agy.core.CoreIdleController.getShared().setUiForeground(false);
-        com.agy.core.WakeLockHolder.getShared()
-                .renewLease(this, com.agy.core.WakeLockHolder.PAUSE_GRACE_LEASE_MS);
+        CoreIpc.sendUiForeground(this, false);
         AgentNotifications.setForegroundState(false);
         if (awaitingStorageSettingsReturn) {
             awaitingStorageSettingsReturn = false;
@@ -1194,10 +1337,18 @@ public class MainActivity extends Activity
         CoreRuntimeState.removeStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
-        handler.removeCallbacks(idleBackgroundPauseTask);
         handler.removeCallbacks(splashDeadlineTask);
-        if (webViewHost != null && shouldKeepWebViewAlive()) {
-            AppLifecycle.setRendererPriority(webViewHost.getWebView(), true);
+        if (webViewHost != null) {
+            WebView wv = webViewHost.getWebView();
+            if (wv != null && !webViewPaused) {
+                try {
+                    wv.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('agy:memory-trim',{detail:{reason:'bg'}}));",
+                            null);
+                } catch (Throwable ignored) {
+                }
+            }
+            AppLifecycle.setRendererPriority(wv, shouldKeepWebViewAlive());
         }
         logStartup("onPause paused=" + webViewPaused);
         super.onPause();
@@ -1213,22 +1364,36 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
+            webViewHost.clearAssetCache();
+            webViewHost.freeMemory();
+        }
+        if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
+            handler.removeCallbacks(backgroundTrimTask);
+            handler.postDelayed(backgroundTrimTask, UiReclaimPolicy.BG_TRIM_DELAY_MS);
+            long reclaimMs = UiReclaimPolicy.getTimeoutMs(this);
+            if (reclaimMs > 0L) {
+                handler.removeCallbacks(backgroundUiReclaimTask);
+                handler.postDelayed(backgroundUiReclaimTask, reclaimMs);
+            }
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        cancelPendingUiProcessExit();
+        reclaimingForBackground = false;
         activityResumed = true;
         activeActivity = this;
-        CoreProcessSupervisor.setCoreBackgroundPriority(false);
+        CoreIpc.sendUiForeground(this, true);
+        CoreIpc.requestStateSync(this);
         if (frameRateController != null) {
             frameRateController.start();
         }
-        com.agy.core.CoreIdleController.getShared().setUiForeground(true);
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
-        handler.removeCallbacks(idleBackgroundPauseTask);
+        handler.removeCallbacks(backgroundTrimTask);
+        handler.removeCallbacks(backgroundUiReclaimTask);
         if (webViewHost != null) {
             WebView wv = webViewHost.getWebView();
             AppLifecycle.setRendererPriority(wv, true);
@@ -1242,7 +1407,7 @@ public class MainActivity extends Activity
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
-        com.agy.oauth.QuotaResetNotifier.checkAndNotify(this);
+        CoreIpc.sendCheckQuotaResets(this);
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);

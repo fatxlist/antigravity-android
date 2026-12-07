@@ -171,6 +171,10 @@ public final class OpenUrlWatcher {
     }
 
     private void openUrl(final String url) {
+        if (CoreIdleController.getShared().isUiForeground()) {
+            CoreIpc.broadcastOpenExternalUrl(appContext, url);
+            return;
+        }
         mainHandler.post(new Runnable() {
             @Override
             public void run() {

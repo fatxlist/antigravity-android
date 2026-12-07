@@ -392,7 +392,7 @@ fn resolve_packages(
     let mut done = HashSet::new();
     let mut doing = HashSet::new();
     let mut order = Vec::new();
-    let vc_re = Regex::new(r"^([^\s(\[:]+)(?:\s*\(([^)]+)\))?").unwrap();
+    let vc_re = Regex::new(r"^([^ \t\r\n(\[:]+)(?:[ \t\r\n]*\(([^)]+)\))?").unwrap();
 
     fn choose_dep<'a>(
         term: &str,

@@ -128,6 +128,15 @@ public final class VoiceForegroundService extends Service {
         return muted;
     }
 
+    /** Mirrors {@code :core} voice service state into the UI process without invoking IPC. */
+    public static void syncClientState(boolean isActive, boolean isMuted) {
+        active = isActive;
+        muted = isMuted;
+        if (!isActive) {
+            currentStatusText = "";
+        }
+    }
+
     public static void start(Context context) {
         start(context, null, true);
     }

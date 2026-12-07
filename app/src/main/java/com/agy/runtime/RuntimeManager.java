@@ -25,7 +25,6 @@ public final class RuntimeManager {
     private static volatile Boolean cachedNativeLseSupported;
 
     private final Context appContext;
-    private final String csrfToken;
     private final RuntimePaths paths;
     private final NetworkMonitorHolder network;
     /** Guards against starting the background env install more than once. */
@@ -33,7 +32,6 @@ public final class RuntimeManager {
 
     public RuntimeManager(Context context) {
         this.appContext = context.getApplicationContext();
-        this.csrfToken = CoreRuntimeState.getOrCreateCsrfToken();
         this.paths = new RuntimePaths(context);
         this.network = new NetworkMonitorHolder(context);
     }
@@ -47,7 +45,7 @@ public final class RuntimeManager {
     }
 
     public String getCsrfToken() {
-        return csrfToken;
+        return CoreRuntimeState.getOrCreateCsrfToken();
     }
 
     public File getRuntimeDir() {
@@ -135,7 +133,7 @@ public final class RuntimeManager {
         cmd.add("--https_server_port");
         cmd.add(String.valueOf(getHttpsPort()));
         cmd.add("--csrf_token");
-        cmd.add(csrfToken);
+        cmd.add(getCsrfToken());
         // Stable across builds: HOME/.gemini/<APP_DATA_DIR_NAME>.
         cmd.add("--app_data_dir");
         cmd.add(RuntimePaths.APP_DATA_DIR_NAME);

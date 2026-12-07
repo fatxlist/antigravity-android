@@ -60,6 +60,7 @@
     <uses-permission android:name="com.agy.permission.INTERNAL_BROADCAST" />
 
     <application
+        android:name="com.agy.AgyApplication"
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:extractNativeLibs="true"
@@ -173,6 +174,7 @@
 
         <receiver
             android:name="com.agy.runtime.TorchReceiver"
+            android:process=":core"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.agy.ACTION_TORCH" />
@@ -181,10 +183,12 @@
 
         <receiver
             android:name="com.agy.core.ApprovalActionReceiver"
+            android:process=":core"
             android:exported="false" />
 
         <receiver
             android:name="com.agy.core.DaemonAlarmReceiver"
+            android:process=":core"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.agy.action.DAEMON_WAKEUP" />
@@ -193,10 +197,12 @@
 
         <receiver
             android:name="com.agy.oauth.QuotaResetAlarmReceiver"
+            android:process=":core"
             android:exported="false" />
 
         <receiver
             android:name="com.agy.core.BootCompletedReceiver"
+            android:process=":core"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -206,11 +212,13 @@
 
         <service
             android:name="com.agy.core.CoreServerService"
+            android:process=":core"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <service
             android:name="com.agy.core.VoiceForegroundService"
+            android:process=":core"
             android:exported="false"
             android:foregroundServiceType="microphone" />
 

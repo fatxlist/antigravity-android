@@ -36,11 +36,74 @@ public final class CoreRuntimeState {
         }
     }
 
+    /** Adopts a UI-seeded CSRF token if no session token has been assigned yet. */
+    public static String adoptSeedCsrfToken(String candidate) {
+        if (isValidCsrfSeed(candidate)) {
+            synchronized (CSRF_LOCK) {
+                if (csrfToken == null || csrfToken.isEmpty()) {
+                    csrfToken = candidate.trim();
+                    return csrfToken;
+                }
+            }
+        }
+        return getOrCreateCsrfToken();
+    }
+
+    private static boolean isValidCsrfSeed(String candidate) {
+        if (candidate == null) {
+            return false;
+        }
+        String s = candidate.trim();
+        if (s.length() < 16 || s.length() > 128) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c >= 0x7f) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Clears the session CSRF token so a subsequent service lifecycle rotates it. */
     public static void resetCsrfToken() {
         synchronized (CSRF_LOCK) {
             csrfToken = null;
         }
+    }
+
+    /** Resets mirrored runtime state before a user-triggered core restart. */
+    public static void resetForRestart() {
+        serverUrl = null;
+        lastError = null;
+        restarting = false;
+        serviceActive = false;
+        idleStopping = false;
+        corePid = -1;
+        resetCsrfToken();
+    }
+
+    /** Applies a cross-process state snapshot from {@code :core} and notifies local listeners. */
+    public static void applyIpcSnapshot(String nextServerUrl, int nextHttpsPort,
+                                        String nextCsrfToken, int nextCorePid,
+                                        String nextLastError, boolean nextRestarting,
+                                        int nextReadyGeneration, boolean nextServiceActive,
+                                        boolean nextIdleStopping) {
+        serverUrl = nextServerUrl;
+        if (nextHttpsPort > 0) {
+            httpsPort = nextHttpsPort;
+        }
+        synchronized (CSRF_LOCK) {
+            csrfToken = nextCsrfToken;
+        }
+        corePid = nextCorePid;
+        lastError = nextLastError;
+        restarting = nextRestarting;
+        readyGeneration = nextReadyGeneration;
+        serviceActive = nextServiceActive;
+        idleStopping = nextIdleStopping;
+        notifyStateChanged();
     }
 
     /** Fail-closed startup error, surfaced to the UI instead of a hung splash. */

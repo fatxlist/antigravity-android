@@ -14,7 +14,7 @@ import android.webkit.WebView;
 import java.lang.reflect.Method;
 
 /**
- * Dynamically scales the window/WebView frame-rate hint between 120/60/30 Hz
+ * Dynamically scales the window/WebView frame-rate hint between 20 and 120 Hz
  * based on user touch/fling activity and device thermal status (Pixel 10 OLED).
  */
 public final class AdaptiveFrameRateController {
@@ -49,21 +49,21 @@ public final class AdaptiveFrameRateController {
         };
     }
 
-    /** Pure-JVM testable frame-rate policy: 0f lets Android 16 LTPO scale 1-120Hz freely when cool. */
+    /** Pure-JVM testable frame-rate policy: 0f lets Android 16 LTPO scale up to 120Hz on touch; 20f when idle. */
     public static float computeTargetFrameRate(boolean touchingOrFlinging, int thermalStatus) {
         if (thermalStatus >= 3) {
-            return 30f;
+            return touchingOrFlinging ? 30f : 20f;
         }
         if (thermalStatus == 2) {
-            return touchingOrFlinging ? 60f : 30f;
+            return touchingOrFlinging ? 60f : 20f;
         }
-        return 0f;
+        return touchingOrFlinging ? 0f : 20f;
     }
 
     public void setWebView(WebView webView) {
         this.webView = webView;
         if (webView != null && lastAppliedFps >= 0f) {
-            applyFrameRateToWebView(webView, lastAppliedFps);
+            applyFrameRateToView(webView, lastAppliedFps);
         }
     }
 
@@ -132,9 +132,6 @@ public final class AdaptiveFrameRateController {
     }
 
     public void onUserInteraction(boolean isActionUpOrCancel) {
-        if (thermalStatus < 2) {
-            return;
-        }
         if (!touchingOrFlinging) {
             touchingOrFlinging = true;
             applyIfChanged();
@@ -147,7 +144,7 @@ public final class AdaptiveFrameRateController {
         }
     }
 
-    private void applyFrameRateToWebView(WebView view, float target) {
+    private void applyFrameRateToView(View view, float target) {
         if (SET_REQUESTED_FRAME_RATE != null && view != null) {
             try {
                 float viewHint = (target == 0f) ? FRAME_RATE_CATEGORY_DEFAULT : target;
@@ -163,8 +160,9 @@ public final class AdaptiveFrameRateController {
             return;
         }
         lastAppliedFps = target;
-        applyFrameRateToWebView(webView, target);
-        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        applyFrameRateToView(webView, target);
+        if ((SET_REQUESTED_FRAME_RATE == null || thermalStatus >= 2)
+                && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 Window window = activity.getWindow();
                 if (window != null) {

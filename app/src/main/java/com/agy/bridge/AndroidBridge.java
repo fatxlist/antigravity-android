@@ -377,27 +377,8 @@ public final class AndroidBridge {
             lastWebNotifyKey = dedupeKey;
             lastWebNotifyAtMs = now;
         }
-        if (!isActionableWebAlert(cleanTitle, cleanBody, safeTag)) {
-            String convId = extractUuidFromText(tag);
-            if (!AgentNotifications.tryClaimCompletionSlot(convId, now)) {
-                return true;
-            }
-        }
-        try {
-            JSONObject payload = new JSONObject();
-            payload.put("action", "post");
-            payload.put("tag", safeTag);
-            payload.put("title", cleanTitle);
-            payload.put("message", cleanBody);
-            payload.put("channel", silent
-                    ? NotificationHandler.CHANNEL_SUBAGENTS
-                    : NotificationHandler.CHANNEL_ALERTS);
-            payload.put("only_alert_once", true);
-            JSONObject resp = getNotificationHandler().handle(payload);
-            return resp != null && resp.optBoolean("ok", false);
-        } catch (Exception ignored) {
-            return false;
-        }
+        com.agy.core.CoreIpc.sendWebNotification(appContext, cleanTitle, cleanBody, safeTag, silent);
+        return true;
     }
 
     private static boolean isActionableWebAlert(String title, String body, String tag) {
@@ -645,8 +626,7 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token) || conversationId == null) {
             return;
         }
-        NativeAgentStateObserver.onUiState(conversationId, status, fullyIdle);
-        getAgentNotifications().observe(conversationId, status, fullyIdle, stage);
+        com.agy.core.CoreIpc.sendAgentState(appContext, conversationId, status, fullyIdle, stage);
     }
 
     /** Caches conversation summary titles for background completion notifications. */
@@ -655,7 +635,7 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return;
         }
-        AgentNotifications.rememberTitle(conversationId, summary);
+        com.agy.core.CoreIpc.sendConversationSummary(appContext, conversationId, summary);
     }
 
     /** Tracks the currently open conversation ID to suppress redundant heads-up alerts. */
@@ -665,6 +645,7 @@ public final class AndroidBridge {
             return;
         }
         AgentNotifications.setVisibleConversation(conversationId);
+        com.agy.core.CoreIpc.sendVisibleConversation(appContext, conversationId);
     }
 
     /** Synchronous check for sidebar reconciliation after WebView resume/reload. */
@@ -927,9 +908,8 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return;
         }
-        com.agy.core.CoreIdleController.getShared().noteActivity("js_wake_lease");
-        com.agy.core.WakeLockHolder.getShared().renewLeaseThrottled(appContext,
-                durationMs > 0 ? durationMs : com.agy.core.WakeLockHolder.ACTIVITY_LEASE_MS, 5_000L);
+        long dur = durationMs > 0 ? durationMs : com.agy.core.WakeLockHolder.ACTIVITY_LEASE_MS;
+        com.agy.core.CoreIpc.sendWakeLease(appContext, dur);
     }
 
     @JavascriptInterface
@@ -937,8 +917,7 @@ public final class AndroidBridge {
         if (!matchesNativeBridgeToken(token)) {
             return;
         }
-        com.agy.core.CoreIdleController.getShared().setJsAgentActive(active);
-        com.agy.core.WakeLockHolder.getShared().setTagHeld(appContext, "js_agent_turn", active);
+        com.agy.core.CoreIpc.sendJsAgentActive(appContext, active);
     }
 
     @JavascriptInterface
@@ -955,8 +934,24 @@ public final class AndroidBridge {
             return -1L;
         }
         long saved = com.agy.core.CoreIdlePolicy.setIdleTimeoutMs(appContext, timeoutMs);
-        com.agy.core.CoreIdleController.getShared().onTimeoutSettingChanged(saved);
+        com.agy.core.CoreIpc.sendIdleTimeoutChanged(appContext, saved);
         return saved;
+    }
+
+    @JavascriptInterface
+    public long getUiReclaimTimeoutMs(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return -1L;
+        }
+        return com.agy.ui.lifecycle.UiReclaimPolicy.getTimeoutMs(appContext);
+    }
+
+    @JavascriptInterface
+    public long setUiReclaimTimeoutMs(String token, long timeoutMs) {
+        if (!matchesNativeBridgeToken(token)) {
+            return -1L;
+        }
+        return com.agy.ui.lifecycle.UiReclaimPolicy.setTimeoutMs(appContext, timeoutMs);
     }
 
     @JavascriptInterface

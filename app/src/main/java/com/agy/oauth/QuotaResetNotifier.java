@@ -36,6 +36,11 @@ public final class QuotaResetNotifier {
         if (context == null) {
             return true;
         }
+        if (com.agy.core.CorePrefsStore.hasKey(
+                context, com.agy.core.CorePrefsStore.KEY_QUOTA_RESET_NOTIFY_ENABLED)) {
+            return com.agy.core.CorePrefsStore.getBoolean(
+                    context, com.agy.core.CorePrefsStore.KEY_QUOTA_RESET_NOTIFY_ENABLED, true);
+        }
         return context.getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getBoolean(KEY_ENABLED, true);
@@ -46,6 +51,8 @@ public final class QuotaResetNotifier {
             return enabled;
         }
         Context appCtx = context.getApplicationContext();
+        com.agy.core.CorePrefsStore.putBoolean(
+                appCtx, com.agy.core.CorePrefsStore.KEY_QUOTA_RESET_NOTIFY_ENABLED, enabled);
         appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_ENABLED, enabled)

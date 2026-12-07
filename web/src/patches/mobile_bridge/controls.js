@@ -211,6 +211,10 @@ function syncDrawerState() {
   if (idleStopSelect && typeof getCoreIdleStopTimeoutMs === 'function') {
     idleStopSelect.value = String(getCoreIdleStopTimeoutMs());
   }
+  var uiReclaimSelect = doc.getElementById('ag-mb-select-ui-reclaim');
+  if (uiReclaimSelect && typeof getUiReclaimTimeoutMs === 'function') {
+    uiReclaimSelect.value = String(getUiReclaimTimeoutMs());
+  }
   var shareBtn = doc.getElementById('ag-mb-drawer-share');
   if (shareBtn) {
     if (state.pendingShare && state.pendingShare.formatted) {
@@ -470,6 +474,54 @@ function buildAndroidToolsCard(onActionDone) {
   idleRow.appendChild(idleText);
   idleRow.appendChild(idleSelect);
   card.appendChild(idleRow);
+
+  // Background UI Reclaim
+  var uiReclaimRow = doc.createElement('div');
+  uiReclaimRow.className = 'ag-mb-row';
+  var uiReclaimText = doc.createElement('div');
+  uiReclaimText.className = 'ag-mb-row-label';
+  var uiReclaimTitle = doc.createElement('span');
+  uiReclaimTitle.className = 'ag-mb-row-title';
+  uiReclaimTitle.textContent = 'Background UI Reclaim';
+  var uiReclaimSub = doc.createElement('span');
+  uiReclaimSub.className = 'ag-mb-row-sub';
+  uiReclaimSub.textContent = 'Unload WebView in background (:core stays alive)';
+  uiReclaimText.appendChild(uiReclaimTitle);
+  uiReclaimText.appendChild(uiReclaimSub);
+  var uiReclaimSelect = doc.createElement('select');
+  uiReclaimSelect.id = 'ag-mb-select-ui-reclaim';
+  uiReclaimSelect.className = 'ag-mb-select';
+  uiReclaimSelect.setAttribute('aria-label', 'Background UI Reclaim Timeout');
+  [
+    ['0', 'Off'],
+    ['60000', '1 min'],
+    ['180000', '3 min'],
+    ['300000', '5 min'],
+    ['900000', '15 min']
+  ].forEach(function (pair) {
+    var opt = doc.createElement('option');
+    opt.value = pair[0];
+    opt.textContent = pair[1];
+    uiReclaimSelect.appendChild(opt);
+  });
+  uiReclaimSelect.value = String(getUiReclaimTimeoutMs());
+  uiReclaimSelect.addEventListener('change', function () {
+    var ms = Number(uiReclaimSelect.value);
+    var saved = setUiReclaimTimeoutMs(ms);
+    uiReclaimSelect.value = String(saved);
+    if (saved <= 0) {
+      showBridgeToast('Background UI reclaim disabled');
+    } else {
+      var selectedOpt = uiReclaimSelect.options && uiReclaimSelect.selectedIndex >= 0
+        ? uiReclaimSelect.options[uiReclaimSelect.selectedIndex]
+        : null;
+      var label = selectedOpt ? selectedOpt.textContent : (Math.round(saved / 60000) + ' min');
+      showBridgeToast('Background UI reclaim after ' + label);
+    }
+  });
+  uiReclaimRow.appendChild(uiReclaimText);
+  uiReclaimRow.appendChild(uiReclaimSelect);
+  card.appendChild(uiReclaimRow);
 
   // Localhost Preview
   var previewRow = doc.createElement('div');

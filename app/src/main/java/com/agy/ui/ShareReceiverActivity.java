@@ -8,6 +8,8 @@ import android.util.Log;
 import com.agy.ui.extra.SharePayloadExtractor;
 import com.agy.util.HostActivityResolver;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * Dedicated exported Share Sheet target (ACTION_SEND / ACTION_SEND_MULTIPLE).
  * Extracts shared text/subject/files into cacheDir/shared/ while URI permissions
@@ -17,10 +19,17 @@ import com.agy.util.HostActivityResolver;
 public final class ShareReceiverActivity extends Activity {
 
     private static final String TAG = "ShareReceiverActivity";
+    private static final AtomicInteger ACTIVE_COUNT = new AtomicInteger(0);
+
+    public static boolean isActive() {
+        return ACTIVE_COUNT.get() > 0;
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ACTIVE_COUNT.incrementAndGet();
+        MainActivity.cancelPendingUiProcessExit();
 
         final Intent incoming = getIntent();
         if (!SharePayloadExtractor.isShareIntent(incoming)) {
@@ -77,6 +86,12 @@ public final class ShareReceiverActivity extends Activity {
             }
         }
         finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ACTIVE_COUNT.decrementAndGet();
+        super.onDestroy();
     }
 
     private Class<?> resolveHostActivityClass() {
