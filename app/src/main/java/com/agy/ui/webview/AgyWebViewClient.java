@@ -184,10 +184,14 @@ public final class AgyWebViewClient extends WebViewClient {
         if (request == null || request.getUrl() == null) {
             return null;
         }
-        WebResourceResponse asset = assetServer.intercept(context, request.getUrl(), request.getMethod(),
+        Uri url = request.getUrl();
+        WebResourceResponse asset = assetServer.intercept(context, url, request.getMethod(),
                 bridge.getEnginePort());
         if (asset != null) {
             return asset;
+        }
+        if (!"http".equalsIgnoreCase(url.getScheme())) {
+            return null;
         }
         return sidecarProxy.intercept(request, bridge.getEnginePort());
     }

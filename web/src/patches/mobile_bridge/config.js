@@ -199,19 +199,6 @@ function setOledBlackState(enabled) {
   return next;
 }
 
-function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) !== 'false';
-}
-
-function setReduceAnimationsState(enabled) {
-  var next = !!enabled;
-  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
-  if (typeof global.__agSetReduceAnimations === 'function') {
-    global.__agSetReduceAnimations(next);
-  }
-  return next;
-}
-
 function getCoreIdleStopTimeoutMs() {
   var android = getAndroid();
   try {
@@ -293,19 +280,6 @@ function setSidecarsEnabledState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setSidecarsEnabled failed:', e); } catch (_) {}
-  }
-  return next;
-}
-
-function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) !== 'false';
-}
-
-function setReduceAnimationsState(enabled) {
-  var next = !!enabled;
-  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
-  if (typeof global.__agSetReduceAnimations === 'function') {
-    global.__agSetReduceAnimations(next);
   }
   return next;
 }

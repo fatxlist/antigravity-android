@@ -686,6 +686,16 @@ final class CoreLifecycleTests {
             check("CorePrefsStore removes finished timestamp",
                     com.agy.core.CorePrefsStore.getFinishedTimestamp(prefsFile, "conv-1") == 0L);
 
+            // External file update invalidates CorePrefsStore snapshot cache.
+            com.agy.util.AtomicFileWriter.writePrivateText(prefsFile, "{\"idle_ms\":240000,\"ext_flag\":true}\n");
+            check("CorePrefsStore invalidates cache on external write",
+                    Long.valueOf(240_000L).equals(com.agy.core.CorePrefsStore.getOptionalLong(prefsFile, "idle_ms"))
+                            && Boolean.TRUE.equals(com.agy.core.CorePrefsStore.getOptionalBoolean(prefsFile, "ext_flag")));
+
+            check("AdaptiveFrameRateController agentStreaming=60Hz",
+                    com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, true, 0) == 60f
+                            && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, 0) == 20f);
+
             com.agy.core.CoreRuntimeState.resetCsrfToken();
             String seeded = com.agy.core.CoreRuntimeState.adoptSeedCsrfToken("seed-csrf-token-123");
             checkEquals("adoptSeedCsrfToken adopts seed", "seed-csrf-token-123", seeded);

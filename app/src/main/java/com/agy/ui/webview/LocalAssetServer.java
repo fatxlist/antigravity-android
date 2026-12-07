@@ -2,6 +2,9 @@ package com.agy.ui.webview;
 
 import android.content.Context;
 import android.net.Uri;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 import android.webkit.WebResourceResponse;
 
@@ -32,9 +35,9 @@ public final class LocalAssetServer {
     private static final int MIN_BUF_BYTES = 4 * 1024;
     private static final int MAX_BUF_BYTES = 128 * 1024;
 
-    public static final int MAX_CACHED_ENTRIES = 32;
-    public static final int MAX_CACHED_FILE_BYTES = 512 * 1024;
-    public static final long MAX_CACHE_TOTAL_BYTES = 4L * 1024L * 1024L;
+    public static final int MAX_CACHED_ENTRIES = 48;
+    public static final int MAX_CACHED_FILE_BYTES = 2 * 1024 * 1024;
+    public static final long MAX_CACHE_TOTAL_BYTES = 16L * 1024L * 1024L;
     private static final int MAX_PATH_CACHE_ENTRIES = 256;
 
     /** Result of resolving a request path against the web root. */
@@ -224,14 +227,15 @@ public final class LocalAssetServer {
             }
         }
         File target = new File(canonicalTarget);
-        if (!target.isFile() || !target.canRead()) {
+        long[] meta = statRegularFile(target);
+        if (meta == null) {
             synchronized (cacheLock) {
                 pathCache.remove(pathKey);
             }
             return null;
         }
-        long len = target.length();
-        long mtime = target.lastModified();
+        long len = meta[0];
+        long mtime = meta[1];
         String mime = MimeTypes.getMimeType(target.getName());
         String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
 
@@ -272,6 +276,22 @@ public final class LocalAssetServer {
             cacheTotalBytes += bytes.length;
         }
         return new ResolvedAsset(mime, encoding, len, mtime, bytes, null, false);
+    }
+
+    private static long[] statRegularFile(File target) {
+        try {
+            StructStat st = Os.stat(target.getPath());
+            if (st != null && OsConstants.S_ISREG(st.st_mode)) {
+                return new long[]{st.st_size, st.st_mtime * 1000L};
+            }
+            return null;
+        } catch (Throwable ignored) {
+            // Pure-JVM unit tests lack android.system.Os.
+            if (!target.isFile() || !target.canRead()) {
+                return null;
+            }
+            return new long[]{target.length(), target.lastModified()};
+        }
     }
 
     public int cachedEntryCount() {

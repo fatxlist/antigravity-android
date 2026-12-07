@@ -2820,5 +2820,15 @@ function createMockDom() {
   assert.equal(wasFinishedCalls, 0, 'status=2 must not invoke sync wasAgentRecentlyFinished JNI');
   assert.equal(agentStateCalls.length, 1, 'duplicate onAgentState payload must be deduplicated');
 
+  const mainGenPath = path.join(GEN_DIR, 'main.js');
+  if (fs.existsSync(mainGenPath)) {
+    const mainGen = fs.readFileSync(mainGenPath, 'utf8');
+    for (const marker of ['__agProtoReg', '_agLoadVendor', '_agNoAnim', '_agTokLru', '_agSkipOverlayScrollbar', '_agSlugs']) {
+      assert.ok(mainGen.includes(marker), `generated/main.js missing optimization marker: ${marker}`);
+    }
+    assert.ok(fs.existsSync(path.join(GEN_DIR, 'vendor', 'elk.js')), 'vendor/elk.js must be extracted');
+    assert.ok(fs.existsSync(path.join(GEN_DIR, 'vendor', 'katex.js')), 'vendor/katex.js must be extracted');
+  }
+
   console.log('test wave 1 web OOM & OLED guards: OK');
 }

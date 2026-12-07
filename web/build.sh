@@ -43,9 +43,10 @@ if [ "${AGY_REUSE_MAIN_CHUNKS:-0}" = "1" ] && [ -d "$GEN_DIR/main" ]; then
             break
         fi
     done
-    if [ "$ALL_CHUNKS_OK" = "1" ]; then
+    if [ "$ALL_CHUNKS_OK" = "1" ] && [ -s "$GEN_DIR/vendor/elk.js" ] && [ -s "$GEN_DIR/vendor/katex.js" ]; then
         REUSED_MAIN_DIR="$(mktemp -d "$TMP_DIR/agy-reused-main.XXXXXX")"
         mv "$GEN_DIR/main" "$REUSED_MAIN_DIR/main"
+        mv "$GEN_DIR/vendor" "$REUSED_MAIN_DIR/vendor"
         [ -s "$GEN_DIR/main.js" ] && mv "$GEN_DIR/main.js" "$REUSED_MAIN_DIR/main.js"
         echo "web: reusing cached generated/main/ (AGY_REUSE_MAIN_CHUNKS=1)"
     fi
@@ -174,6 +175,7 @@ MAIN_CHUNKS=12
 MAIN_SPLIT_DIR="$GEN_DIR/main"
 if [ -n "$REUSED_MAIN_DIR" ] && [ -d "$REUSED_MAIN_DIR/main" ]; then
     mv "$REUSED_MAIN_DIR/main" "$MAIN_SPLIT_DIR"
+    [ -d "$REUSED_MAIN_DIR/vendor" ] && mv "$REUSED_MAIN_DIR/vendor" "$GEN_DIR/vendor"
     [ -s "$REUSED_MAIN_DIR/main.js" ] && mv "$REUSED_MAIN_DIR/main.js" "$GEN_DIR/main.js"
 else
     # Patch only a staged copy: never dirty the checked-in upstream main.js.
@@ -227,6 +229,11 @@ if command -v node >/dev/null 2>&1; then
             [ -f "$chunk" ] || die "missing main chunk: $chunk"
             CHECK_FILES+=("$chunk")
         done
+        if [ -d "$GEN_DIR/vendor" ]; then
+            for vfile in "$GEN_DIR"/vendor/*.js; do
+                [ -f "$vfile" ] && CHECK_FILES+=("$vfile")
+            done
+        fi
     fi
     node -e '
 const fs = require("fs"), path = require("path"), vm = require("vm");

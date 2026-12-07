@@ -55,6 +55,7 @@ case ",${GODEBUG:-}," in
         fi
         ;;
 esac
+unset GOMAXPROCS GOGC GOMEMLIMIT MALLOC_ARENA_MAX GLIBC_TUNABLES 2>/dev/null || true
 # CPU & toolchain compatibility: baseline ARMv8.0-A with dynamic outline atomics
 export CFLAGS="-march=armv8-a -moutline-atomics ${CFLAGS:-}"
 export CXXFLAGS="-march=armv8-a -moutline-atomics ${CXXFLAGS:-}"

@@ -24,6 +24,8 @@ public final class CoreInstaller {
     private static final String TAG = "CoreInstaller";
     private static final String OVERLAY_VERSION_MARKER = ".agy-overlay-ver";
     private static final Object INSTALL_LOCK = new Object();
+    private static volatile String cachedAssetManifestHash;
+    private static volatile long cachedLastUpdateTime = -1L;
 
     private CoreInstaller() {
     }
@@ -229,7 +231,7 @@ public final class CoreInstaller {
         // Always ensure fallback shells, open-url shims, and (when installed) Bionic
         // bridges are present without running duplicate passes on warm launches.
         if (envInstalled) {
-            ShellBridgeInstaller.install(rm);
+            ShellBridgeInstaller.installIfStale(rm);
         } else {
             ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);
             ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx);
@@ -358,11 +360,34 @@ public final class CoreInstaller {
     }
 
     private static String getAssetManifestHash(Context ctx) {
+        String cached = cachedAssetManifestHash;
+        if (cached != null && !cached.isEmpty()) {
+            return cached;
+        }
         try (java.io.InputStream in = ctx.getAssets().open(RuntimePaths.MANIFEST_ASSET)) {
-            return com.agy.util.Sha256.of(in);
+            String hash = com.agy.util.Sha256.of(in);
+            if (hash != null && !hash.isEmpty()) {
+                cachedAssetManifestHash = hash;
+            }
+            return hash;
         } catch (Exception e) {
             Log.w(TAG, "cannot hash asset manifest: " + e.getMessage());
             return "";
+        }
+    }
+
+    private static long getLastUpdateTime(Context ctx) {
+        long cached = cachedLastUpdateTime;
+        if (cached >= 0L) {
+            return cached;
+        }
+        try {
+            long t = ctx.getPackageManager()
+                    .getPackageInfo(ctx.getPackageName(), 0).lastUpdateTime;
+            cachedLastUpdateTime = t;
+            return t;
+        } catch (Exception ignored) {
+            return -1L;
         }
     }
 
@@ -374,14 +399,10 @@ public final class CoreInstaller {
         if (!marker.isFile() || !new File(rm.getWebDir(), "generated/main/main-00.js").isFile()) {
             return false;
         }
-        try {
-            long lastUpdate = rm.appContext().getPackageManager()
-                    .getPackageInfo(rm.appContext().getPackageName(), 0).lastUpdateTime;
-            if (marker.lastModified() < lastUpdate) {
-                Log.i(TAG, "APK updated; refreshing assets/web");
-                return false;
-            }
-        } catch (Exception ignored) {
+        long lastUpdate = getLastUpdateTime(rm.appContext());
+        if (lastUpdate >= 0L && marker.lastModified() < lastUpdate) {
+            Log.i(TAG, "APK updated; refreshing assets/web");
+            return false;
         }
         return true;
     }
@@ -410,8 +431,14 @@ public final class CoreInstaller {
         if (filesDir == null || dir == null) {
             return;
         }
+        String filesPath = filesDir.getCanonicalPath();
+        String geminiPath = new File(filesDir, RuntimePaths.GEMINI_DIR).getCanonicalPath();
+        wipeDirectoryRecursive(filesPath, geminiPath, dir);
+    }
+
+    private static void wipeDirectoryRecursive(String filesPath, String geminiPath, File dir) throws IOException {
         boolean symlink = isSymlink(dir);
-        assertSafeToWipe(filesDir, dir, symlink);
+        assertSafeToWipe(filesPath, geminiPath, dir, symlink);
         if (symlink) {
             if (!dir.delete()) {
                 throw new IOException("cannot delete " + dir);
@@ -425,7 +452,7 @@ public final class CoreInstaller {
             File[] children = dir.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    wipeDirectory(filesDir, child);
+                    wipeDirectoryRecursive(filesPath, geminiPath, child);
                 }
             }
         }
@@ -464,9 +491,7 @@ public final class CoreInstaller {
      * files dir itself, the {@code $HOME/.gemini} user data, any ancestor of it,
      * and anything outside {@code getFilesDir()}.
      */
-    private static void assertSafeToWipe(File filesDir, File dir, boolean isSymlink) throws IOException {
-        String filesPath = filesDir.getCanonicalPath();
-        String geminiPath = new File(filesDir, RuntimePaths.GEMINI_DIR).getCanonicalPath();
+    private static void assertSafeToWipe(String filesPath, String geminiPath, File dir, boolean isSymlink) throws IOException {
         String target;
         if (isSymlink) {
             File parent = dir.getParentFile();

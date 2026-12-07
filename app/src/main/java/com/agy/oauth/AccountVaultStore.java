@@ -105,10 +105,25 @@ public final class AccountVaultStore {
         return new File(new File(context.getFilesDir(), OAuthConstants.TOKEN_DIR), VAULT_FILE);
     }
 
+    private static final java.util.concurrent.ExecutorService QUOTA_SCHED_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "AgyQuotaSched");
+                t.setDaemon(true);
+                return t;
+            });
+
+    private static void scheduleNextAsync(final Context context) {
+        if (context == null) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        QUOTA_SCHED_EXECUTOR.execute(() -> QuotaResetNotifier.scheduleNext(appCtx));
+    }
+
     /** Captures the active token (if valid) + profile metadata and returns public account list JSON. */
     public static String syncCurrentAccount(Context context, String profileJson) {
         String res = syncCurrentAccount(OAuthTokenStore.tokenFile(context), vaultFile(context), profileJson);
-        QuotaResetNotifier.scheduleNext(context);
+        scheduleNextAsync(context);
         return res;
     }
 
@@ -119,7 +134,10 @@ public final class AccountVaultStore {
                 if (vaultLock == null) {
                     // no-op: satisfies -Xlint:try
                 }
-                syncCurrentAccountLocked(tokenFile, vaultFile, profileJson);
+                SyncOutcome outcome = syncCurrentAccountLocked(tokenFile, vaultFile, profileJson);
+                if (outcome != null && outcome.vault != null) {
+                    return listAccountsFromVault(tokenFile, outcome.vault, outcome.activeId).toString();
+                }
                 return listAccountsLocked(tokenFile, vaultFile).toString();
             }
         }
@@ -234,7 +252,7 @@ public final class AccountVaultStore {
         String res = markAccountQuotaStatus(
                 OAuthTokenStore.tokenFile(context), vaultFile(context),
                 accountId, limitedUntilMs, errorCode, modelLabel);
-        QuotaResetNotifier.scheduleNext(context);
+        scheduleNextAsync(context);
         return res;
     }
 
@@ -250,14 +268,17 @@ public final class AccountVaultStore {
                 if (vaultLock == null) {
                     // no-op: satisfies -Xlint:try
                 }
+                JSONObject vault = null;
+                String resolvedActiveId = null;
                 try {
                     if (vaultFile == null) {
                         return "[]";
                     }
-                JSONObject vault = readVaultLocked(vaultFile);
+                vault = readVaultLocked(vaultFile);
+                resolvedActiveId = resolveActiveAccountId(tokenFile, vault);
                 String targetId = accountId != null ? accountId.trim() : "";
                 if (targetId.isEmpty()) {
-                    targetId = resolveActiveAccountId(tokenFile, vault);
+                    targetId = resolvedActiveId;
                 }
                 JSONArray accounts = vault.optJSONArray("accounts");
                 if (accounts != null && !targetId.isEmpty()) {
@@ -292,6 +313,9 @@ public final class AccountVaultStore {
             } catch (Exception e) {
                 Log.w(TAG, "markAccountQuotaStatus failed: " + e.getMessage());
             }
+            if (vault != null) {
+                return listAccountsFromVault(tokenFile, vault, resolvedActiveId).toString();
+            }
             return listAccountsLocked(tokenFile, vaultFile).toString();
             }
         }
@@ -302,7 +326,7 @@ public final class AccountVaultStore {
         boolean saved = updateQuotaSnapshot(
                 OAuthTokenStore.tokenFile(context), vaultFile(context), accountIdOrEmpty, snapshotJson);
         if (saved) {
-            QuotaResetNotifier.scheduleNext(context);
+            scheduleNextAsync(context);
         }
         return saved;
     }
@@ -496,13 +520,13 @@ public final class AccountVaultStore {
         }
     }
 
-    private static void syncCurrentAccountLocked(File tokenFile, File vaultFile, String profileJson) {
+    private static SyncOutcome syncCurrentAccountLocked(File tokenFile, File vaultFile, String profileJson) {
         if (tokenFile == null || vaultFile == null) {
-            return;
+            return null;
         }
         String rawToken = readFileTextBounded(tokenFile);
         if (!isValidTokenJson(rawToken)) {
-            return;
+            return null;
         }
         try {
             JSONObject profile = parseJsonObjectSafe(profileJson);
@@ -517,7 +541,7 @@ public final class AccountVaultStore {
             JSONObject tokenObj = parseJsonObjectSafe(rawToken);
             String id = computeAccountId(email, projectId, tokenObj, rawToken);
             if (id.isEmpty()) {
-                return;
+                return null;
             }
 
             JSONObject vault = readVaultLocked(vaultFile);
@@ -552,60 +576,116 @@ public final class AccountVaultStore {
                 }
             }
 
+            boolean dirty = false;
             if (match == null) {
                 match = new JSONObject();
                 match.put("id", id);
                 match.put("added_at_ms", now);
                 accounts.put(match);
+                dirty = true;
             } else if (!email.isEmpty() && match.optString("id", "").startsWith("tok|")) {
                 match.put("id", id);
+                dirty = true;
             }
 
-            if (!email.isEmpty()) {
+            if (!email.isEmpty() && !email.equals(match.optString("email", ""))) {
                 match.put("email", email);
+                dirty = true;
             }
-            if (!name.isEmpty()) {
+            if (!name.isEmpty() && !name.equals(match.optString("name", ""))) {
                 match.put("name", name);
+                dirty = true;
             }
-            if (!avatarUrl.isEmpty()) {
+            if (!avatarUrl.isEmpty() && !avatarUrl.equals(match.optString("avatar_url", ""))) {
                 match.put("avatar_url", avatarUrl);
+                dirty = true;
             }
-            if (!tier.isEmpty()) {
+            if (!tier.isEmpty() && !tier.equals(match.optString("tier", ""))) {
                 match.put("tier", tier);
+                dirty = true;
             }
-            if (!projectId.isEmpty()) {
+            if (!projectId.isEmpty() && !projectId.equals(match.optString("project_id", ""))) {
                 match.put("project_id", projectId);
+                dirty = true;
             }
-            if (!location.isEmpty()) {
+            if (!location.isEmpty() && !location.equals(match.optString("location", ""))) {
                 match.put("location", location);
+                dirty = true;
             }
-            if (profile.has("isGcpTos") || profile.has("is_gcp_tos")) {
+            if ((profile.has("isGcpTos") || profile.has("is_gcp_tos"))
+                    && (!match.has("is_gcp_tos") || match.optBoolean("is_gcp_tos", false) != isGcpTos)) {
                 match.put("is_gcp_tos", isGcpTos);
+                dirty = true;
             }
-            match.put("token_json", rawToken);
-            match.put("token_fp", tokenSignature);
-            match.put("last_used_at_ms", now);
+            if (!rawToken.equals(match.optString("token_json", ""))) {
+                match.put("token_json", rawToken);
+                dirty = true;
+            }
+            if (!tokenSignature.equals(match.optString("token_fp", ""))) {
+                match.put("token_fp", tokenSignature);
+                dirty = true;
+            }
+            long prevUsed = match.optLong("last_used_at_ms", 0L);
+            if (dirty || now < prevUsed || (now - prevUsed) >= 60_000L) {
+                match.put("last_used_at_ms", now);
+                dirty = true;
+            }
 
-            vault.put("version", VAULT_VERSION);
-            vault.put("active_account_id", match.optString("id", id));
-            writePrivateAtomic(vaultFile, vault.toString(2));
+            String matchedId = match.optString("id", id);
+            if (vault.optInt("version", 0) != VAULT_VERSION) {
+                vault.put("version", VAULT_VERSION);
+                dirty = true;
+            }
+            if (!matchedId.equals(vault.optString("active_account_id", ""))) {
+                vault.put("active_account_id", matchedId);
+                dirty = true;
+            }
+            if (dirty) {
+                writePrivateAtomic(vaultFile, vault.toString(2));
+            }
+            return new SyncOutcome(vault, matchedId);
         } catch (Exception e) {
             Log.w(TAG, "syncCurrentAccount failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static final class SyncOutcome {
+        final JSONObject vault;
+        final String activeId;
+
+        SyncOutcome(JSONObject vault, String activeId) {
+            this.vault = vault;
+            this.activeId = activeId;
         }
     }
 
     private static JSONArray listAccountsLocked(File tokenFile, File vaultFile) {
-        JSONArray out = new JSONArray();
         if (vaultFile == null) {
-            return out;
+            return new JSONArray();
         }
         try {
             JSONObject vault = readVaultLocked(vaultFile);
+            return listAccountsFromVault(tokenFile, vault, null);
+        } catch (Exception e) {
+            Log.w(TAG, "listAccountsLocked failed: " + e.getMessage());
+            return new JSONArray();
+        }
+    }
+
+    private static JSONArray listAccountsFromVault(File tokenFile, JSONObject vault, String precomputedActiveId) {
+        JSONArray out = new JSONArray();
+        if (vault == null) {
+            return out;
+        }
+        try {
             JSONArray raw = vault.optJSONArray("accounts");
             if (raw == null || raw.length() == 0) {
                 return out;
             }
-            final String activeId = resolveActiveAccountId(tokenFile, vault);
+            final String activeId = (precomputedActiveId != null && !precomputedActiveId.isEmpty())
+                    ? precomputedActiveId
+                    : resolveActiveAccountId(tokenFile, vault);
             List<JSONObject> items = new ArrayList<>();
             for (int i = 0; i < raw.length(); i++) {
                 JSONObject item = raw.optJSONObject(i);

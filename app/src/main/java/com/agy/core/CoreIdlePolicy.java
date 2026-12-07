@@ -48,9 +48,10 @@ public final class CoreIdlePolicy {
             return DEFAULT_IDLE_TIMEOUT_MS;
         }
         try {
-            if (CorePrefsStore.hasKey(context, CorePrefsStore.KEY_IDLE_TIMEOUT_MS)) {
-                return normalizeIdleTimeoutMs(CorePrefsStore.getLong(
-                        context, CorePrefsStore.KEY_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS));
+            Long stored = CorePrefsStore.getOptionalLong(
+                    context, CorePrefsStore.KEY_IDLE_TIMEOUT_MS);
+            if (stored != null) {
+                return normalizeIdleTimeoutMs(stored.longValue());
             }
             long raw = context.getApplicationContext()
                     .getSharedPreferences(PREFS, Context.MODE_PRIVATE)

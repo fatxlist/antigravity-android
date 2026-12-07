@@ -21,6 +21,9 @@ public final class CoreEnvironment {
     public static final String KEY_SIDECARS_ENABLED = "enable_sidecars";
     private static final long SIDECAR_MIN_RAM_BYTES = 4200L * 1024L * 1024L;
     private static volatile CpuFeatures cachedCpuFeatures;
+    private static volatile boolean cachedMemResolved = false;
+    private static volatile boolean cachedLowRam = false;
+    private static volatile long cachedTotalMem = 0L;
     private static volatile boolean forceSafeArmGodebug;
 
     public static final class CpuFeatures {
@@ -301,9 +304,10 @@ public final class CoreEnvironment {
         boolean userEnabled = false;
         if (context != null) {
             try {
-                if (CorePrefsStore.hasKey(context, CorePrefsStore.KEY_SIDECARS_ENABLED)) {
-                    userEnabled = CorePrefsStore.getBoolean(
-                            context, CorePrefsStore.KEY_SIDECARS_ENABLED, false);
+                Boolean stored = CorePrefsStore.getOptionalBoolean(
+                        context, CorePrefsStore.KEY_SIDECARS_ENABLED);
+                if (stored != null) {
+                    userEnabled = stored.booleanValue();
                 } else {
                     userEnabled = context.getApplicationContext()
                             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -333,9 +337,9 @@ public final class CoreEnvironment {
     /** Returns whether the current device can safely run background sidecars without LMKD pressure. */
     public static boolean isSidecarsSupported(Context context) {
         CpuFeatures cpu = getCpuFeatures();
-        boolean lowRam = false;
-        long totalMem = 0L;
-        if (context != null) {
+        boolean lowRam = cachedLowRam;
+        long totalMem = cachedTotalMem;
+        if (!cachedMemResolved && context != null) {
             try {
                 ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
                 if (am != null) {
@@ -343,6 +347,9 @@ public final class CoreEnvironment {
                     ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                     am.getMemoryInfo(mi);
                     totalMem = mi.totalMem;
+                    cachedLowRam = lowRam;
+                    cachedTotalMem = totalMem;
+                    cachedMemResolved = true;
                 }
             } catch (Throwable ignored) {
             }

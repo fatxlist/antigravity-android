@@ -37,6 +37,7 @@ public final class CoreReadyProbe {
     private static final long RETRY_SLEEP_MS = 25;
     private static volatile byte[] expectedCertDigest;
     private static volatile SSLSocketFactory pinnedLoopbackSocketFactory;
+    private static volatile X509Certificate cachedBundledCert;
     private static final HostnameVerifier LOOPBACK_HOSTNAME_VERIFIER = new HostnameVerifier() {
         @Override
         public boolean verify(String hostname, SSLSession session) {
@@ -190,7 +191,31 @@ public final class CoreReadyProbe {
         }
     }
 
+    /** Pre-warms pinned SSLContext and cert digest off-thread while the core boots. */
+    public static void prewarmAsync(final Context context) {
+        if (context == null || (pinnedLoopbackSocketFactory != null && expectedCertDigest != null)) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    pinnedSocketFactory(appCtx);
+                    expectedCertDigest(appCtx);
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "AgyTlsPrewarm");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static X509Certificate loadBundledCert(Context context) throws Exception {
+        X509Certificate cached = cachedBundledCert;
+        if (cached != null) {
+            return cached;
+        }
         int resourceId = context.getResources().getIdentifier(
                 "agy_core_cert", "raw", context.getPackageName());
         if (resourceId == 0) {
@@ -203,7 +228,9 @@ public final class CoreReadyProbe {
             if (!(certificate instanceof X509Certificate)) {
                 throw new IOException("bundled core certificate is not X.509");
             }
-            return (X509Certificate) certificate;
+            X509Certificate x509 = (X509Certificate) certificate;
+            cachedBundledCert = x509;
+            return x509;
         }
     }
 

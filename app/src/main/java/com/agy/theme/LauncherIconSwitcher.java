@@ -17,6 +17,7 @@ import com.agy.ui.launcher.LauncherLightActivity;
 public final class LauncherIconSwitcher {
 
     private static Boolean pendingDark = null;
+    private static Boolean lastAppliedDark = null;
 
     private LauncherIconSwitcher() {
     }
@@ -28,6 +29,9 @@ public final class LauncherIconSwitcher {
     public static synchronized void apply(Context context, boolean dark) {
         if (context == null) return;
         pendingDark = null;
+        if (lastAppliedDark != null && lastAppliedDark.booleanValue() == dark) {
+            return;
+        }
         try {
             Context appContext = context.getApplicationContext();
             PackageManager pm = appContext.getPackageManager();
@@ -40,6 +44,7 @@ public final class LauncherIconSwitcher {
             boolean disableEnabled = isComponentEffectivelyEnabled(pm, toDisable, !dark);
 
             if (targetEnabled && !disableEnabled) {
+                lastAppliedDark = Boolean.valueOf(dark);
                 return;
             }
 
@@ -52,6 +57,7 @@ public final class LauncherIconSwitcher {
             pm.setComponentEnabledSetting(toDisable,
                     PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                     PackageManager.DONT_KILL_APP);
+            lastAppliedDark = Boolean.valueOf(dark);
         } catch (Exception ignored) {
         }
     }

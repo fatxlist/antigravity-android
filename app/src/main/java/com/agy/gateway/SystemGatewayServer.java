@@ -16,6 +16,7 @@ import com.agy.util.AtomicFileWriter;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -57,8 +58,15 @@ public final class SystemGatewayServer {
     public static final String TOKEN_HEADER = "x-agy-gateway-token";
     public static final String AUTH_HEADER = "authorization";
     private static final int CLIENT_SOCKET_TIMEOUT_MS = 30_000;
-    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 5_000;
+    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_500;
+    private static final int KEEPALIVE_BUSY_IDLE_TIMEOUT_MS = 250;
     private static final int MAX_KEEPALIVE_REQS = 32;
+    private static final ThreadLocal<byte[]> STREAM_COPY_BUF = new ThreadLocal<byte[]>() {
+        @Override
+        protected byte[] initialValue() {
+            return new byte[64 * 1024];
+        }
+    };
     private static final ThreadLocal<SimpleDateFormat> HTTP_DATE_FMT = new ThreadLocal<SimpleDateFormat>() {
         @Override
         protected SimpleDateFormat initialValue() {
@@ -77,7 +85,8 @@ public final class SystemGatewayServer {
     private final LocalAssetServer staticAssetServer = new LocalAssetServer();
     private volatile File cachedWebDir;
     private volatile String cachedCanonicalWeb;
-    private final ExecutorService executor = createGatewayExecutor();
+    private final ThreadPoolExecutor executorPool = createGatewayExecutor();
+    private final ExecutorService executor = executorPool;
     private final String gatewayToken;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
 
@@ -236,13 +245,13 @@ public final class SystemGatewayServer {
         Log.i(TAG, "System Gateway stopped.");
     }
 
-    private static ExecutorService createGatewayExecutor() {
+    private static ThreadPoolExecutor createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                2,
-                6,
+                12,
+                16,
                 15L,
                 TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(32),
+                new ArrayBlockingQueue<>(64),
                 new ThreadFactory() {
                     private final AtomicInteger seq = new AtomicInteger(1);
 
@@ -274,13 +283,15 @@ public final class SystemGatewayServer {
         byte[] lineBuf = new byte[MAX_HEADER_LINE_BYTES];
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
-             OutputStream out = sock.getOutputStream()) {
+             OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 16 * 1024)) {
 
             for (int reqIdx = 0; reqIdx < MAX_KEEPALIVE_REQS && running; reqIdx++) {
                 boolean gatewayRefHeld = false;
                 try {
                     if (reqIdx > 0) {
-                        sock.setSoTimeout(KEEPALIVE_IDLE_TIMEOUT_MS);
+                        boolean busy = !executorPool.getQueue().isEmpty()
+                                || executorPool.getActiveCount() >= 8;
+                        sock.setSoTimeout(busy ? KEEPALIVE_BUSY_IDLE_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
                     }
                     String reqLine;
                     try {
@@ -664,10 +675,18 @@ public final class SystemGatewayServer {
         out.write(hdr.getBytes(StandardCharsets.UTF_8));
         if (asset.cachedBytes != null) {
             out.write(asset.cachedBytes);
+        } else if (asset.streamFile != null) {
+            try (InputStream body = new FileInputStream(asset.streamFile)) {
+                byte[] buf = STREAM_COPY_BUF.get();
+                int n;
+                while ((n = body.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
         } else {
             try (InputStream body = asset.openStream()) {
                 if (body != null) {
-                    byte[] buf = new byte[64 * 1024];
+                    byte[] buf = STREAM_COPY_BUF.get();
                     int n;
                     while ((n = body.read(buf)) != -1) {
                         out.write(buf, 0, n);

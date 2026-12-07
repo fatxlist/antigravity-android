@@ -130,6 +130,8 @@ public final class CoreLauncher {
         pb.directory(filesDir);
         pb.redirectErrorStream(true);
         runtime.applyEnvironment(pb);
-        return pb.start();
+        Process proc = pb.start();
+        CoreReadyProbe.prewarmAsync(runtime.appContext());
+        return proc;
     }
 }

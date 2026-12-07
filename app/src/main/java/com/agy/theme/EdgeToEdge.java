@@ -232,10 +232,13 @@ public final class EdgeToEdge {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             WindowManager.LayoutParams lp = window.getAttributes();
             if (lp != null) {
-                lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                int targetMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                         : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                window.setAttributes(lp);
+                if (lp.layoutInDisplayCutoutMode != targetMode) {
+                    lp.layoutInDisplayCutoutMode = targetMode;
+                    window.setAttributes(lp);
+                }
             }
         }
 

@@ -165,7 +165,7 @@ run_web_group() {
     if [ -z "${AGY_REUSE_MAIN_CHUNKS:-}" ] && python3 -B -c '
 import os, sys
 w = sys.argv[1]
-outs = [os.path.join(w, "generated", "main.js")] + [os.path.join(w, "generated", "main", f"main-{i:02d}.js") for i in range(12)]
+outs = [os.path.join(w, "generated", "main.js"), os.path.join(w, "generated", "vendor", "elk.js"), os.path.join(w, "generated", "vendor", "katex.js")] + [os.path.join(w, "generated", "main", f"main-{i:02d}.js") for i in range(12)]
 if not all(os.path.isfile(p) and os.path.getsize(p) > 0 for p in outs):
     sys.exit(1)
 out_m = min(os.path.getmtime(p) for p in outs)

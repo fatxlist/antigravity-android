@@ -58,12 +58,13 @@ pub fn normalize_schema(schema: &Value) -> Value {
 }
 
 pub(crate) fn normalize_tool_parameters(decl: &Value) -> Value {
-    let raw = decl
+    let Some(raw) = decl
         .get("parametersJsonSchema")
         .or_else(|| decl.get("parameters"))
-        .cloned()
-        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-    let mut norm = normalize_schema(&raw);
+    else {
+        return json!({"type": "object", "properties": {}});
+    };
+    let mut norm = normalize_schema(raw);
     if let Some(obj) = norm.as_object_mut() {
         if !obj.contains_key("type") {
             obj.insert("type".to_string(), Value::String("object".to_string()));
@@ -248,6 +249,15 @@ fn sanitize_openai_messages(raw_messages: Vec<Value>) -> Vec<Value> {
 }
 
 pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream: bool) -> Result<Value, String> {
+    build_openai_request_with_schemas(gemini_req, conn, stream, None)
+}
+
+pub fn build_openai_request_with_schemas(
+    gemini_req: &Value,
+    conn: &ConnectionConfig,
+    stream: bool,
+    precomputed_schemas: Option<&ToolSchemas>,
+) -> Result<Value, String> {
     let mut raw_messages: Vec<Value> = Vec::new();
     let mut pending_calls: Vec<(String, String)> = Vec::new();
     let mut pending_user_parts: Vec<UserPart> = Vec::new();
@@ -477,7 +487,11 @@ pub fn build_openai_request(gemini_req: &Value, conn: &ConnectionConfig, stream:
                             fn_obj.insert("description".to_string(), Value::String(desc.to_string()));
                         }
                     }
-                    fn_obj.insert("parameters".to_string(), normalize_tool_parameters(decl));
+                    let params = precomputed_schemas
+                        .and_then(|s| s.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| normalize_tool_parameters(decl));
+                    fn_obj.insert("parameters".to_string(), params);
                     tools_out.push(json!({ "type": "function", "function": fn_obj }));
                 }
             }

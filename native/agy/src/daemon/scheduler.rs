@@ -71,6 +71,10 @@ fn match_cron_field(val: u32, pattern: &str, min_val: u32) -> bool {
 
 pub fn matches_cron_tm(expr: &str, tm: &libc::tm) -> bool {
     let fields: Vec<&str> = expr.split_whitespace().collect();
+    matches_cron_fields(&fields, tm)
+}
+
+fn matches_cron_fields(fields: &[&str], tm: &libc::tm) -> bool {
     if fields.len() != 5 {
         return false;
     }
@@ -131,8 +135,10 @@ struct WatcherState {
     working_convos: HashSet<PathBuf>,
     notified_steps: HashMap<PathBuf, i64>,
     initialized: bool,
+    last_transcript_check: f64,
     last_alarm_ms: Option<i64>,
     watched_dirs: HashSet<PathBuf>,
+    watched_wds: HashMap<PathBuf, i32>,
     config_dir_wd: i32,
     file_watch_last_check: HashMap<String, f64>,
     file_watch_last_mtime: HashMap<String, f64>,
@@ -153,8 +159,10 @@ impl Default for WatcherState {
             working_convos: HashSet::new(),
             notified_steps: HashMap::new(),
             initialized: false,
+            last_transcript_check: 0.0,
             last_alarm_ms: None,
             watched_dirs: HashSet::new(),
+            watched_wds: HashMap::new(),
             config_dir_wd: -1,
             file_watch_last_check: HashMap::new(),
             file_watch_last_mtime: HashMap::new(),
@@ -260,13 +268,39 @@ fn clean_markdown_preview(raw: &str) -> String {
 }
 
 fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64, inotify_fd: i32) {
+    if st.initialized && (now - st.last_transcript_check) < 0.35 {
+        return;
+    }
+    st.last_transcript_check = now;
     let candidates = discover_transcripts(paths, st, now);
+    let active_parents: HashSet<PathBuf> = candidates
+        .iter()
+        .filter_map(|p| p.parent().map(Path::to_path_buf))
+        .collect();
+    if inotify_fd >= 0 && !st.watched_wds.is_empty() {
+        let brain_prefix = &paths.brain_dir;
+        let stale: Vec<(PathBuf, i32)> = st
+            .watched_wds
+            .iter()
+            .filter(|(dir, _)| dir.starts_with(brain_prefix) && *dir != brain_prefix && !active_parents.contains(*dir))
+            .map(|(dir, &wd)| (dir.clone(), wd))
+            .collect();
+        for (dir, wd) in stale {
+            if wd >= 0 {
+                unsafe { libc::inotify_rm_watch(inotify_fd, wd as u32) };
+            }
+            st.watched_wds.remove(&dir);
+            st.watched_dirs.remove(&dir);
+        }
+    }
     for path in candidates {
         if st.user_convo_cache.get(&path) == Some(&false) {
             continue;
         }
         if let Some(parent) = path.parent() {
-            add_inotify_watch(inotify_fd, parent, &mut st.watched_dirs);
+            if let Some(wd) = add_inotify_watch(inotify_fd, parent, &mut st.watched_dirs) {
+                st.watched_wds.insert(parent.to_path_buf(), wd);
+            }
         }
         let Ok(meta) = fs::metadata(&path) else { continue };
         let sig = (meta.mtime(), meta.mtime_nsec(), meta.len());
@@ -483,11 +517,16 @@ fn sync_doze_alarm(paths: &DaemonPaths, tasks: &[Value], now: f64, st: &mut Watc
             }
             "cron" => {
                 let expr = trig.get("cron").and_then(Value::as_str).unwrap_or("");
-                let base_min = ((now as i64 / 60) + 1) * 60;
-                (0..1440).find_map(|off| {
-                    let ts = base_min + off * 60;
-                    if matches_cron_tm(expr, &local_tm(ts)) { Some(ts as f64) } else { None }
-                })
+                let fields: Vec<&str> = expr.split_whitespace().collect();
+                if fields.len() == 5 {
+                    let base_min = ((now as i64 / 60) + 1) * 60;
+                    (0..1440).find_map(|off| {
+                        let ts = base_min + off * 60;
+                        if matches_cron_fields(&fields, &local_tm(ts)) { Some(ts as f64) } else { None }
+                    })
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -527,6 +566,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
     let mut cached_tasks: Vec<Value> = Vec::new();
     let mut cached_sig: Option<(i64, i64, u64)> = None;
     let mut woke_from_inotify = false;
+    let mut alarm_dirty = true;
 
     while !STOP_REQUESTED.load(Ordering::Relaxed) {
         let now = now_secs();
@@ -537,11 +577,15 @@ pub fn daemon_loop(paths: &DaemonPaths) {
             .ok()
             .map(|m| (m.mtime(), m.mtime_nsec(), m.len()));
         if cur_sig.is_none() {
+            if !cached_tasks.is_empty() {
+                alarm_dirty = true;
+            }
             cached_tasks.clear();
             cached_sig = None;
         } else if cur_sig != cached_sig {
             cached_tasks = load_tasks(paths);
             cached_sig = cur_sig;
+            alarm_dirty = true;
         }
 
         let mut tasks = cached_tasks.clone();
@@ -677,10 +721,15 @@ pub fn daemon_loop(paths: &DaemonPaths) {
             cached_sig = fs::metadata(&paths.tasks_file)
                 .ok()
                 .map(|m| (m.mtime(), m.mtime_nsec(), m.len()));
+            alarm_dirty = true;
         }
 
         let sleep_ms = compute_sleep_ms(&tasks, now, &st, has_inotify);
-        sync_doze_alarm(paths, &tasks, now, &mut st);
+        let now_ms = (now * 1000.0) as i64;
+        if alarm_dirty || st.last_alarm_ms.map(|p| p > 0 && now_ms >= p).unwrap_or(true) {
+            sync_doze_alarm(paths, &tasks, now, &mut st);
+            alarm_dirty = false;
+        }
 
         woke_from_inotify = false;
         if has_inotify {

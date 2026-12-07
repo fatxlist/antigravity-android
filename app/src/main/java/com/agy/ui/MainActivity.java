@@ -160,6 +160,8 @@ public class MainActivity extends Activity
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
+    private long lastQuotaCheckElapsedMs = 0L;
+    private Boolean lastScheduledLauncherDark = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -472,6 +474,9 @@ public class MainActivity extends Activity
             @Override
             public void onNativeAgentState(String conversationId, boolean finished) {
                 dispatchNativeAgentState(conversationId, finished);
+                if (frameRateController != null) {
+                    frameRateController.setAgentStreaming(!finished);
+                }
             }
 
             @Override
@@ -524,23 +529,38 @@ public class MainActivity extends Activity
         rootLayout.requestApplyInsets();
         requestStoragePermissions();
 
-        ensureWebViewInitialized();
-        if (earlyCoreStartError == null
-                && !appLoaded
-                && CoreRuntimeState.serverUrl == null
-                && webViewHost != null
-                && CoreInstaller.isWebExtracted(runtimeManager)) {
-            CoreRuntimeState.getOrCreateCsrfToken();
-            appLoaded = true;
-            pageFinished = false;
-            uiReady = false;
-            loadedGeneration = 0;
-            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-            webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
-            logStartup("webview_preload_start");
-            handler.removeCallbacks(splashWatchdog);
-            handler.postDelayed(splashWatchdog, 10000);
-        }
+        rootLayout.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroying || isFinishing()) {
+                    return;
+                }
+                ensureWebViewInitialized();
+                if (earlyCoreStartError != null || appLoaded || CoreRuntimeState.serverUrl != null
+                        || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
+                    return;
+                }
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
+                                || webViewHost == null) {
+                            return;
+                        }
+                        CoreRuntimeState.getOrCreateCsrfToken();
+                        appLoaded = true;
+                        pageFinished = false;
+                        uiReady = false;
+                        loadedGeneration = 0;
+                        boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+                        webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
+                        logStartup("webview_preload_start");
+                        handler.removeCallbacks(splashWatchdog);
+                        handler.postDelayed(splashWatchdog, 10000);
+                    }
+                });
+            }
+        });
 
         if (earlyCoreStartError != null) {
             showFatalError(earlyCoreStartError);
@@ -1137,7 +1157,6 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
-            webViewHost.clearAssetCache();
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);
@@ -1182,8 +1201,14 @@ public class MainActivity extends Activity
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
-        CoreIpc.sendCheckQuotaResets(this);
-        CoreIpc.verifyCoreAliveOrResync(this);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastQuotaCheckElapsedMs == 0L || (nowElapsed - lastQuotaCheckElapsedMs) >= 60_000L) {
+            lastQuotaCheckElapsedMs = nowElapsed;
+            CoreIpc.sendCheckQuotaResets(this);
+        }
+        if (!CoreRuntimeState.serviceActive || CoreRuntimeState.serverUrl == null) {
+            CoreIpc.verifyCoreAliveOrResync(this);
+        }
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
@@ -1236,14 +1261,16 @@ public class MainActivity extends Activity
         ThemeRefresher.refresh(this, themeManager, rootLayout, splash, webViewHost);
         if (liveSurfaceColor != null) {
             applySurfaceColor(liveSurfaceColor.intValue());
-        } else {
-            EdgeToEdge.enable(getWindow(), isCurrentSurfaceDark());
         }
         if (extraKeysBar != null && themeManager != null) {
             extraKeysBar.applyTheme(isCurrentSurfaceDark());
         }
         if (themeManager != null) {
-            com.agy.theme.LauncherIconSwitcher.scheduleSwitch(themeManager.isDark());
+            boolean dark = themeManager.isDark();
+            if (lastScheduledLauncherDark == null || lastScheduledLauncherDark.booleanValue() != dark) {
+                lastScheduledLauncherDark = Boolean.valueOf(dark);
+                com.agy.theme.LauncherIconSwitcher.scheduleSwitch(dark);
+            }
         }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";

@@ -26,18 +26,19 @@ const STZ_FIELDS: [&str; 11] = [
     "SHA256",
 ];
 
-fn ord_char(ch: Option<char>) -> i32 {
-    match ch {
+fn ord_byte(b: Option<u8>) -> i32 {
+    match b {
         None => 0,
-        Some('~') => -1,
+        Some(b'~') => -1,
+        Some(c) if c.is_ascii_digit() => 0,
         Some(c) if c.is_ascii_alphabetic() => c as i32,
         Some(c) => (c as i32) + 256,
     }
 }
 
 fn verrevcmp(s: &str, t: &str) -> i32 {
-    let sb: Vec<char> = s.chars().collect();
-    let tb: Vec<char> = t.chars().collect();
+    let sb = s.as_bytes();
+    let tb = t.as_bytes();
     let (la, lb) = (sb.len(), tb.len());
     let (mut i, mut j) = (0usize, 0usize);
     while i < la || j < lb {
@@ -47,18 +48,18 @@ fn verrevcmp(s: &str, t: &str) -> i32 {
             if ca.is_none() && cb.is_none() {
                 break;
             }
-            let oa = ord_char(ca);
-            let ob = ord_char(cb);
+            let oa = ord_byte(ca);
+            let ob = ord_byte(cb);
             if oa != ob {
                 return if oa < ob { -1 } else { 1 };
             }
             i += 1;
             j += 1;
         }
-        while i < la && sb[i] == '0' {
+        while i < la && sb[i] == b'0' {
             i += 1;
         }
-        while j < lb && tb[j] == '0' {
+        while j < lb && tb[j] == b'0' {
             j += 1;
         }
         let (si, sj) = (i, j);
@@ -871,6 +872,7 @@ fn stage_install_deb(
 
     let mut rel_files = Vec::new();
     let mut seen = HashSet::new();
+    let mut created_dirs: HashSet<PathBuf> = HashSet::new();
     let mut dir_modes: HashMap<String, u32> = HashMap::new();
     let mut hardlinks: Vec<(String, String)> = Vec::new();
 
@@ -889,7 +891,10 @@ fn stage_install_deb(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| ".".to_string());
         if let Some(p) = dst.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            if !created_dirs.contains(p) {
+                fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                created_dirs.insert(p.to_path_buf());
+            }
         }
 
         match entry.kind {
@@ -1248,12 +1253,18 @@ fn execute(cmd: &str, args: &[String]) -> Result<i32, String> {
 
             let mut needed_dl = 0u64;
             let mut rows = Vec::new();
+            let mut repo_urls: HashMap<String, String> = HashMap::new();
             for pkg in planned {
                 let Some((base, cols)) = by_name.get(&pkg) else { continue };
                 let (ver, arch, fn_rel, sz_s, sha) = (&cols[1], &cols[2], &cols[8], &cols[9], &cols[10]);
-                let repo_base = fs::read_to_string(idx.join(format!("{base}.url")))
-                    .map(|s| s.trim().trim_end_matches('/').to_string())
-                    .unwrap_or_default();
+                let repo_base = repo_urls
+                    .entry(base.clone())
+                    .or_insert_with(|| {
+                        fs::read_to_string(idx.join(format!("{base}.url")))
+                            .map(|s| s.trim().trim_end_matches('/').to_string())
+                            .unwrap_or_default()
+                    })
+                    .clone();
                 let url = if !repo_base.is_empty() && !fn_rel.is_empty() { format!("{repo_base}/{fn_rel}") } else { String::new() };
                 let cache_path = Path::new(fn_rel).file_name().map(|f| cache.join(f)).unwrap_or_default();
                 let sz: u64 = sz_s.parse().unwrap_or(0);

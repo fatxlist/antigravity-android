@@ -83,8 +83,10 @@ jobs:
         id: cache-web-main
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: web/generated/main
-          key: web-main-v1-${{ hashFiles('web/main.js', 'web/patch_main.py', 'web/tools/split_main.cjs') }}
+          path: |
+            web/generated/main
+            web/generated/vendor
+          key: web-main-v2-${{ hashFiles('web/main.js', 'web/patch_main.py', 'web/tools/split_main.cjs') }}
 
       - name: Cache Env Bootstrap Archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

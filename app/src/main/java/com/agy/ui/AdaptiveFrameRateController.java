@@ -32,6 +32,7 @@ public final class AdaptiveFrameRateController {
 
     private boolean touchingOrFlinging = false;
     private boolean imeAnimating = false;
+    private boolean agentStreaming = false;
     private int thermalStatus = 0;
     private float lastAppliedFps = -1f;
     private long lastTouchScheduleMs = 0L;
@@ -64,6 +65,17 @@ public final class AdaptiveFrameRateController {
 
     public static float computeTargetFrameRate(boolean touchingOrFlinging, boolean imeAnimating, int thermalStatus) {
         return computeTargetFrameRate(touchingOrFlinging || imeAnimating, thermalStatus);
+    }
+
+    public static float computeTargetFrameRate(boolean touchingOrFlinging, boolean imeAnimating,
+                                               boolean agentStreaming, int thermalStatus) {
+        if (touchingOrFlinging || imeAnimating) {
+            return computeTargetFrameRate(true, thermalStatus);
+        }
+        if (agentStreaming) {
+            return thermalStatus >= 3 ? 30f : 60f;
+        }
+        return 20f;
     }
 
     public void setWebView(WebView webView) {
@@ -139,6 +151,7 @@ public final class AdaptiveFrameRateController {
 
     public void stop() {
         imeAnimating = false;
+        agentStreaming = false;
         handler.removeCallbacks(decayRunnable);
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -147,6 +160,14 @@ public final class AdaptiveFrameRateController {
             }
             thermalListener = null;
         }
+    }
+
+    public void setAgentStreaming(boolean active) {
+        if (agentStreaming == active) {
+            return;
+        }
+        agentStreaming = active;
+        applyIfChanged();
     }
 
     public void setImeAnimating(boolean active) {
@@ -194,7 +215,7 @@ public final class AdaptiveFrameRateController {
     }
 
     private void applyIfChanged() {
-        float target = computeTargetFrameRate(touchingOrFlinging, imeAnimating, thermalStatus);
+        float target = computeTargetFrameRate(touchingOrFlinging, imeAnimating, agentStreaming, thermalStatus);
         if (target == lastAppliedFps) {
             return;
         }

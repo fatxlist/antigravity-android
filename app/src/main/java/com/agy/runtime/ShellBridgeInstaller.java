@@ -47,10 +47,10 @@ public final class ShellBridgeInstaller {
     }
 
     public static synchronized void installFallbackBridges(File bin, android.content.Context context) {
-        installFallbackBridges(bin, context, !new File(bin, BRIDGE_MARKER).isFile());
+        installFallbackBridges(bin, context, !new File(bin, BRIDGE_MARKER).isFile(), true);
     }
 
-    private static synchronized void installFallbackBridges(File bin, android.content.Context context, boolean normalizeScripts) {
+    private static synchronized void installFallbackBridges(File bin, android.content.Context context, boolean normalizeScripts, boolean writeEnvBridges) {
         if (bin == null) return;
         if (!bin.isDirectory() && !bin.mkdirs() && !bin.isDirectory()) {
             Log.w(TAG, "cannot create " + bin + "; skipping fallback bridges");
@@ -69,7 +69,7 @@ public final class ShellBridgeInstaller {
         if (normalizeScripts) {
             normalizeRuntimeBinScripts(bin);
         }
-        if (context != null) {
+        if (writeEnvBridges && context != null) {
             File prefix = EnvInstaller.prefix(context);
             File filesDir = context.getFilesDir();
             String appId = context.getPackageName();
@@ -182,7 +182,7 @@ public final class ShellBridgeInstaller {
             return;
         }
         // Always ensure fallback shells and shims exist FIRST
-        installFallbackBridges(bin, rm.appContext(), force || !new File(bin, BRIDGE_MARKER).isFile());
+        installFallbackBridges(bin, rm.appContext(), force || !new File(bin, BRIDGE_MARKER).isFile(), false);
         installOpenUrlShims(bin, rm.appContext());
 
         File prefix = EnvInstaller.prefix(rm.appContext());

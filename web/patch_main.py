@@ -1591,6 +1591,384 @@ def _patch_agent_state_caret_css(content):
     return content.replace(target, repl, 1), True
 
 
+def _optimize_protobuf_boot(content):
+    """Optimize protobuf FileDescriptorProto boot decoding (shared registry + cached field map + zero-alloc tag)."""
+    if "__agProtoReg" in content:
+        print("[web-patch] Protobuf boot optimizations already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    # 1. Cache _fieldsByNumber on shared descriptor (a.desc._agFbn) with fast array lookup for <=64
+    xba_re = re.compile(
+        rf'function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})\)\{{'
+        rf'\2\._fieldsByNumber\|\|\(\2\._fieldsByNumber=new\s+Map\(\2\.desc\.fields\.map\(({IDENT_RE})=>\[\4\.number,\4\]\)\)\);'
+        rf'return\s+\2\._fieldsByNumber\.get\(\3\)\}}'
+    )
+    xba_matches = _find_in_windows(patched, "_fieldsByNumber", xba_re, 120, 220)
+    if len(xba_matches) == 1:
+        xm = xba_matches[0]
+        fn, a, b, _c = xm.groups()
+        xba_repl = (
+            f'function {fn}({a},{b}){{var _d={a}.desc,_t=_d._agFbn;'
+            f'if(!_t){{var _ar=[],_m=null,_fs=_d.fields;for(var _i=0;_i<_fs.length;_i++){{'
+            f'var _f=_fs[_i],_n=_f.number;_n<=64?(_ar[_n]=_f):((_m||(_m=new Map)).set(_n,_f))}}'
+            f'_t=_d._agFbn={{a:_ar,m:_m}}}}return {b}<=64?_t.a[{b}]:_t.m?_t.m.get({b}):void 0}}'
+        )
+        patched = patched[: xm.start()] + xba_repl + patched[xm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: xba field map match count={len(xba_matches)}; skipping.", file=sys.stderr)
+
+    # 2. Eliminate [h,k]=b.tag() array destructuring in Wba wire loop
+    tag_m = re.search(rf'tag\(\)\{{var\s+a=this\.({IDENT_RE})\(\),b=a>>>3;a&=7;if\(b<=0\|\|a<0\|\|a>5\)', patched)
+    wba_re = re.compile(
+        rf'function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE}),({IDENT_RE}),({IDENT_RE}),({IDENT_RE})\)\{{'
+        rf'for\(var\s+({IDENT_RE})=\5\?\3\.len:\3\.pos\+\6,({IDENT_RE}),({IDENT_RE}),({IDENT_RE})=\2\.message\.\$unknown\?\?\[\];\3\.pos<\7;\)\{{'
+        rf'\[\8,\9\]=\3\.tag\(\);'
+    )
+    wba_matches = _find_in_windows(patched, "invalid end group tag", wba_re, 320, 60)
+    if tag_m and len(wba_matches) == 1:
+        uint32_fn = tag_m.group(1)
+        wm = wba_matches[0]
+        fn, a, b, c, d, f, g, h, k, l = wm.groups()
+        wba_repl = (
+            f'function {fn}({a},{b},{c},{d},{f}){{'
+            f'for(var {g}={d}?{b}.len:{b}.pos+{f},{h},{k},{l}={a}.message.$unknown??[];{b}.pos<{g};){{'
+            f'var _tg={b}.{uint32_fn}();{h}=_tg>>>3;{k}=_tg&7;'
+            f'if({h}<=0||{k}>5)throw Error("illegal tag: field no "+{h}+" wire type "+{k});'
+        )
+        patched = patched[: wm.start()] + wba_repl + patched[wm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Wba tag match count={len(wba_matches)}; skipping.", file=sys.stderr)
+
+    # 3. Share persistent protobuf registry across Ad() calls (eliminates 85k redundant Map insertions)
+    ad_re = re.compile(
+        rf'function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})\)\{{'
+        rf'\2=({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})\(\2\)\);'
+        rf'\2\.messageType\.forEach\(({IDENT_RE})\);'
+        rf'\2\.dependency=\3\?\.map\(({IDENT_RE})=>\8\.proto\.name\)\?\?\[\];'
+        rf'return\s+({IDENT_RE})\(\2,\8=>\3\?\.find\(({IDENT_RE})=>\10\.proto\.name===\8\)\)\.getFile\(\2\.name\)\}}'
+    )
+    ad_matches = _find_in_windows(patched, ".proto.name", ad_re, 220, 260)
+    if len(ad_matches) == 1:
+        am = ad_matches[0]
+        ad_fn, a, b, ud_fn, uba_var, ld_fn, saa_fn, c, zaa_fn, d = am.groups()
+        zaa_re = re.compile(
+            rf'function\s+{re.escape(zaa_fn)}\(\.\.\.{IDENT_RE}\)\{{var\s+{IDENT_RE}=({IDENT_RE})\(\);.*?'
+            rf'for\(let\s+{IDENT_RE}\s+of\[{IDENT_RE},\s*\.\.\.{IDENT_RE}\({IDENT_RE}\)\]\.reverse\(\)\)({IDENT_RE})\(',
+            re.DOTALL,
+        )
+        zaa_matches = _find_in_windows(patched, f"function {zaa_fn}(", zaa_re, 10, 620)
+        if len(zaa_matches) == 1:
+            yaa_fn, aaa_fn = zaa_matches[0].groups()
+            ad_repl = (
+                f'var __agProtoReg=null;'
+                f'function {ad_fn}({a},{b}){{'
+                f'{a}={ud_fn}({uba_var},{ld_fn}({a}));'
+                f'{a}.messageType.forEach({saa_fn});'
+                f'{a}.dependency={b}?.map({c}=>{c}.proto.name)??[];'
+                f'if(!__agProtoReg)__agProtoReg={yaa_fn}();'
+                f'if(__agProtoReg.getFile({a}.name)!==void 0)'
+                f'return {zaa_fn}({a},{c}=>{b}?.find({d}=>{d}.proto.name==={c})).getFile({a}.name);'
+                f'if({b})for(var _i=0;_i<{b}.length;_i++){{var _dep={b}[_i];'
+                f'if(_dep&&_dep.proto&&__agProtoReg.getFile(_dep.proto.name)===void 0)__agProtoReg.addFile(_dep,!1,!0)}}'
+                f'{aaa_fn}({a},__agProtoReg);'
+                f'var _f=__agProtoReg.getFile({a}.name);'
+                f'_f&&__agProtoReg.addFile(_f,!1,!1);'
+                f'return _f}}'
+            )
+            patched = patched[: am.start()] + ad_repl + patched[am.end() :]
+            changed = True
+        else:
+            print(f"[web-patch] WARNING: zaa helper match count={len(zaa_matches)}; skipping Ad registry.", file=sys.stderr)
+    else:
+        print(f"[web-patch] WARNING: Ad() match count={len(ad_matches)}; skipping.", file=sys.stderr)
+
+    if changed:
+        print("[web-patch] Patched protobuf boot optimizations in main.js")
+    return patched, changed
+
+
+def _extract_lazy_vendors(content, out_dir):
+    """Extract eager ELK.js (1.48 MB) and KaTeX (277 KB) IIFEs into lazy on-demand vendor scripts."""
+    if "_agLoadVendor" in content:
+        print("[web-patch] Lazy vendor extraction already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+    vendor_dir = os.path.join(out_dir, "vendor")
+
+    helper_code = (
+        'function _agLoadVendor(rel){'
+        'if(typeof document==="undefined"||typeof XMLHttpRequest==="undefined")return;'
+        'var s=document.querySelector(\'script[src*="/generated/main/main-00.js"]\');'
+        'var url="./generated/vendor/"+rel;'
+        'if(s&&s.src){var i=s.src.indexOf("/generated/main/");'
+        'if(i!==-1){var q=s.src.indexOf("?",i);url=s.src.slice(0,i)+"/generated/vendor/"+rel+(q!==-1?s.src.slice(q):"")}}'
+        'var x=new XMLHttpRequest();x.open("GET",url,!1);x.send(null);'
+        'if(x.status>=200&&x.status<400&&x.responseText){(0,eval)(x.responseText)}'
+        'else{throw Error("Failed to load vendor "+rel+": "+x.status)}}'
+    )
+
+    # 1. ELK.js IIFE
+    elk_tail_m = re.search(rf'\(function\(\)\{{\}}\)\.call\(globalThis\);\s*var\s+({IDENT_RE})=globalThis\.ELK\.default;', patched)
+    if elk_tail_m:
+        l4d_var = elk_tail_m.group(1)
+        elk_iife_end = elk_tail_m.start()
+        elk_iife_start = patched.rfind('(function(){(function(hc){(typeof window!=="undefined"?window:', 0, elk_iife_end)
+        if elk_iife_start != -1 and (elk_iife_end - elk_iife_start) > 100_000:
+            elk_src = patched[elk_iife_start:elk_iife_end]
+            n4d_re = re.compile(rf'(new\s+){re.escape(l4d_var)}\b')
+            n4d_window_start = elk_tail_m.end()
+            n4d_window_end = min(len(patched), n4d_window_start + 3000)
+            n4d_sub, n4d_cnt = n4d_re.subn(r'\g<1>(_agEnsureElk())', patched[n4d_window_start:n4d_window_end])
+            if n4d_cnt >= 1:
+                os.makedirs(vendor_dir, exist_ok=True)
+                with open(os.path.join(vendor_dir, "elk.js"), "w", encoding="utf-8") as vf:
+                    vf.write(elk_src)
+                elk_stub = (
+                    f'var {l4d_var}=null;function _agEnsureElk(){{'
+                    f'if(!{l4d_var}){{if(!globalThis.ELK)_agLoadVendor("elk.js");{l4d_var}=globalThis.ELK.default}}return {l4d_var}}}'
+                )
+                patched = (
+                    patched[:elk_iife_start]
+                    + elk_stub
+                    + n4d_sub
+                    + patched[n4d_window_end:]
+                )
+                changed = True
+                print(f"[web-patch] Extracted lazy vendor/elk.js ({len(elk_src)} bytes, var={l4d_var})")
+
+    # 2. KaTeX IIFE
+    katex_tail_m = re.search(rf'var\s+({IDENT_RE})=globalThis\.katex;', patched)
+    if katex_tail_m:
+        kne_var = katex_tail_m.group(1)
+        katex_iife_end = katex_tail_m.start()
+        katex_iife_start = patched.rfind('(function(){(function(hc,Ge){hc.katex=Ge()})', 0, katex_iife_end)
+        if katex_iife_start != -1 and (katex_iife_end - katex_iife_start) > 50_000:
+            katex_src = patched[katex_iife_start:katex_iife_end]
+            os.makedirs(vendor_dir, exist_ok=True)
+            with open(os.path.join(vendor_dir, "katex.js"), "w", encoding="utf-8") as vf:
+                vf.write(katex_src)
+            katex_stub = (
+                f'function _agEnsureKatex(){{if(!globalThis.katex)_agLoadVendor("katex.js");return globalThis.katex}}'
+                f'var {kne_var}={{render:function(){{var _k=_agEnsureKatex();return _k.render.apply(_k,arguments)}},'
+                f'renderToString:function(){{var _k=_agEnsureKatex();return _k.renderToString.apply(_k,arguments)}}}};'
+            )
+            patched = patched[:katex_iife_start] + katex_stub + patched[katex_tail_m.end():]
+            changed = True
+            print(f"[web-patch] Extracted lazy vendor/katex.js ({len(katex_src)} bytes, var={kne_var})")
+
+    if changed:
+        strict_m = re.match(r'''^(['"]use strict['"];\s*)''', patched)
+        if strict_m:
+            patched = strict_m.group(1) + helper_code + "\n" + patched[strict_m.end():]
+        else:
+            patched = helper_code + "\n" + patched
+    return patched, changed
+
+
+def _gate_reduced_motion_on_no_animations(content):
+    """Honor html.no-animations in reduced-motion hooks (kills per-word <span> streaming explosion)."""
+    if "_agNoAnim" in content:
+        print("[web-patch] Reduced-motion no-animations gate already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+    helper = 'function _agNoAnim(){return typeof document!=="undefined"&&!!document.documentElement&&document.documentElement.classList.contains("no-animations")}'
+
+    sp_re = re.compile(rf'function\s+({IDENT_RE})\(\)\{{return\s+({IDENT_RE})\("\(prefers-reduced-motion: reduce\)"\)\?\.matches\?\?!1\}}')
+    sp_matches = _find_in_windows(patched, "(prefers-reduced-motion: reduce)", sp_re, 80, 120)
+    if len(sp_matches) == 1:
+        sm = sp_matches[0]
+        fn, gya_fn = sm.groups()
+        repl = f'{helper}function {fn}(){{return _agNoAnim()||({gya_fn}("(prefers-reduced-motion: reduce)")?.matches??!1)}}'
+        patched = patched[: sm.start()] + repl + patched[sm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Sp reduced-motion match count={len(sp_matches)}; skipping.", file=sys.stderr)
+
+    snap_old = 'getSnapshot:()=>(c??gya(a))?.matches??!1'
+    if snap_old in patched and patched.count(snap_old) == 1:
+        snap_new = 'getSnapshot:()=>(a==="(prefers-reduced-motion: reduce)"&&_agNoAnim())||((c??gya(a))?.matches??!1)'
+        patched = patched.replace(snap_old, snap_new, 1)
+        changed = True
+    else:
+        jya_re = re.compile(rf'getSnapshot:\(\)=>\(({IDENT_RE})\?\?({IDENT_RE})\(({IDENT_RE})\)\)\?\.matches\?\?!1')
+        jm = _find_in_windows(patched, "getSnapshot:()=>", jya_re, 20, 100)
+        if len(jm) == 1:
+            c_v, gya_v, a_v = jm[0].groups()
+            repl = f'getSnapshot:()=>({a_v}==="(prefers-reduced-motion: reduce)"&&_agNoAnim())||(({c_v}??{gya_v}({a_v}))?.matches??!1)'
+            patched = patched[: jm[0].start()] + repl + patched[jm[0].end() :]
+            changed = True
+
+    if changed:
+        print("[web-patch] Patched reduced-motion gate for html.no-animations in main.js")
+    return patched, changed
+
+
+def _optimize_code_highlighting(content):
+    """Add 64-entry LRU cache to Dye(Prism.tokenize) and throttle/virtualize streaming CodeBlock (WLb)."""
+    if "_agTokLru" in content:
+        print("[web-patch] Code highlighting cache/throttle already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    # 1. Wrap const Dye=nda("tokenize",Fye); with bounded LRU cache
+    dye_re = re.compile(rf'const\s+({IDENT_RE})=({IDENT_RE})\("tokenize",({IDENT_RE})\);')
+    dye_matches = _find_in_windows(patched, '("tokenize",', dye_re, 40, 40)
+    if len(dye_matches) == 1:
+        dm = dye_matches[0]
+        dye_fn, nda_fn, fye_fn = dm.groups()
+        dye_repl = (
+            f'const _agTokLru=new Map,_agTokRaw={nda_fn}("tokenize",{fye_fn});'
+            f'const {dye_fn}=(a,b)=>{{if(!a||a.length>262144)return _agTokRaw(a,b);'
+            f'var k=String(b||"")+"\\0"+a,hit=_agTokLru.get(k);'
+            f'if(hit!==void 0){{_agTokLru.delete(k);_agTokLru.set(k,hit);return hit}}'
+            f'var res=_agTokRaw(a,b);'
+            f'if(_agTokLru.size>=64){{var ok=_agTokLru.keys().next().value;ok!==void 0&&_agTokLru.delete(ok)}}'
+            f'_agTokLru.set(k,res);return res}};'
+        )
+        patched = patched[: dm.start()] + dye_repl + patched[dm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: Dye tokenize match count={len(dye_matches)}; skipping LRU.", file=sys.stderr)
+
+    # 2. Throttle rapid streaming CodeBlock re-tokenizations (>512 chars within 320ms) + auto-virtualize >80 lines
+    wlb_re = re.compile(
+        rf'var\s+({IDENT_RE})=\(0,({IDENT_RE})\.forwardRef\)\(\(\{{tokenizationService:({IDENT_RE}),languageId:({IDENT_RE}),code:({IDENT_RE}),'
+        rf'lineNumbers:({IDENT_RE}),highlightRange:({IDENT_RE}),virtualize:({IDENT_RE}),lineNumberOffset:({IDENT_RE})=0\}},({IDENT_RE})\)=>\{{\s*'
+        rf'var\s+\[({IDENT_RE}),({IDENT_RE})\]=\(0,\2\.useState\)\(null\),'
+        rf'({IDENT_RE})=\(0,\2\.useMemo\)\(\(\)=>\3\.getTokensForContent\(\{{content:\5,language:\4\}}\),\[\3,\5,\4\]\),'
+        rf'({IDENT_RE})=\(0,\2\.useMemo\)\(\(\)=>\13 instanceof Promise\?\11\?\?\[\]:\13,\[\13,\11\]\);'
+        rf'\(0,\2\.useEffect\)\(\(\)=>\{{\s*if\(\13 instanceof Promise\)\{{var\s+({IDENT_RE})=!0;\13\.then\(({IDENT_RE})=>\{{\15&&\12\(\16\)\}}\);return\(\)=>\{{\15=!1\}}\}}\}},\[\13\]\);'
+        rf'var\s+({IDENT_RE})=\(0,\2\.useContext\)\(({IDENT_RE})\),({IDENT_RE})=\(0,\2\.useRef\)\(null\),({IDENT_RE})=!!\8,'
+    )
+    wlb_matches = _find_in_windows(patched, "tokenizationService:", wlb_re, 100, 620)
+    if len(wlb_matches) == 1:
+        wm = wlb_matches[0]
+        (wlb_fn, react_id, svc, lang, code, line_nums, hi_range, virt, offset, ref_arg,
+         l_st, m_set, n_tok, p_lines, z_flag, a_arg, q_ctx, xl_ctx, r_ref, u_virt) = wm.groups()
+        wlb_repl = (
+            f'var {wlb_fn}=(0,{react_id}.forwardRef)(({{tokenizationService:{svc},languageId:{lang},code:{code},'
+            f'lineNumbers:{line_nums},highlightRange:{hi_range},virtualize:{virt},lineNumberOffset:{offset}=0}},{ref_arg})=>{{'
+            f'var [{l_st},{m_set}]=(0,{react_id}.useState)(null),'
+            f'[_agRev,_agSetRev]=(0,{react_id}.useState)(0),'
+            f'_agPrev=(0,{react_id}.useRef)(null),'
+            f'{n_tok}=(0,{react_id}.useMemo)(()=>{{'
+            f'var _pv=_agPrev.current,_now=typeof performance!=="undefined"?performance.now():Date.now();'
+            f'if(_pv&&typeof {code}==="string"&&{code}.length>512&&{lang}===_pv.lang&&{code}.startsWith(_pv.code)&&(_now-_pv.fullAt)<320){{'
+            f'var _suf={code}.slice(_pv.code.length).split("\\n"),_out=_pv.lines.slice();'
+            f'if(_out.length&&_suf.length){{var _last=_out[_out.length-1].slice();_suf[0]&&_last.push({{text:_suf[0],type:""}});_out[_out.length-1]=_last}}'
+            f'for(var _si=1;_si<_suf.length;_si++)_out.push(_suf[_si]?[{{text:_suf[_si],type:""}}]:[]);'
+            f'return _out}}'
+            f'var _res={svc}.getTokensForContent({{content:{code},language:{lang}}});'
+            f'if(!(_res instanceof Promise))_agPrev.current={{lang:{lang},code:{code},lines:_res,fullAt:_now}};'
+            f'return _res}},[{svc},{code},{lang},_agRev]),'
+            f'{p_lines}=(0,{react_id}.useMemo)(()=>{n_tok} instanceof Promise?{l_st}??[]:{n_tok},[{n_tok},{l_st}]);'
+            f'(0,{react_id}.useEffect)(()=>{{if({n_tok} instanceof Promise){{var {z_flag}=!0;{n_tok}.then({a_arg}=>{{if({z_flag}){{_agPrev.current={{lang:{lang},code:{code},lines:{a_arg},fullAt:typeof performance!=="undefined"?performance.now():Date.now()}};{m_set}({a_arg})}}}});return()=>{{{z_flag}=!1}}}}'
+            f'if(_agPrev.current&&_agPrev.current.code!=={code}){{var _tm=setTimeout(()=>_agSetRev(_x=>_x+1),320);return()=>clearTimeout(_tm)}}}},[{n_tok},{code},{lang}]);'
+            f'var {q_ctx}=(0,{react_id}.useContext)({xl_ctx}),{r_ref}=(0,{react_id}.useRef)(null),{u_virt}=!!{virt}||{p_lines}.length>80,'
+        )
+        patched = patched[: wm.start()] + wlb_repl + patched[wm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: WLb CodeBlock match count={len(wlb_matches)}; skipping throttle.", file=sys.stderr)
+
+    if changed:
+        print("[web-patch] Patched CodeBlock LRU cache, streaming throttle & virtualization in main.js")
+    return patched, changed
+
+
+def _optimize_markdown_slug_effect(content):
+    """Add dependency array and empty-query fast-skip to CustomMarkdown heading slug useLayoutEffect."""
+    if "var _agSlugs=" in content:
+        print("[web-patch] CustomMarkdown slug useLayoutEffect already optimized in main.js")
+        return content, False
+
+    pat = re.compile(
+        rf'\(0,({IDENT_RE})\.useLayoutEffect\)\(\(\)=>\{{\s*'
+        rf'if\(({IDENT_RE})&&!({IDENT_RE})&&({IDENT_RE})\.current\)\{{'
+        rf'var\s+({IDENT_RE})=\4\.current;let\s+({IDENT_RE})=new\s+Map;'
+        rf'for\(let\s+({IDENT_RE})\s+of\s+\5\.querySelectorAll\("\[data-slug-base\]"\)\)\{{'
+        rf'if\(\7\.closest\("\[data-markdown-root\]"\)\!==\5\)continue;'
+        rf'var\s+({IDENT_RE})=\7\.getAttribute\("data-slug-base"\)\?\?"";'
+        rf'\8=`user-content-\$\{{({IDENT_RE})\(\6,\8\)\}}`;\7\.id!==\8&&\(\7\.id=\8\)\}}\}}\}}\);'
+    )
+    matches = _find_in_windows(content, "[data-slug-base]", pat, 180, 260)
+    if len(matches) != 1:
+        print(f"[web-patch] WARNING: CustomMarkdown useLayoutEffect match count={len(matches)}; skipping.", file=sys.stderr)
+        return content, False
+
+    m = matches[0]
+    react_id, ba_v, s_v, ca_v, za_v, ta_v, el_v, na_v, psb_fn = m.groups()
+    repl = (
+        f'(0,{react_id}.useLayoutEffect)(()=>{{'
+        f'if({ba_v}&&!{s_v}&&{ca_v}.current){{'
+        f'var {za_v}={ca_v}.current,_agSlugs={za_v}.querySelectorAll("[data-slug-base]");'
+        f'if(!_agSlugs.length)return;'
+        f'let {ta_v}=new Map;'
+        f'for(let {el_v} of _agSlugs){{'
+        f'if({el_v}.closest("[data-markdown-root]")!=={za_v})continue;'
+        f'var {na_v}={el_v}.getAttribute("data-slug-base")??"";'
+        f'{na_v}=`user-content-${{{psb_fn}({ta_v},{na_v})}}`;'
+        f'{el_v}.id!=={na_v}&&({el_v}.id={na_v})}}}}}},[{ba_v},{s_v}]);'
+    )
+    print("[web-patch] Patched CustomMarkdown slug useLayoutEffect deps in main.js")
+    return content[: m.start()] + repl + content[m.end() :], True
+
+
+def _disable_hidden_overlay_scrollbar_and_mask(content):
+    """Short-circuit hidden desktop OverlayScrollbar (wW) and overridden AutoScroll maskImage."""
+    if "_agSkipOverlayScrollbar" in content:
+        print("[web-patch] OverlayScrollbar & AutoScroll mask skip already present in main.js")
+        return content, False
+
+    patched = content
+    changed = False
+
+    ww_re = re.compile(
+        rf'var\s+({IDENT_RE})=({IDENT_RE})\.memo\(function\(\{{viewportRef:({IDENT_RE}),orientation:({IDENT_RE})="vertical",'
+        rf'hideDelayMs:({IDENT_RE}),floating:({IDENT_RE}),contentRef:({IDENT_RE}),style:({IDENT_RE})\}}\)\{{'
+    )
+    ww_matches = _find_in_windows(patched, 'data-testid":"overlay-scrollbar"', ww_re, 320, 40)
+    if len(ww_matches) == 1:
+        wm = ww_matches[0]
+        repl = wm.group(0) + 'void "_agSkipOverlayScrollbar";if(typeof window!=="undefined"&&window.BASE_UI_ANIMATIONS_DISABLED)return null;'
+        patched = patched[: wm.start()] + repl + patched[wm.end() :]
+        changed = True
+    else:
+        print(f"[web-patch] WARNING: wW OverlayScrollbar match count={len(ww_matches)}; skipping.", file=sys.stderr)
+
+    yqd_re = re.compile(
+        rf'\(0,({IDENT_RE})\.useEffect\)\(\(\)=>\{{\s*var\s+({IDENT_RE})=({IDENT_RE})\.current,({IDENT_RE})=({IDENT_RE})>0\?\5:0;'
+        rf'if\(\(({IDENT_RE})\|\|\4!==0\)&&\2\)\{{var\s+({IDENT_RE}),({IDENT_RE})=({IDENT_RE})=>\{{\9!==\7&&\(\7=\9,\2\.style\.maskImage=\9,\2\.style\.webkitMaskImage=\9\)\}}'
+    )
+    yqd_matches = _find_in_windows(patched, "webkitMaskImage", yqd_re, 220, 40)
+    if len(yqd_matches) == 1:
+        ym = yqd_matches[0]
+        react_id = ym.group(1)
+        head = f'(0,{react_id}.useEffect)(()=>{{if(typeof window!=="undefined"&&window.BASE_UI_ANIMATIONS_DISABLED)return;'
+        old_head = f'(0,{react_id}.useEffect)(()=>{{'
+        if ym.group(0).startswith(old_head):
+            repl = head + ym.group(0)[len(old_head):]
+            patched = patched[: ym.start()] + repl + patched[ym.end() :]
+            changed = True
+    else:
+        print(f"[web-patch] WARNING: AutoScroll maskImage match count={len(yqd_matches)}; skipping.", file=sys.stderr)
+
+    if changed:
+        print("[web-patch] Disabled hidden OverlayScrollbar & AutoScroll maskImage in main.js")
+    return patched, changed
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1625,14 +2003,22 @@ def patch_main(file_path):
         _patch_voice_abort_error_message,
         _patch_voice_left_home_race,
         _inject_quota_telemetry,
+        _optimize_protobuf_boot,
+        _gate_reduced_motion_on_no_animations,
+        _optimize_code_highlighting,
+        _optimize_markdown_slug_effect,
+        _disable_hidden_overlay_scrollbar_and_mask,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did
 
+    target_dir = os.path.dirname(os.path.abspath(file_path))
+    patched, did_vendors = _extract_lazy_vendors(patched, target_dir)
+    any_changed = any_changed or did_vendors
+
     if not any_changed:
         return True
 
-    target_dir = os.path.dirname(os.path.abspath(file_path))
     tmp_path = None
     try:
         fd, tmp_path = tempfile.mkstemp(prefix=".patch_main_", suffix=".js", dir=target_dir)

@@ -27,6 +27,7 @@ var imeScrollTargets = null;
 
 var SCROLLBAR_DOC_EVENTS = {
   pointerdown: true,
+  pointerover: true,
   pointerup: true,
   pointercancel: true,
   contextmenu: true,
@@ -445,6 +446,8 @@ function installStyles(documentRef) {
       var oledPref = global.localStorage ? global.localStorage.getItem('ag_oled_black') : null;
       if (oledPref === 'false') {
         oledEnabled = false;
+      } else if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.oledBlack === 'boolean') {
+        oledEnabled = global.__AG_HOST_FLAGS__.oledBlack;
       } else if (global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
           && typeof global.Android.isOledBlack === 'function'
           && global.Android.isOledBlack(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) === false) {
@@ -545,7 +548,6 @@ function installStyles(documentRef) {
       '  contain-intrinsic-size: auto 220px;',
       '}',
       '[data-testid="autoscroll-viewport"] > div > .scroll-mt-4,',
-      '[data-testid="autoscroll-viewport"] [role="article"][aria-label="Agent response"],',
       '.artifact-viewer, .artifact-card {',
       '  contain: style;',
       '}',

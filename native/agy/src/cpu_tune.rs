@@ -1,5 +1,12 @@
 #[cfg(any(target_os = "android", target_os = "linux"))]
 use std::fs;
+#[cfg(any(target_os = "android", target_os = "linux"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+static ORIGINAL_AFFINITY_SAVED: AtomicBool = AtomicBool::new(false);
+#[cfg(any(target_os = "android", target_os = "linux"))]
+static mut ORIGINAL_AFFINITY: libc::cpu_set_t = unsafe { std::mem::zeroed() };
 
 /// Given `(cpu_id, max_freq_khz)` pairs, returns the IDs of the lowest-frequency
 /// efficiency cores if and only if the SoC is heterogeneous (`min_freq < max_freq`).
@@ -66,6 +73,18 @@ pub fn apply_background_priority(nice_delta: i32, pin_efficiency: bool) {
                     }
                 }
                 if any {
+                    if !ORIGINAL_AFFINITY_SAVED.load(Ordering::Relaxed) {
+                        let mut orig: libc::cpu_set_t = std::mem::zeroed();
+                        if libc::sched_getaffinity(
+                            0,
+                            std::mem::size_of::<libc::cpu_set_t>(),
+                            &mut orig,
+                        ) == 0
+                        {
+                            ORIGINAL_AFFINITY = orig;
+                            ORIGINAL_AFFINITY_SAVED.store(true, Ordering::Release);
+                        }
+                    }
                     let _ = libc::sched_setaffinity(
                         0,
                         std::mem::size_of::<libc::cpu_set_t>(),
@@ -84,6 +103,14 @@ pub fn apply_background_priority(_nice_delta: i32, _pin_efficiency: bool) {}
 pub fn reset_child_priority() {
     unsafe {
         let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+        if ORIGINAL_AFFINITY_SAVED.load(Ordering::Acquire) {
+            let orig = ORIGINAL_AFFINITY;
+            let _ = libc::sched_setaffinity(
+                0,
+                std::mem::size_of::<libc::cpu_set_t>(),
+                &orig,
+            );
+        }
     }
 }
 
@@ -113,5 +140,10 @@ mod tests {
     fn skips_homogeneous_or_empty_cpus() {
         assert!(parse_efficiency_cpus(&[]).is_empty());
         assert!(parse_efficiency_cpus(&[(0, 2_000_000), (1, 2_000_000)]).is_empty());
+    }
+
+    #[test]
+    fn reset_child_priority_runs_cleanly() {
+        reset_child_priority();
     }
 }

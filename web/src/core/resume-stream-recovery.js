@@ -206,10 +206,7 @@ function shouldSniffStream(urlStr) {
 function wrapStreamingFetch(origFetch, url, opts) {
   var callerSignal = (opts && opts.signal) || (url && typeof url === 'object' && url.signal) || null;
   var streamCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  var resolveResume = null;
-  var resumeInterrupter = new Promise(function (resolve) {
-    resolveResume = resolve;
-  });
+  var pendingPullResolve = null;
   var closedByResume = false;
   var realReader = null;
   var streamUrlStr = String((url && typeof url === 'object' && url.url) || url || '');
@@ -339,6 +336,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
 
   function enqueueSniffChunk(chunk) {
     if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
+    if (isAgentStateStream && global.__AG_DIRECT_AGENT_STATE__ === true) return;
     pendingSniffQueue.push(chunk);
     if (!sniffTimer) {
       sniffTimer = origSetTimeout(flushSniffQueue, 0);
@@ -402,9 +400,9 @@ function wrapStreamingFetch(origFetch, url, opts) {
   }
 
   function resolveResumeOnce() {
-    if (resolveResume) {
-      var r = resolveResume;
-      resolveResume = null;
+    if (pendingPullResolve) {
+      var r = pendingPullResolve;
+      pendingPullResolve = null;
       try { r({ done: true, value: undefined }); } catch (e) {}
     }
   }
@@ -465,7 +463,26 @@ function wrapStreamingFetch(origFetch, url, opts) {
           controller.close();
           return Promise.resolve();
         }
-        return Promise.race([realReader.read(), resumeInterrupter]).then(function (res) {
+        return new Promise(function (resolve, reject) {
+          var settled = false;
+          pendingPullResolve = function (val) {
+            if (settled) return;
+            settled = true;
+            pendingPullResolve = null;
+            resolve(val);
+          };
+          realReader.read().then(function (res) {
+            if (settled) return;
+            settled = true;
+            pendingPullResolve = null;
+            resolve(res);
+          }, function (err) {
+            if (settled) return;
+            settled = true;
+            pendingPullResolve = null;
+            reject(err);
+          });
+        }).then(function (res) {
           if (!res || res.done || closedByResume) {
             cleanupStream(!closedByResume);
             controller.close();

@@ -82,14 +82,19 @@ public final class CoreEventWatcher {
             return;
         }
         try {
-            String safeLine = redactedLine.trim();
-            if (safeLine.isEmpty()) {
+            // 1. Fatal errors (highest priority)
+            if (isFatalErrorLine(redactedLine)) {
+                handleFatalError(redactedLine.trim());
                 return;
             }
-
-            // 1. Fatal errors (highest priority)
-            if (isFatalErrorLine(safeLine)) {
-                handleFatalError(safeLine);
+            if (redactedLine.indexOf("SUBAGENT_") < 0
+                    && redactedLine.indexOf("WAITING_") < 0
+                    && redactedLine.indexOf("ANTIGRAVITY_") < 0
+                    && redactedLine.indexOf('[') < 0) {
+                return;
+            }
+            String safeLine = redactedLine.trim();
+            if (safeLine.isEmpty()) {
                 return;
             }
 

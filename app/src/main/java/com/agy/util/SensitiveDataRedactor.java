@@ -65,25 +65,28 @@ public final class SensitiveDataRedactor {
                 current = output.toString();
             }
         }
-        if (!mightContainSensitiveField(current)) {
-            return current;
+        String redacted = current;
+        if ((current.indexOf(':') >= 0 || current.indexOf('=') >= 0)
+                && mightContainKeyValueSecret(current)) {
+            redacted = SECRET_FIELD.matcher(redacted).replaceAll("$1<redacted>");
+            redacted = SENSITIVE_HEADER.matcher(redacted).replaceAll("$1<redacted>");
         }
-        String redacted = SECRET_FIELD.matcher(current).replaceAll("$1<redacted>");
-        redacted = SENSITIVE_HEADER.matcher(redacted).replaceAll("$1<redacted>");
-        return BEARER.matcher(redacted).replaceAll("$1<redacted>");
+        if (containsIgnoreCase(redacted, "bearer")) {
+            redacted = BEARER.matcher(redacted).replaceAll("$1<redacted>");
+        }
+        return redacted;
     }
 
-    private static boolean mightContainSensitiveField(String s) {
+    private static boolean mightContainKeyValueSecret(String s) {
         return containsIgnoreCase(s, "token")
                 || containsIgnoreCase(s, "secret")
                 || containsIgnoreCase(s, "pass")
                 || containsIgnoreCase(s, "key")
-                || containsIgnoreCase(s, "code")
+                || containsIgnoreCase(s, "device")
                 || containsIgnoreCase(s, "verif")
-                || containsIgnoreCase(s, "state")
+                || containsIgnoreCase(s, "session")
                 || containsIgnoreCase(s, "auth")
-                || containsIgnoreCase(s, "cookie")
-                || containsIgnoreCase(s, "bearer");
+                || containsIgnoreCase(s, "cookie");
     }
 
     private static boolean containsIgnoreCase(String haystack, String lowerNeedle) {

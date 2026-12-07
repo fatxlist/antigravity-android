@@ -55,9 +55,22 @@ pub fn strip_godebug_netdns_go(raw: &str) -> Option<String> {
     }
 }
 
+fn tool_needs_plugin_env(tool: &str) -> bool {
+    matches!(
+        tool,
+        "bash" | "sh" | "git" | "gh" | "curl" | "node" | "python" | "python3" | "npm" | "npx" | "env" | "printenv"
+    ) || tool.starts_with("agy")
+}
+
 pub fn configure_bionic_env(home: &Path, prefix: &Path) {
+    configure_bionic_env_for_tool(home, prefix, true);
+}
+
+pub fn configure_bionic_env_for_tool(home: &Path, prefix: &Path, apply_plugin_env: bool) {
     let tmp_dir = prefix.join("tmp");
-    let _ = fs::create_dir_all(&tmp_dir);
+    if !tmp_dir.is_dir() {
+        let _ = fs::create_dir_all(&tmp_dir);
+    }
 
     std::env::set_var("PREFIX", prefix);
     std::env::set_var("HOME", home);
@@ -116,11 +129,16 @@ pub fn configure_bionic_env(home: &Path, prefix: &Path) {
             None => std::env::remove_var("GODEBUG"),
         }
     }
+    for var in ["GOMAXPROCS", "GOGC", "GOMEMLIMIT", "MALLOC_ARENA_MAX", "GLIBC_TUNABLES"] {
+        std::env::remove_var(var);
+    }
 
     let profile_plugin_env = prefix.join("etc").join("profile.d").join("05-plugin-env.sh");
     if profile_plugin_env.is_file() {
         std::env::set_var("BASH_ENV", &profile_plugin_env);
-        plugin_env::apply_to_current_env();
+        if apply_plugin_env {
+            plugin_env::apply_to_current_env();
+        }
     } else if std::env::var("GIT_CONFIG_COUNT").is_err() {
         let git_cred = prefix.join("bin").join("agy-git-credential");
         if is_executable_file(&git_cred) {
@@ -133,7 +151,7 @@ pub fn configure_bionic_env(home: &Path, prefix: &Path) {
 
 pub fn run_tool(tool: &str, args: &[String]) -> i32 {
     let (home, prefix) = resolve_home_and_prefix();
-    configure_bionic_env(&home, &prefix);
+    configure_bionic_env_for_tool(&home, &prefix, tool_needs_plugin_env(tool));
 
     let bin_dir = prefix.join("bin");
     if tool == "bash" || tool == "sh" {
