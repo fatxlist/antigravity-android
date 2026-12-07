@@ -209,7 +209,7 @@ graph TD
 ---
 
 ## Subdirectories & Boundaries
-- `src`: [./src/README.md](./src/README.md) - Android host application manifest (`AndroidManifest.xml`), resources (`res/`), and production Java packages (`./src/main/java/com/agy/README.md`).
+- `src`: `./src/main/AndroidManifest.xml`, resources (`./src/main/res/`), and production Java packages (`./src/main/java/com/agy/README.md`).
 
 ## Global Invariants
 - **Target SDK & Binary Execution Boundary**: `[src/main/AndroidManifest.xml:targetSdkVersion]` pins `targetSdkVersion="28"` (`minSdkVersion="24"`) so Android permits `exec` of `libloader.so` and `language_server` inside `<filesDir>/runtime/bin`.

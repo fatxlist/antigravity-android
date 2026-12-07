@@ -65,13 +65,6 @@ public class NativeSplashDotsView extends View {
         }
     }
 
-    public void setDotColor(int color) {
-        // Adapt dark/light mode from theme color
-        isDark = (color == android.graphics.Color.WHITE);
-        updateTint();
-        invalidate();
-    }
-
     public void setDark(boolean dark) {
         isDark = dark;
         updateTint();

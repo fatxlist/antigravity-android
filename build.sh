@@ -5,6 +5,7 @@
 #   bash build.sh --dev              # Build debuggable dev edition (dist/antigravity-dev.apk)
 #   bash build.sh --allow-debug-sign # Build release package signed with debug keystore for local testing
 #   bash build.sh --fast             # Fast uncompressed assets iteration
+#   bash build.sh --clean            # Clean build/, env/dist/, web/generated/, and __pycache__
 
 set -euo pipefail
 

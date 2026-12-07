@@ -22,7 +22,6 @@ public final class EnvPaths {
     public static final String ASSET_MANIFEST = "env/manifest.json";
     public static final String ASSET_OVERLAY = "env/overlay";
     public static final String ASSET_PKG = "env/pkg";
-    public static final String ASSET_BUS = "bus";
 
     /** Termux and AGY prefixes occur in both legacy /data/data and modern /data/user/N paths. */
     private static final String ANDROID_PREFIX_REGEX =

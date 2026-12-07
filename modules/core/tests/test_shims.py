@@ -16,7 +16,6 @@ SHIM_TIMEOUT = 15
 class TestShims(unittest.TestCase):
     def setUp(self):
         self.system_xdg = os.path.join(MODULE_ROOT, "shims", "system", "xdg_open.sh")
-        self.browser_xdg = os.path.join(MODULE_ROOT, "shims", "browser", "xdg_open.sh")
 
     def _run_shim(self, shim_path: str, args: list) -> subprocess.CompletedProcess:
         env = os.environ.copy()
@@ -34,37 +33,32 @@ class TestShims(unittest.TestCase):
         )
 
     def test_01_http_url_extraction(self):
-        for shim in (self.system_xdg, self.browser_xdg):
-            self.assertTrue(os.path.isfile(shim), f"Missing shim: {shim}")
-            res = self._run_shim(shim, ["http://localhost:3000/dashboard"])
-            self.assertEqual(res.returncode, 0)
-            self.assertIn("AGY_OPEN_URL=http://localhost:3000/dashboard", res.stdout)
-            self.assertIn("ANTIGRAVITY_OPEN_URL: http://localhost:3000/dashboard", res.stdout)
+        self.assertTrue(os.path.isfile(self.system_xdg), f"Missing shim: {self.system_xdg}")
+        res = self._run_shim(self.system_xdg, ["http://localhost:3000/dashboard"])
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("AGY_OPEN_URL=http://localhost:3000/dashboard", res.stdout)
+        self.assertIn("ANTIGRAVITY_OPEN_URL: http://localhost:3000/dashboard", res.stdout)
 
     def test_02_https_with_leading_flags(self):
-        for shim in (self.system_xdg, self.browser_xdg):
-            res = self._run_shim(shim, ["--new-window", "-u", "https://antigravity.google.com/oauth"])
-            self.assertEqual(res.returncode, 0)
-            self.assertIn("AGY_OPEN_URL=https://antigravity.google.com/oauth", res.stdout)
-            self.assertIn("ANTIGRAVITY_OPEN_URL: https://antigravity.google.com/oauth", res.stdout)
+        res = self._run_shim(self.system_xdg, ["--new-window", "-u", "https://antigravity.google.com/oauth"])
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("AGY_OPEN_URL=https://antigravity.google.com/oauth", res.stdout)
+        self.assertIn("ANTIGRAVITY_OPEN_URL: https://antigravity.google.com/oauth", res.stdout)
 
     def test_03_fallback_non_dash_argument(self):
-        for shim in (self.system_xdg, self.browser_xdg):
-            res = self._run_shim(shim, ["-a", "-b", "file:///storage/emulated/0/docs/manual.html"])
-            self.assertEqual(res.returncode, 0)
-            self.assertIn("AGY_OPEN_URL=file:///storage/emulated/0/docs/manual.html", res.stdout)
+        res = self._run_shim(self.system_xdg, ["-a", "-b", "file:///storage/emulated/0/docs/manual.html"])
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("AGY_OPEN_URL=file:///storage/emulated/0/docs/manual.html", res.stdout)
 
     def test_04_no_arguments_clean_exit(self):
-        for shim in (self.system_xdg, self.browser_xdg):
-            res = self._run_shim(shim, [])
-            self.assertEqual(res.returncode, 0)
-            self.assertEqual(res.stdout.strip(), "")
+        res = self._run_shim(self.system_xdg, [])
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "")
 
     def test_05_flags_only_clean_exit(self):
-        for shim in (self.system_xdg, self.browser_xdg):
-            res = self._run_shim(shim, ["--help", "-v", "--version"])
-            self.assertEqual(res.returncode, 0)
-            self.assertEqual(res.stdout.strip(), "")
+        res = self._run_shim(self.system_xdg, ["--help", "-v", "--version"])
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(res.stdout.strip(), "")
 
     def test_06_browser_delegates_to_xdg_open(self):
         # Create a temp dir with xdg-open and delegate shims
@@ -81,8 +75,12 @@ class TestShims(unittest.TestCase):
             os.chmod(xdg_dest, 0o755)
 
             chrome_dest = os.path.join(tmp, "chrome")
-            shutil.copyfile(os.path.join(MODULE_ROOT, "shims", "browser", "chrome.sh"), chrome_dest)
-            os.chmod(chrome_dest, 0o755)
+            try:
+                os.symlink("xdg-open", chrome_dest)
+            except OSError:
+                with open(chrome_dest, "w", encoding="utf-8", newline="\n") as f:
+                    f.write('#!/bin/sh\nexec "$(dirname "$0")/xdg-open" "$@"\n')
+                os.chmod(chrome_dest, 0o755)
 
             env = os.environ.copy()
             env["AGY_SHIM_NO_AM"] = "1"

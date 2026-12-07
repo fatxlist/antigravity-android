@@ -12,7 +12,6 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 MODULE_ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(MODULE_ROOT, "manifest"))
 
-import file_hasher
 import manifest_builder
 import manifest_verifier
 
@@ -31,11 +30,7 @@ class TestManifest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
-    def test_01_file_hasher(self):
-        h = file_hasher.hash_file(self.file1)
-        self.assertEqual(len(h), 64)
-
-    def test_02_build_and_verify_manifest(self):
+    def test_01_build_and_verify_manifest(self):
         manifest_path = os.path.join(self.tmp_dir, "manifest.json")
         m = manifest_builder.build_manifest(self.tmp_dir, manifest_path)
         self.assertIn("files", m)
@@ -44,7 +39,7 @@ class TestManifest(unittest.TestCase):
         # Verify valid manifest
         self.assertTrue(manifest_verifier.verify_manifest(manifest_path, self.tmp_dir))
 
-    def test_03_detect_tampering(self):
+    def test_02_detect_tampering(self):
         manifest_path = os.path.join(self.tmp_dir, "manifest.json")
         manifest_builder.build_manifest(self.tmp_dir, manifest_path)
 

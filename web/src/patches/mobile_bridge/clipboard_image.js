@@ -285,7 +285,7 @@ function hasNativeClipboardImage() {
   var android = getAndroid();
   try {
     if (android && typeof android.hasClipboardImage === 'function') {
-      return !!android.hasClipboardImage();
+      return !!android.hasClipboardImage(getNativeToken());
     }
   } catch (_) {}
   return false;

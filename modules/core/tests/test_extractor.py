@@ -14,7 +14,6 @@ sys.path.insert(0, os.path.join(MODULE_ROOT, "unpack"))
 
 import archive_detector
 import extractor
-import permissions
 
 class TestCoreExtractor(unittest.TestCase):
     def setUp(self):
@@ -41,14 +40,6 @@ class TestCoreExtractor(unittest.TestCase):
         # Detect extracted binary format
         t = archive_detector.detect_type(dest_bin)
         self.assertEqual(t, "elf")
-
-    def test_03_permissions(self):
-        sample_file = os.path.join(self.tmp_dir, "sample.sh")
-        with open(sample_file, "w") as f:
-            f.write("#!/bin/sh\necho test\n")
-        permissions.make_executable(sample_file)
-        mode = os.stat(sample_file).st_mode
-        self.assertTrue(bool(mode & 0o111))
 
 if __name__ == "__main__":
     unittest.main()

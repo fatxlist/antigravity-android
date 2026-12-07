@@ -277,7 +277,8 @@ fn resolve_logo_path(prefix: &Path) -> Option<PathBuf> {
 }
 
 fn rish_test_file(rish_bin: &Path, target: &str) -> bool {
-    let cmd = format!("test -f {}", posix_sh_quote(target));
+    let q = posix_sh_quote(target);
+    let cmd = format!("test -f {q} && ! test -L {q}");
     Command::new(rish_bin)
         .args(["-c", &cmd])
         .stdout(std::process::Stdio::null())
@@ -348,7 +349,7 @@ pub fn run(args: &[String]) -> i32 {
                     if !rish_test_file(&rish_bin, logo_cache) {
                         let q_src = posix_sh_quote(&src_logo.to_string_lossy());
                         let q_dst = posix_sh_quote(logo_cache);
-                        let cp_cmd = format!("cp -f {q_src} {q_dst} && chmod 644 {q_dst}");
+                        let cp_cmd = format!("rm -f {q_dst} && cp -fP {q_src} {q_dst} && chmod 644 {q_dst}");
                         let _ = Command::new(&rish_bin)
                             .args(["-c", &cp_cmd])
                             .stdout(std::process::Stdio::null())

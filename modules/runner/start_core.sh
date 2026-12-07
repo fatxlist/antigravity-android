@@ -46,10 +46,8 @@ is_port_in_use() {
 }
 
 PID_FILE="$RT/standalone.pid"
-SPLITTER_PID_FILE="$RT/standalone.splitter_pid"
 PGID_FILE="$RT/standalone.pgid"
 META_FILE="$RT/standalone.json"
-FIFO_FILE="$RT/core_stream.fifo"
 LOG_FILE="$RT/core_output.log"
 
 # Pre-flight check: ensure target port is free, or clean up zombie/stale processes
@@ -138,45 +136,29 @@ if [ "${AGY_ENABLE_SIDECARS:-0}" = "1" ]; then
 fi
 
 echo "[*] Launching core server on port $PORT..."
-echo "[*] Connecting stdout/stderr to modules/io stream splitter..."
 
 # Enable job control (set -m) so background processes get their own process groups
 set -m
 
-# Setup named FIFO for clean stdout/stderr streaming without subshell PID leak
-rm -f "$FIFO_FILE"
-mkfifo "$FIFO_FILE"
-exec 3<>"$FIFO_FILE"
-
-# 1. Start stream_splitter interceptor in background reading from FIFO
-python3 -u "$MODULES_DIR/io/interceptors/stream_splitter.py" < "$FIFO_FILE" > "$LOG_FILE" 2>&1 3>&- &
-SPLITTER_PID=$!
-
-# 2. Launch the core process directly with stdout and stderr redirected to FIFO
-"${CMD[@]}" > "$FIFO_FILE" 2>&1 3>&- &
+# Launch the core process directly with stdout and stderr redirected to LOG_FILE
+"${CMD[@]}" > "$LOG_FILE" 2>&1 &
 CORE_PID=$!
-
-exec 3>&-
 
 # Determine PGID of the core process
 CORE_PGID=$(awk '{print $5}' "/proc/$CORE_PID/stat" 2>/dev/null || echo "$CORE_PID")
 
 # Persist PIDs and metadata
 echo "$CORE_PID" > "$PID_FILE"
-echo "$SPLITTER_PID" > "$SPLITTER_PID_FILE"
 echo "$CORE_PGID" > "$PGID_FILE"
 
 cat <<EOF > "$META_FILE"
 {
   "pid": $CORE_PID,
-  "splitter_pid": $SPLITTER_PID,
   "pgid": $CORE_PGID,
   "port": $PORT,
-  "log_file": "$LOG_FILE",
-  "fifo_file": "$FIFO_FILE"
+  "log_file": "$LOG_FILE"
 }
 EOF
 
 echo "[OK] Core process started with PID: $CORE_PID (PGID: $CORE_PGID)"
-echo "[OK] Stream splitter started with PID: $SPLITTER_PID"
 echo "[*] Log stream: $LOG_FILE"

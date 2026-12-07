@@ -30,10 +30,11 @@ def assemble_runtime(core_bin_path: str, module_root: str, out_dir: str, dry_run
     print(f"[*] Assembling runtime assets -> {out_dir}")
     if dry_run:
         print("[*] (Dry-run mode: verifying inputs only)")
+        canonical_cert = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(module_root))), "env", "overlay", "etc", "tls", "cert.pem")
         assert os.path.isfile(core_bin_path), f"Missing core binary: {core_bin_path}"
         assert os.path.isfile(loader_path), f"Missing loader: {loader_path}"
         assert os.path.isdir(shims_dir), f"Missing shims: {shims_dir}"
-        assert os.path.isdir(certs_dir), f"Missing certs: {certs_dir}"
+        assert os.path.isdir(certs_dir) or os.path.isfile(canonical_cert), f"Missing certs: {certs_dir}"
         assert os.path.isdir(seed_dir), f"Missing seed: {seed_dir}"
         print("[OK] Dry-run passed. All inputs verified.")
         return {"dry_run": True}

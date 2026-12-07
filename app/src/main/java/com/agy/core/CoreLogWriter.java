@@ -118,17 +118,6 @@ public final class CoreLogWriter {
             writeRedactedLine(SensitiveDataRedactor.redactLine(rawLine), true);
         }
 
-        public synchronized void flushQuietly() {
-            if (writer != null && !closed) {
-                try {
-                    writer.flush();
-                    pendingLines = 0;
-                    lastFlushMs = System.currentTimeMillis();
-                } catch (IOException ignored) {
-                }
-            }
-        }
-
         @Override
         public synchronized void close() {
             if (closed) {

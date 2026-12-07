@@ -32,7 +32,7 @@ fetch() {
     printf 'Get:%s %s%s\n' "$idx" "$url" "$sz_str"
     local cacert_args=()
     [ -s "${PKG_CERT:-}" ] && cacert_args=(--cacert "$PKG_CERT")
-    curl -# -fL --retry 3 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" \
+    curl --proto '=https' --tlsv1.2 -# -fL --retry 3 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" \
         || { rm -f "$out.part"; die "download failed: $url"; }
     if [ -n "$sha" ]; then
         have="$(sha256sum "$out.part" | cut -d' ' -f1)"
@@ -101,6 +101,8 @@ fetch_batch() {
                 {
                     printf 'url = "%s"\n' "$(_escape_curl_cfg "$url")"
                     printf 'output = "%s"\n' "$(_escape_curl_cfg "$out.part")"
+                    printf 'proto = "=https"\n'
+                    printf 'tlsv1.2\n'
                     printf 'fail\n'
                     printf 'location\n'
                     printf 'retry = 2\n'
@@ -119,7 +121,7 @@ fetch_batch() {
                 mkdir -p "$(dirname "$out")"
                 local cacert_args=()
                 [ -s "${PKG_CERT:-}" ] && cacert_args=(--cacert "$PKG_CERT")
-                curl -sSfL --retry 2 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" || rm -f "$out.part"
+                curl --proto '=https' --tlsv1.2 -sSfL --retry 2 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" || rm -f "$out.part"
             done
         fi
 

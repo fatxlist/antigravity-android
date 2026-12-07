@@ -3,7 +3,6 @@ package com.agy.util;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
-import android.system.Os;
 import android.util.Base64;
 import android.util.Base64OutputStream;
 
@@ -11,7 +10,6 @@ import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -38,9 +36,11 @@ import java.util.zip.ZipOutputStream;
  */
 public final class BackupRestoreHelper {
 
-    private static final String TAG = "BackupRestoreHelper";
     private static final int BUFFER_SIZE = 32 * 1024;
     private static final long MAX_PROJECT_BYTES = 128L * 1024L * 1024L;
+    private static final int MAX_RESTORE_ENTRIES = 10_000;
+    private static final long MAX_RESTORE_ENTRY_BYTES = 64L * 1024L * 1024L;
+    private static final long MAX_RESTORE_TOTAL_BYTES = MAX_PROJECT_BYTES;
     private static final long MAX_GITHUB_SYNC_BYTES = 24L * 1024L * 1024L;
     private static final String GITHUB_SYNC_FILE = "sync-github.json";
 
@@ -179,10 +179,15 @@ public final class BackupRestoreHelper {
         }
         int restored = 0;
         int skipped = 0;
+        int entryCount = 0;
+        long totalRestoredBytes = 0L;
         byte[] buf = new byte[BUFFER_SIZE];
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(is, BUFFER_SIZE))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
+                if (++entryCount > MAX_RESTORE_ENTRIES) {
+                    return errorJson("backup_too_many_entries");
+                }
                 String name = entry.getName();
                 if (entry.isDirectory() || name == null || name.isEmpty() || "backup_manifest.json".equals(name)) {
                     zis.closeEntry();
@@ -205,20 +210,36 @@ public final class BackupRestoreHelper {
                     throw new IOException("cannot create dir " + parent);
                 }
                 File tmp = new File(parent, target.getName() + ".restore.tmp");
-                try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                    int n;
-                    while ((n = zis.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
+                long entryBytes = 0L;
+                boolean committed = false;
+                try {
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        int n;
+                        while ((n = zis.read(buf)) > 0) {
+                            entryBytes += n;
+                            if (entryBytes > MAX_RESTORE_ENTRY_BYTES) {
+                                return errorJson("backup_entry_too_large");
+                            }
+                            totalRestoredBytes += n;
+                            if (totalRestoredBytes > MAX_RESTORE_TOTAL_BYTES) {
+                                return errorJson("backup_size_limit_exceeded");
+                            }
+                            fos.write(buf, 0, n);
+                        }
+                        fos.flush();
                     }
-                    fos.flush();
-                }
-                if (!tmp.renameTo(target)) {
-                    //noinspection ResultOfMethodCallIgnored
-                    target.delete();
                     if (!tmp.renameTo(target)) {
                         //noinspection ResultOfMethodCallIgnored
+                        target.delete();
+                        if (!tmp.renameTo(target)) {
+                            throw new IOException("cannot commit " + target);
+                        }
+                    }
+                    committed = true;
+                } finally {
+                    if (!committed) {
+                        //noinspection ResultOfMethodCallIgnored
                         tmp.delete();
-                        throw new IOException("cannot commit " + target);
                     }
                 }
                 restored++;
@@ -612,14 +633,8 @@ public final class BackupRestoreHelper {
     }
 
     private static void writePrivateJson(File file, JSONObject obj) throws Exception {
-        File parent = file.getParentFile();
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            throw new IOException("cannot create " + parent);
-        }
-        AtomicFileWriter.writeText(file, obj.toString(2) + "\n");
-        try {
-            Os.chmod(file.getAbsolutePath(), 0600);
-        } catch (Throwable ignored) {
+        if (!AtomicFileWriter.writePrivateText(file, obj.toString(2) + "\n")) {
+            throw new IOException("cannot write " + file);
         }
     }
 

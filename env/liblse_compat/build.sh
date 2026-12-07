@@ -13,5 +13,6 @@ if printf '%s' "$TARGET" | grep -qi android; then
     exit 1
 fi
 
-"$CC" $CFLAGS "$DIR/liblse_compat.c" -o "$DIR/liblse_compat.so"
-echo "Built: $DIR/liblse_compat.so"
+OUT="${OUT:-$DIR/../../modules/core/glibc/liblse_compat.so}"
+"$CC" $CFLAGS "$DIR/liblse_compat.c" -o "$OUT"
+echo "Built: $OUT"

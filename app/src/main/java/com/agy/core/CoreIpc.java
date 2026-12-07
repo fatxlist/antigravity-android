@@ -162,10 +162,6 @@ public final class CoreIpc {
         return cachedCloudProxyRunning;
     }
 
-    public static boolean hasCachedActiveAgents() {
-        return cachedHasActiveAgents;
-    }
-
     public static void setCachedHasActiveAgents(boolean active) {
         cachedHasActiveAgents = active;
     }

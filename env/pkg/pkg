@@ -27,7 +27,7 @@ cmd_update() {
         printf 'Get:%s %s %s/%s %s Packages\n' "$i" "$url" "$PKG_CHANNEL" "$PKG_COMPONENT" "$PKG_ARCH"
         before_sig=""
         [ -s "$gz" ] && before_sig="$(stat -c '%Y:%s' "$gz" 2>/dev/null || wc -c < "$gz" 2>/dev/null || true)"
-        local curl_args=(-# -fL --retry 2 --connect-timeout 10 --cacert "$PKG_CERT")
+        local curl_args=(--proto '=https' --tlsv1.2 -# -fL --retry 2 --connect-timeout 10 --cacert "$PKG_CERT")
         [ -s "$gz" ] && [ -s "$idx" ] && curl_args+=(-z "$gz")
         if curl "${curl_args[@]}" -o "$gz" "$repo_url"; then
             after_sig="$(stat -c '%Y:%s' "$gz" 2>/dev/null || wc -c < "$gz" 2>/dev/null || true)"

@@ -137,7 +137,7 @@ function setExtraKeysState(visible) {
   var android = getAndroid();
   try {
     if (android && typeof android.setExtraKeysVisible === 'function') {
-      android.setExtraKeysVisible(next);
+      android.setExtraKeysVisible(getNativeToken(), next);
       return true;
     }
   } catch (e) {

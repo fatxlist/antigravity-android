@@ -76,20 +76,6 @@ public final class EnvBundleManifest {
         }
     }
 
-    public void verifyBootstrap(File archive) throws IOException {
-        try {
-            String actual = Sha256.of(archive);
-            if (!bootstrapSha256.equals(actual)) {
-                throw new IOException("bootstrap sha256 mismatch: got " + actual
-                        + " want " + bootstrapSha256);
-            }
-        } catch (IOException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IOException("cannot hash bootstrap archive", e);
-        }
-    }
-
     private static String requireSha256(String value, String name) {
         if (value == null || !SHA256.matcher(value).matches()) {
             throw new IllegalStateException("invalid env manifest field: " + name);

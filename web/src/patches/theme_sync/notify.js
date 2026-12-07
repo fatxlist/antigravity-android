@@ -74,18 +74,21 @@ function notify() {
 
   try {
     if (window.Android) {
+      var bridgeToken = typeof window.__AG_NATIVE_BRIDGE_TOKEN__ === 'string'
+        ? window.__AG_NATIVE_BRIDGE_TOKEN__
+        : '';
       state.hasAndroid = true;
       // Only persist explicit user preference from body class transitions after boot,
       // never overwrite Android's "system" mode during initial pre-React load.
       if (bodyChanged && state.notifications > 1 && !window.__agThemeExplicitSync) {
         if (typeof window.Android.setThemeByUser === 'function') {
-          window.Android.setThemeByUser(bodyTheme);
+          window.Android.setThemeByUser(bridgeToken, bodyTheme);
         } else if (typeof window.Android.setTheme === 'function') {
-          window.Android.setTheme(bodyTheme);
+          window.Android.setTheme(bridgeToken, bodyTheme);
         }
       }
       if (typeof window.Android.onVisualThemeChanged === 'function') {
-        window.Android.onVisualThemeChanged(theme);
+        window.Android.onVisualThemeChanged(bridgeToken, theme);
       }
       syncSurfaceColor();
       if (state.surfaceSyncTimer) clearTimeout(state.surfaceSyncTimer);

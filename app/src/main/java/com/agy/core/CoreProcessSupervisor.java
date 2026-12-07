@@ -2,7 +2,6 @@ package com.agy.core;
 
 import android.content.Context;
 import android.system.Os;
-import android.text.TextUtils;
 import android.util.Log;
 
 import com.agy.BuildConfig;
@@ -11,7 +10,6 @@ import com.agy.runtime.RuntimeManager;
 import com.agy.util.AtomicFileWriter;
 import com.agy.util.CoreUrl;
 import com.agy.util.ErrorText;
-import com.agy.util.IoUtil;
 import com.agy.util.ProcessUtils;
 import com.agy.util.SensitiveDataRedactor;
 
@@ -24,8 +22,6 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**

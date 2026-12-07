@@ -38,7 +38,6 @@ modules/core/
 │   ├── checksum_checker.py     # Потоковая сверка SHA-256 файлов
 │   └── verify_pipeline.py      # Сквозной валидационный E2E-пайплайн (5 этапов)
 ├── manifest/                   # Генератор и верификатор манифеста
-│   ├── file_hasher.py          # Потоковый расчет SHA-256 (1MB chunks)
 │   ├── manifest_builder.py     # Сканирование директории и сборка manifest.json
 │   └── manifest_verifier.py    # Проверка целостности директории по manifest.json
 ├── bundle/                     # Сборка финального рантайма
@@ -195,13 +194,13 @@ python3 modules/core/validate/verify_pipeline.py
 - `[validate/verify_pipeline.py:run_pipeline]` / `[spec/checksums.json:archive]`: E2E verification pins `pristine/language_server.tar.gz` to SHA-256 `a246c31b65b61685d0827e67d0d2b25bea8e89a7fbbfad0660dc378a542eaa05` and validates both extracted `language_server` and `glibc/ld-linux-aarch64.so.1`.
 - `[bundle/layout.py:SUBDIRS]` / `[bundle/assemble.py:assemble_runtime]`: Runtime bundle layout is fixed to `("bin", "lib", "certs", "seed", "etc")` plus root `manifest.json`; `pack_binaries.py` installs the loader as both `bin/libloader.so` and `bin/ld-linux-aarch64.so.1`, normalizes copied shell scripts to LF, and preserves symlinks/delegators to `xdg-open`.
 - `[manifest/manifest_builder.py:build_manifest]` / `[manifest/manifest_verifier.py:verify_manifest]`: Manifest schema is `1` with UTC `generated_at` and POSIX `/` relative paths excluding only root `manifest.json`; verification checks all listed files without short-circuiting and does not flag unlisted extra files.
-- `[shims/system/xdg_open.sh:LD_PRELOAD]` / `[shims/privilege/rish.sh:env]`: All shell shims strip `LD_PRELOAD` and `LD_LIBRARY_PATH` before invoking Android `/system/bin/am` or `/system/bin/app_process`; `AGY_SHIM_NO_AM` disables `/system/bin/am` dispatch for testing.
+- `[shims/system/xdg_open.sh:LD_PRELOAD]` / `[env/overlay/bin/rish]`: All shell shims strip `LD_PRELOAD` and `LD_LIBRARY_PATH` before invoking Android `/system/bin/am` or `/system/bin/app_process`; `AGY_SHIM_NO_AM` disables `/system/bin/am` dispatch for testing.
 
 ## Side Effects
-- `[unpack/extractor.py:extract_core]` / `[unpack/permissions.py:make_executable]`: Creates destination directories, extracts/copies binaries to disk, and mutates POSIX permission bits via `os.chmod`.
+- `[unpack/extractor.py:extract_core]`: Creates destination directories, extracts/copies binaries to disk, and mutates POSIX permission bits via `os.chmod`.
 - `[bundle/assemble.py:assemble_runtime]` / `[manifest/manifest_builder.py:build_manifest]`: Creates the bundle tree under `out_dir`, copies/normalizes binaries, libraries, configs, certs, and seed files, creates symlinks in `bin/`, and writes `<out_dir>/manifest.json`.
 - `[validate/verify_pipeline.py:run_pipeline]`: Mutates `sys.path` at import time and creates/cleans a temporary sandbox (`tempfile.mkdtemp(prefix="agy_core_val_")`) for E2E extraction and assembly.
-- `[shims/system/xdg_open.sh:com.agy.ACTION_OPEN_URL]` / `[shims/privilege/rish.sh:exec]`: At Android runtime, shims emit stdout URL markers, dispatch `/system/bin/am` broadcasts/intents, apply `chmod 400` to `rish_shizuku.dex` on Android 14+, and `exec` `/system/bin/app_process`.
+- `[shims/system/xdg_open.sh:com.agy.ACTION_OPEN_URL]` / `[env/overlay/bin/rish]`: At Android runtime, shims emit stdout URL markers, dispatch `/system/bin/am` broadcasts/intents, apply `chmod 400` to `rish_shizuku.dex` on Android 14+, and `exec` `/system/bin/app_process`.
 
 ## Verification
 - Run: `bash modules/core/tests/run_all.sh`

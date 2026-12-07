@@ -89,7 +89,31 @@ struct ProxyState {
     slots: Mutex<SlotTable>,
     agent: ureq::Agent,
     upstream_override: Option<String>,
+    auth_token: Option<String>,
     active_conns: AtomicUsize,
+}
+
+pub fn authorize_and_strip_path(raw_path: &str, expected_token: Option<&str>) -> Option<String> {
+    let Some(tok) = expected_token else {
+        return Some(raw_path.to_string());
+    };
+    if tok.is_empty() {
+        return None;
+    }
+    let rest = raw_path.strip_prefix("/p/")?;
+    let sep = rest.find(|c| c == '/' || c == '?').unwrap_or(rest.len());
+    let candidate = &rest[..sep];
+    if !crate::gateway::constant_time_eq(candidate.as_bytes(), tok.as_bytes()) {
+        return None;
+    }
+    let tail = &rest[sep..];
+    if tail.is_empty() {
+        Some("/".to_string())
+    } else if tail.starts_with('?') {
+        Some(format!("/{tail}"))
+    } else {
+        Some(tail.to_string())
+    }
 }
 
 impl ProxyState {
@@ -117,6 +141,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         slots: Mutex::new(SlotTable::load(args.slots_path)),
         agent,
         upstream_override: args.upstream_override,
+        auth_token: args.auth_token,
         active_conns: AtomicUsize::new(0),
     });
 
@@ -221,7 +246,7 @@ fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
         if req_idx > 0 {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         }
-        let req = match read_http_request_from_reader(&mut reader) {
+        let mut req = match read_http_request_from_reader(&mut reader) {
             Ok(r) => {
                 if req_idx > 0 {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
@@ -238,14 +263,22 @@ fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
         };
 
         let keep_alive = wants_keep_alive(&req) && req_idx + 1 < MAX_KEEPALIVE_REQS;
-        let path_only = req.path.split('?').next().unwrap_or(&req.path);
-        if req.method == "GET" && path_only == "/healthz" {
+        let raw_path_only = req.path.split('?').next().unwrap_or(&req.path);
+        if req.method == "GET" && raw_path_only == "/healthz" {
             write_json_conn(stream, 200, b"{\"ok\":true}", keep_alive);
             if !keep_alive {
                 return;
             }
             continue;
         }
+
+        let Some(stripped_path) = authorize_and_strip_path(&req.path, state.auth_token.as_deref()) else {
+            let body = br#"{"error":{"code":401,"message":"unauthorized","status":"UNAUTHENTICATED"}}"#;
+            write_json_conn(stream, 401, body, false);
+            return;
+        };
+        req.path = stripped_path;
+        let path_only = req.path.split('?').next().unwrap_or(&req.path);
 
         if req.method == "POST" {
             match path_only {
@@ -782,6 +815,7 @@ mod tests {
                 .redirects(0)
                 .build(),
             upstream_override: Some(base_url.clone()),
+            auth_token: None,
             active_conns: AtomicUsize::new(0),
         };
 

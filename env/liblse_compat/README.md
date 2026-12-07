@@ -8,7 +8,7 @@ Builds a standalone AArch64 preloadable shared library (`liblse_compat.so`) comp
 - `[liblse_compat.c:init_lse_compat]` Static library entrypoint marked `__attribute__((constructor(101)))` invoked automatically at shared-library load time.
 - `[build.sh:CC]` Overridable C compiler environment variable defaulting to `clang`.
 - `[build.sh:CFLAGS]` Overridable compiler/linker flags defaulting to `"-march=armv8-a -moutline-atomics -O2 -Wall -fPIC -shared"` with no explicit `-l*` library flags.
-- `[build.sh:$DIR/liblse_compat.so]` Compiled shared-library artifact built from `$DIR/liblse_compat.c`.
+- `[build.sh:OUT]` Compiled shared-library artifact built from `$DIR/liblse_compat.c` (defaults to `modules/core/glibc/liblse_compat.so`).
 
 ## Invariants
 - `[build.sh:set]` Enforces strict Bash execution via `set -euo pipefail`.
@@ -25,7 +25,7 @@ Builds a standalone AArch64 preloadable shared library (`liblse_compat.so`) comp
 - `[liblse_compat.c:get_fpsimd_ctx]` Walks `uc->uc_mcontext.__reserved` records for `FPSIMD_MAGIC` (`0x46508001`), returning `NULL` (causing SIMD emulators to return `false`) if absent.
 
 ## Side Effects
-- `[build.sh:$CC]` Compiles `liblse_compat.c` to `$DIR/liblse_compat.so` on disk and prints `"Built: $DIR/liblse_compat.so"` to stdout.
+- `[build.sh:$CC]` Compiles `liblse_compat.c` to `$OUT` (default `modules/core/glibc/liblse_compat.so`) on disk and prints `"Built: $OUT"` to stdout.
 - `[liblse_compat.c:init_lse_compat]` Modifies process `SIGILL` kernel disposition via syscall `134`, sets `lse_handler_installed=true`, and writes diagnostic lines to stderr (fd `2`).
 - `[liblse_compat.c:sigaction]` Mutates static `old_sigill_act` for `SIGILL` and lazily caches `real_sigaction` via `dlsym(RTLD_NEXT, "sigaction")` when forwarding non-`SIGILL` calls.
 - `[liblse_compat.c:sigill_handler]` Executes atomic/volatile loads, stores, and RMWs against guest memory, mutates guest GPRs, FP/SIMD `vregs`, and `pc`, and on unhandled `SIGILL` writes PC/instruction hex to stderr before invoking chained `old_sigill_act` or resetting and re-raising `SIGILL`.

@@ -102,9 +102,9 @@ public final class AppHtmlInjector {
             hostFlags.put("oledBlack", bridge.isOledBlack(tok));
             hostFlags.put("sidecarsEnabled", bridge.isSidecarsEnabled(tok));
             hostFlags.put("coreIdleStopTimeoutMs", bridge.getCoreIdleStopTimeoutMs(tok));
-            hostFlags.put("voiceActive", bridge.isVoiceServiceActive());
-            hostFlags.put("voiceMuted", bridge.isVoiceMuted());
-            hostFlags.put("voiceDictating", bridge.isVoiceDictating());
+            hostFlags.put("voiceActive", bridge.isVoiceServiceActive(tok));
+            hostFlags.put("voiceMuted", bridge.isVoiceMuted(tok));
+            hostFlags.put("voiceDictating", bridge.isVoiceDictating(tok));
             String injected = injectWithValues(
                     html,
                     new JSONObject(bridge.getConfig()),
@@ -166,7 +166,7 @@ public final class AppHtmlInjector {
                     + "window.__AG_NATIVE_BRIDGE_TOKEN__=" + JSONObject.quote(bridgeToken != null ? bridgeToken : "") + ";"
                     + "window.AndroidBridge=window.Android;"
                     + "try{var u=new URL(window.location.href);if(!u.searchParams.has('useWebSocket')){u.searchParams.set('useWebSocket','false');window.history.replaceState(window.history.state,'',u.pathname+u.search+u.hash);}}catch(e){}"
-                    + "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker();}else{resolve(null);}});}};"
+                    + "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{resolve(null);}});}};"
                     + "})();</script>"
                     // Signals first paint back to native (AndroidBridge.onUiReady)
                     // so the splash is dismissed on real content, not a timer.

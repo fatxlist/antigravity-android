@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
 
 pub const MAX_META_BODY: usize = 4 * 1024 * 1024;
@@ -20,11 +20,6 @@ impl HttpRequest {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
-}
-
-pub fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, (u16, String)> {
-    let mut reader = BufReader::new(&*stream);
-    read_http_request_from_reader(&mut reader)
 }
 
 pub fn read_http_request_from_reader<R: BufRead>(reader: &mut R) -> Result<HttpRequest, (u16, String)> {

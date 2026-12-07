@@ -90,7 +90,7 @@ if [ "$CHANGED_MODE" = "1" ]; then
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         case "$f" in
-            modules/core/*|modules/patches/*|modules/io/*|modules/env/*|modules/builder/*)
+            modules/core/*|modules/patches/*|modules/builder/*)
                 RUN_MODULES=1
                 ;;
             modules/runner/*)
@@ -121,28 +121,22 @@ echo -e "\n${BLUE}==============================================================
 echo -e "${BLUE}  ANTIGRAVITY V2 - FULL TEST SUITE (jobs=$JOBS)                 ${NC}"
 echo -e "${BLUE}================================================================${NC}\n"
 
-echo -e "${BLUE}>>> [1/12] Checking version consistency...${NC}"
+echo -e "${BLUE}>>> [1/10] Checking version consistency...${NC}"
 python3 -B "$PROJECT_ROOT/modules/builder/check_versions.py"
 
 run_modules_group() {
-    echo -e "\n${BLUE}>>> [2/12] Testing modules/core...${NC}"
+    echo -e "\n${BLUE}>>> [2/10] Testing modules/core...${NC}"
     bash "$PROJECT_ROOT/modules/core/tests/run_all.sh"
 
-    echo -e "\n${BLUE}>>> [3/12] Testing modules/patches...${NC}"
+    echo -e "\n${BLUE}>>> [3/10] Testing modules/patches...${NC}"
     bash "$PROJECT_ROOT/modules/patches/tests/run_all.sh"
 
-    echo -e "\n${BLUE}>>> [4/12] Testing modules/io...${NC}"
-    bash "$PROJECT_ROOT/modules/io/tests/run_all.sh"
-
-    echo -e "\n${BLUE}>>> [5/12] Testing modules/env...${NC}"
-    bash "$PROJECT_ROOT/modules/env/tests/run_all.sh"
-
-    echo -e "\n${BLUE}>>> [6/12] Testing modules/builder...${NC}"
+    echo -e "\n${BLUE}>>> [4/10] Testing modules/builder...${NC}"
     bash "$PROJECT_ROOT/modules/builder/tests/run_all.sh"
 }
 
 run_native_group() {
-    echo -e "\n${BLUE}>>> [7/12] Testing native/agy Rust suite...${NC}"
+    echo -e "\n${BLUE}>>> [5/10] Testing native/agy Rust suite...${NC}"
     if command -v cargo >/dev/null 2>&1; then
         HOST_TRIPLE="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' | head -n 1 || true)"
         if [ "$HOST_TRIPLE" = "aarch64-linux-android" ] && ! command -v aarch64-linux-android24-clang >/dev/null 2>&1; then
@@ -156,16 +150,16 @@ run_native_group() {
         echo "[SKIP] cargo not found; skipping native/agy Rust tests"
     fi
 
-    echo -e "\n${BLUE}>>> [8/12] Testing env/tests unit suite...${NC}"
+    echo -e "\n${BLUE}>>> [6/10] Testing env/tests unit suite...${NC}"
     python3 -B -m unittest discover -s "$PROJECT_ROOT/env/tests" $UNITTEST_VERBOSE
 
-    echo -e "\n${BLUE}>>> [9/12] Building env assets and checking invariants...${NC}"
+    echo -e "\n${BLUE}>>> [7/10] Building env assets and checking invariants...${NC}"
     bash "$PROJECT_ROOT/env/build.sh" assets --if-stale
     bash "$PROJECT_ROOT/env/tests/invariant"
 }
 
 run_web_group() {
-    echo -e "\n${BLUE}>>> [10/12] Building web bundle and running web tests...${NC}"
+    echo -e "\n${BLUE}>>> [8/10] Building web bundle and running web tests...${NC}"
     local before_main after_main
     before_main="$(sha256sum "$PROJECT_ROOT/web/main.js" | cut -d' ' -f1)"
     if [ -z "${AGY_REUSE_MAIN_CHUNKS:-}" ] && python3 -B -c '
@@ -194,7 +188,7 @@ sys.exit(0 if all(os.path.getmtime(p) <= out_m for p in ins) else 1)
 }
 
 run_java_group() {
-    echo -e "\n${BLUE}>>> [11/12] Running Java unit tests...${NC}"
+    echo -e "\n${BLUE}>>> [9/10] Running Java unit tests...${NC}"
     bash "$PROJECT_ROOT/app/src/test/run_java_tests.sh"
 }
 
@@ -244,10 +238,10 @@ if [ "${#GROUP_CMDS[@]}" -gt 0 ]; then
 fi
 
 if [ "$RUN_E2E" = "1" ]; then
-    echo -e "\n${BLUE}>>> [12/12] Running Live E2E Server & Runtime Test...${NC}"
+    echo -e "\n${BLUE}>>> [10/10] Running Live E2E Server & Runtime Test...${NC}"
     AGY_REUSE_RUNTIME=1 bash "$PROJECT_ROOT/modules/runner/test_e2e.sh"
 else
-    echo -e "\n${BLUE}>>> [12/12] Skipping Live E2E Test (--fast / --no-e2e / --changed)${NC}"
+    echo -e "\n${BLUE}>>> [10/10] Skipping Live E2E Test (--fast / --no-e2e / --changed)${NC}"
 fi
 
 echo -e "\n${GREEN}================================================================${NC}"

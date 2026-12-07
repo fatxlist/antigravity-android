@@ -216,8 +216,9 @@ public final class ExternalModelStore {
             normalized.put("connections", outConns);
 
             File target = configFile(filesDir);
-            AtomicFileWriter.writeText(target, normalized.toString(2));
-            applyPrivatePermissions(target);
+            if (!AtomicFileWriter.writePrivateText(target, normalized.toString(2))) {
+                return errorJson("failed to save config");
+            }
 
             JSONObject ok = new JSONObject();
             ok.put("ok", true);
@@ -313,17 +314,6 @@ public final class ExternalModelStore {
             return "****";
         }
         return key.substring(0, 3) + "..." + key.substring(key.length() - 4);
-    }
-
-    private static void applyPrivatePermissions(File file) {
-        try {
-            file.setReadable(false, false);
-            file.setReadable(true, true);
-            file.setWritable(false, false);
-            file.setWritable(true, true);
-            file.setExecutable(false, false);
-        } catch (Throwable ignored) {
-        }
     }
 
     private static JSONObject defaultConfig() {

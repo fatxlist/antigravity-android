@@ -191,7 +191,6 @@ public final class EnvInstaller {
         if (fixPaths.isFile()) {
             FileModeUtil.setExec(fixPaths);
         }
-        BusInstaller.install(assets, prefix);
         TermuxHooksRemover.remove(prefix);
         validateTree(prefix, 0);
         writeMarker(prefix, manifest, appliedBootstrap,
@@ -214,7 +213,6 @@ public final class EnvInstaller {
         if (fixPaths.isFile()) {
             FileModeUtil.setExec(fixPaths);
         }
-        BusInstaller.install(assets, root);
         TermuxHooksRemover.remove(root);
     }
 

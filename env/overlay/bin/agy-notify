@@ -239,10 +239,10 @@ if [ "$CMD" = "post" ]; then
 
         LARGE_ICON_OPT=""
         if [ -n "$SRC_LOGO" ]; then
-            if ! "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
-                "$RISH_BIN" -c "cp -f $(printf %q "$SRC_LOGO") $(printf %q "$LOGO_CACHE") && chmod 644 $(printf %q "$LOGO_CACHE")" 2>/dev/null || true
+            if ! "$RISH_BIN" -c "test -f $(printf %q "$LOGO_CACHE") && ! test -L $(printf %q "$LOGO_CACHE")" 2>/dev/null; then
+                "$RISH_BIN" -c "rm -f $(printf %q "$LOGO_CACHE") && cp -fP $(printf %q "$SRC_LOGO") $(printf %q "$LOGO_CACHE") && chmod 644 $(printf %q "$LOGO_CACHE")" 2>/dev/null || true
             fi
-            if "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
+            if "$RISH_BIN" -c "test -f $(printf %q "$LOGO_CACHE") && ! test -L $(printf %q "$LOGO_CACHE")" 2>/dev/null; then
                 LARGE_ICON_OPT="-I file://$LOGO_CACHE"
             fi
         fi

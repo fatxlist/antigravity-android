@@ -18,23 +18,16 @@ APP_BASE="/data/user/0/$APP_ID"
 RT="${1:-$APP_BASE/files/standalone_runtime}"
 
 PID_FILE="$RT/standalone.pid"
-SPLITTER_PID_FILE="$RT/standalone.splitter_pid"
 PGID_FILE="$RT/standalone.pgid"
 META_FILE="$RT/standalone.json"
-FIFO_FILE="$RT/core_stream.fifo"
 
 cleanup_stale_files() {
-    rm -f "$PID_FILE" "$SPLITTER_PID_FILE" "$PGID_FILE" "$META_FILE" "$FIFO_FILE"
+    rm -f "$PID_FILE" "$PGID_FILE" "$META_FILE"
 }
 
 PID=""
 if [ -f "$PID_FILE" ]; then
     PID=$(head -n 1 "$PID_FILE" | tr -d '[:space:]' || true)
-fi
-
-SPLITTER_PID=""
-if [ -f "$SPLITTER_PID_FILE" ]; then
-    SPLITTER_PID=$(head -n 1 "$SPLITTER_PID_FILE" | tr -d '[:space:]' || true)
 fi
 
 PGID=""
@@ -50,9 +43,6 @@ fi
 
 if ! kill -0 "$PID" 2>/dev/null; then
     echo "[*] Process $PID is not running."
-    if [ -n "$SPLITTER_PID" ] && kill -0 "$SPLITTER_PID" 2>/dev/null; then
-        kill -15 "$SPLITTER_PID" 2>/dev/null || true
-    fi
     cleanup_stale_files
     exit 0
 fi
@@ -88,11 +78,6 @@ if [ -n "$PGID" ] && [ "$PGID" -gt 1 ]; then
 fi
 kill -15 "$PID" 2>/dev/null || true
 
-# Terminate stream_splitter interceptor
-if [ -n "$SPLITTER_PID" ] && kill -0 "$SPLITTER_PID" 2>/dev/null; then
-    kill -15 "$SPLITTER_PID" 2>/dev/null || true
-fi
-
 # Phase 2: Polling loop (checks kill -0 every 0.1s up to 5.0s = 50 iterations)
 TERMINATED=0
 for ((i = 0; i < 50; i++)); do
@@ -110,9 +95,6 @@ if [ "$TERMINATED" -eq 0 ]; then
         kill -9 "-$PGID" 2>/dev/null || true
     fi
     kill -9 "$PID" 2>/dev/null || true
-    if [ -n "$SPLITTER_PID" ] && kill -0 "$SPLITTER_PID" 2>/dev/null; then
-        kill -9 "$SPLITTER_PID" 2>/dev/null || true
-    fi
 
     # Poll up to 1 second for SIGKILL to complete
     for ((i = 0; i < 10; i++)); do
@@ -122,11 +104,6 @@ if [ "$TERMINATED" -eq 0 ]; then
         fi
         sleep 0.1
     done
-fi
-
-# Ensure splitter process is cleaned up
-if [ -n "$SPLITTER_PID" ] && kill -0 "$SPLITTER_PID" 2>/dev/null; then
-    kill -9 "$SPLITTER_PID" 2>/dev/null || true
 fi
 
 cleanup_stale_files
