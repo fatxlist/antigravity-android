@@ -34,6 +34,10 @@ public final class AppLifecycle {
     }
 
     public static void trimMemory(int level, Handler handler, final WebViewHost host) {
+        trimMemory(level, handler, host, false);
+    }
+
+    public static void trimMemory(int level, Handler handler, final WebViewHost host, final boolean webViewPaused) {
         if (host == null) {
             return;
         }
@@ -44,6 +48,8 @@ public final class AppLifecycle {
         if (!shouldFree) {
             return;
         }
+        final boolean criticalTrim = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
         long now = SystemClock.uptimeMillis();
         if (now - lastTrimMs < TRIM_COOLDOWN_MS) {
             return;
@@ -52,6 +58,10 @@ public final class AppLifecycle {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                host.clearAssetCache();
+                if (webViewPaused) {
+                    return;
+                }
                 WebView wv = host.getWebView();
                 if (wv != null) {
                     try {
@@ -61,8 +71,9 @@ public final class AppLifecycle {
                     } catch (Throwable ignored) {
                     }
                 }
-                host.clearAssetCache();
-                host.freeMemory();
+                if (criticalTrim) {
+                    host.freeMemory();
+                }
             }
         });
     }

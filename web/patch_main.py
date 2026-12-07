@@ -1460,8 +1460,10 @@ def _inject_token_coalescing(content):
         f'var {f_var}=new {gg},{g_var}={uf}({c}),{h_var}="",{k_var}=new AbortController,'
         f'_agInit=0,_agSt=void 0,_agTot=-1,_agS0=void 0,_agS1=void 0,_agT=0,_agPd=0,'
         f'_agFl=()=>{{if(_agT){{clearTimeout(_agT);_agT=0}}_agPd=0;{f_var}.fire({g_var})}},'
-        f'_agVis=()=>{{typeof document!=="undefined"&&!document.hidden&&_agPd&&_agFl()}};'
+        f'_agVis=()=>{{typeof document!=="undefined"&&!document.hidden&&_agPd&&_agFl()}},'
+        f'_agRes=()=>{{_agPd&&_agFl()}};'
         f'typeof document!=="undefined"&&document.addEventListener("visibilitychange",_agVis,{{passive:!0}});'
+        f'typeof window!=="undefined"&&window.addEventListener("agy:host-resume",_agRes,{{passive:!0}});'
         f'{uda}({a},{c},{l_var}=>{{{g_var}={l_var};'
         f'var _sl={l_var}?.trajectorySlice?.stepsSlice,_ns={l_var}?.status,_nt={l_var}?.trajectorySlice?.totalStepsLength??0,'
         f'_s0=_sl?.startIndex,_s1=_sl?.endIndexExclusive,'
@@ -1474,6 +1476,7 @@ def _inject_token_coalescing(content):
         f'.catch({l3}=>{{{k_var}.signal.aborted||console.error("[createAgentStateSession] unexpected stream rejection:",String({l3}))}});'
         f'return{{getState:()=>{g_var},onDidChange:{f_var}.event,dispose:()=>{{if(_agT){{clearTimeout(_agT);_agT=0}}_agPd=0;'
         f'typeof document!=="undefined"&&document.removeEventListener("visibilitychange",_agVis);'
+        f'typeof window!=="undefined"&&window.removeEventListener("agy:host-resume",_agRes);'
         f'{k_var}.abort("disposed");{f_var}.dispose()}},requestPageUpdate:{req}}}}}'
     )
     patched = content[: m.start()] + repl + content[m.end() :]

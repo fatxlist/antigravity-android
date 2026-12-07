@@ -42,8 +42,9 @@ public final class WebViewLifecycle {
     }
 
     /**
-     * Pauses page callbacks and process-global JS timers while the UI activity is hidden.
-     * Safe in multi-process mode because headless MCP automation runs in {@code :core}.
+     * Pauses page callbacks while the UI activity is hidden without calling
+     * process-global {@code pauseTimers()}, which can wedge Blink/V8 across
+     * Android Cached App Freezer freeze/thaw cycles and renderer recreation.
      */
     public static void pause(WebView webView) {
         if (webView == null) {
@@ -51,7 +52,6 @@ public final class WebViewLifecycle {
         }
         try {
             webView.onPause();
-            webView.pauseTimers();
         } catch (Exception e) {
             Log.w(TAG, "failed to pause webView", e);
         }
@@ -67,7 +67,7 @@ public final class WebViewLifecycle {
         }
         try {
             webView.setRendererPriorityPolicy(
-                    important ? WebView.RENDERER_PRIORITY_IMPORTANT : WebView.RENDERER_PRIORITY_WAIVED,
+                    important ? WebView.RENDERER_PRIORITY_IMPORTANT : WebView.RENDERER_PRIORITY_BOUND,
                     !important);
         } catch (Throwable ignored) {
         }
