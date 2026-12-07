@@ -167,11 +167,49 @@ public final class CoreInstaller {
                 }
             }
             writeMarker(rm.getWebDir(), RuntimePaths.WEB_MARKER);
+            final File cacheDir = ctx.getCacheDir();
+            if (cacheDir != null) {
+                Thread pruneThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        pruneStaleWebViewHttpCache(cacheDir);
+                    }
+                }, "AgyWebCachePrune");
+                pruneThread.setDaemon(true);
+                pruneThread.start();
+            }
         } catch (IOException e) {
             throw new IllegalStateException(
                     "cannot unpack assets/web into " + rm.getWebDir()
                             + ": " + e.getMessage(), e);
         }
+    }
+
+    /** Removes stale Chromium WebView HTTP/V8 code cache on web asset upgrade. */
+    public static boolean pruneStaleWebViewHttpCache(File cacheDir) {
+        if (cacheDir == null) {
+            return false;
+        }
+        File httpCache = new File(cacheDir, "WebView/Default/HTTP Cache");
+        if (!httpCache.exists()) {
+            return false;
+        }
+        return deleteRecursivelyQuietly(httpCache);
+    }
+
+    private static boolean deleteRecursivelyQuietly(File target) {
+        if (target == null || !target.exists()) {
+            return false;
+        }
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursivelyQuietly(child);
+                }
+            }
+        }
+        return target.delete();
     }
 
     private static void joinWebUnpackQuietly(Thread t) {

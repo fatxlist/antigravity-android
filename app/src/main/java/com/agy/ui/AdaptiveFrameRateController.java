@@ -19,10 +19,11 @@ import java.lang.reflect.Method;
  */
 public final class AdaptiveFrameRateController {
 
-    static final long TOUCH_DECAY_MS = 1200L;
+    static final long TOUCH_DECAY_MS = 2500L;
     private static final long RESCHEDULE_THROTTLE_MS = 250L;
     private static final Method SET_REQUESTED_FRAME_RATE = resolveSetRequestedFrameRate();
     private static final float FRAME_RATE_CATEGORY_DEFAULT = resolveDefaultFrameRateCategory();
+    private static final float FRAME_RATE_CATEGORY_HIGH = resolveHighFrameRateCategory();
 
     private final Activity activity;
     private WebView webView;
@@ -30,6 +31,7 @@ public final class AdaptiveFrameRateController {
     private final Runnable decayRunnable;
 
     private boolean touchingOrFlinging = false;
+    private boolean imeAnimating = false;
     private int thermalStatus = 0;
     private float lastAppliedFps = -1f;
     private long lastTouchScheduleMs = 0L;
@@ -60,6 +62,10 @@ public final class AdaptiveFrameRateController {
         return touchingOrFlinging ? 0f : 20f;
     }
 
+    public static float computeTargetFrameRate(boolean touchingOrFlinging, boolean imeAnimating, int thermalStatus) {
+        return computeTargetFrameRate(touchingOrFlinging || imeAnimating, thermalStatus);
+    }
+
     public void setWebView(WebView webView) {
         this.webView = webView;
         if (webView != null && lastAppliedFps >= 0f) {
@@ -86,6 +92,17 @@ public final class AdaptiveFrameRateController {
             return View.class.getField("REQUESTED_FRAME_RATE_CATEGORY_DEFAULT").getFloat(null);
         } catch (Throwable ignored) {
             return 0f;
+        }
+    }
+
+    private static float resolveHighFrameRateCategory() {
+        if (Build.VERSION.SDK_INT < 35) {
+            return 0f;
+        }
+        try {
+            return View.class.getField("REQUESTED_FRAME_RATE_CATEGORY_HIGH").getFloat(null);
+        } catch (Throwable ignored) {
+            return FRAME_RATE_CATEGORY_DEFAULT;
         }
     }
 
@@ -121,6 +138,7 @@ public final class AdaptiveFrameRateController {
     }
 
     public void stop() {
+        imeAnimating = false;
         handler.removeCallbacks(decayRunnable);
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -129,6 +147,27 @@ public final class AdaptiveFrameRateController {
             }
             thermalListener = null;
         }
+    }
+
+    public void setImeAnimating(boolean active) {
+        if (imeAnimating == active) {
+            return;
+        }
+        imeAnimating = active;
+        if (active) {
+            handler.removeCallbacks(decayRunnable);
+            applyIfChanged();
+            return;
+        }
+        touchingOrFlinging = true;
+        applyIfChanged();
+        lastTouchScheduleMs = SystemClock.uptimeMillis();
+        handler.removeCallbacks(decayRunnable);
+        handler.postDelayed(decayRunnable, TOUCH_DECAY_MS);
+    }
+
+    public void onScrollActivity() {
+        onUserInteraction(false);
     }
 
     public void onUserInteraction(boolean isActionUpOrCancel) {
@@ -147,7 +186,7 @@ public final class AdaptiveFrameRateController {
     private void applyFrameRateToView(View view, float target) {
         if (SET_REQUESTED_FRAME_RATE != null && view != null) {
             try {
-                float viewHint = (target == 0f) ? FRAME_RATE_CATEGORY_DEFAULT : target;
+                float viewHint = (target == 0f) ? FRAME_RATE_CATEGORY_HIGH : target;
                 SET_REQUESTED_FRAME_RATE.invoke(view, viewHint);
             } catch (Throwable ignored) {
             }
@@ -155,7 +194,7 @@ public final class AdaptiveFrameRateController {
     }
 
     private void applyIfChanged() {
-        float target = computeTargetFrameRate(touchingOrFlinging, thermalStatus);
+        float target = computeTargetFrameRate(touchingOrFlinging, imeAnimating, thermalStatus);
         if (target == lastAppliedFps) {
             return;
         }

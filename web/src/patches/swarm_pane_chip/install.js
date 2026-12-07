@@ -266,7 +266,7 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
   }
 
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-    global.__AG_DOM_HUB__.subscribe(scheduleSync, { structuralOnly: true });
+    global.__AG_DOM_HUB__.subscribe(scheduleSync, { structuralOnly: true, outsideChatOnly: true });
   } else if (typeof global.MutationObserver === 'function' && global.document) {
     var obs = new global.MutationObserver(scheduleSync);
     var root = global.document.body || global.document.documentElement;

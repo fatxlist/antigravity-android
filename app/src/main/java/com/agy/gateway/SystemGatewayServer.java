@@ -57,8 +57,16 @@ public final class SystemGatewayServer {
     public static final String TOKEN_HEADER = "x-agy-gateway-token";
     public static final String AUTH_HEADER = "authorization";
     private static final int CLIENT_SOCKET_TIMEOUT_MS = 30_000;
-    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_500;
+    private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 5_000;
     private static final int MAX_KEEPALIVE_REQS = 32;
+    private static final ThreadLocal<SimpleDateFormat> HTTP_DATE_FMT = new ThreadLocal<SimpleDateFormat>() {
+        @Override
+        protected SimpleDateFormat initialValue() {
+            SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+            fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
+            return fmt;
+        }
+    };
     private static volatile int activePort = DEFAULT_PORT;
     private static volatile boolean serverRunning = false;
 
@@ -67,6 +75,8 @@ public final class SystemGatewayServer {
     private final GatewayDispatcher dispatcher;
     private final LogRingBuffer logBuffer;
     private final LocalAssetServer staticAssetServer = new LocalAssetServer();
+    private volatile File cachedWebDir;
+    private volatile String cachedCanonicalWeb;
     private final ExecutorService executor = createGatewayExecutor();
     private final String gatewayToken;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
@@ -228,8 +238,8 @@ public final class SystemGatewayServer {
 
     private static ExecutorService createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                12,
-                12,
+                2,
+                6,
                 15L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(32),
@@ -245,6 +255,10 @@ public final class SystemGatewayServer {
                 });
         pool.allowCoreThreadTimeOut(true);
         return pool;
+    }
+
+    public void clearStaticAssetCache() {
+        staticAssetServer.clearCache();
     }
 
     private static void closeQuietly(Socket socket) {
@@ -589,13 +603,26 @@ public final class SystemGatewayServer {
         String rawPath = q >= 0 ? path.substring(0, q) : path;
         String query = q >= 0 ? path.substring(q + 1) : "";
         String relPath = rawPath.substring("/assets/".length());
-        File webDir = new File(context.getFilesDir(), "web");
+        File webDir = cachedWebDir;
+        String canonicalWeb = cachedCanonicalWeb;
+        if (webDir == null || canonicalWeb == null) {
+            webDir = new File(context.getFilesDir(), "web");
+            try {
+                canonicalWeb = webDir.getCanonicalPath();
+                if (webDir.isDirectory()) {
+                    cachedWebDir = webDir;
+                    cachedCanonicalWeb = canonicalWeb;
+                }
+            } catch (Exception ignored) {
+                canonicalWeb = null;
+            }
+        }
         boolean forbiddenManifest = "manifest.json".equalsIgnoreCase(relPath)
                 || relPath.toLowerCase(Locale.US).endsWith("/manifest.json");
         LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.startsWith("/")
-                || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest)
+                || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest || canonicalWeb == null)
                 ? null
-                : staticAssetServer.resolveAsset(webDir, relPath);
+                : staticAssetServer.resolveAsset(webDir, canonicalWeb, relPath);
         String cors = assetCorsHeaders(headers);
         if (asset == null) {
             byte[] nf = "Not Found".getBytes(StandardCharsets.UTF_8);
@@ -652,9 +679,7 @@ public final class SystemGatewayServer {
     }
 
     private static String formatHttpDate(long epochMs) {
-        SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
-        return fmt.format(new Date(epochMs));
+        return HTTP_DATE_FMT.get().format(new Date(epochMs));
     }
 
     private static String parseQueryParam(String path, String key) {

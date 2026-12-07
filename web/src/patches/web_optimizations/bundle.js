@@ -21,6 +21,9 @@ var imeFailsafeTimer = 0;
 var pendingWindowResize = false;
 var pendingResizeObservers = typeof Map === 'function' ? new Map() : null;
 var wrappedResizeListeners = typeof WeakMap === 'function' ? new WeakMap() : null;
+var origResizeObserver = null;
+var imeScrollObserver = null;
+var imeScrollTargets = null;
 
 var SCROLLBAR_DOC_EVENTS = {
   pointerdown: true,
@@ -73,6 +76,74 @@ function flushDeferredResizes(win) {
   }
 }
 
+function stopImeScrollAnchor() {
+  if (imeScrollObserver) {
+    try { imeScrollObserver.disconnect(); } catch (_) {}
+    imeScrollObserver = null;
+  }
+  imeScrollTargets = null;
+}
+
+function syncImeScrollAnchor() {
+  if (!imeScrollTargets || imeScrollTargets.length === 0) return;
+  for (var i = 0; i < imeScrollTargets.length; i++) {
+    var rec = imeScrollTargets[i];
+    var el = rec.el;
+    if (!el || !el.isConnected) continue;
+    var h = el.clientHeight || 0;
+    if (h <= 0 || h === rec.lastHeight) continue;
+    var prevH = rec.lastHeight;
+    rec.lastHeight = h;
+    var maxScroll = Math.max(0, (el.scrollHeight || 0) - h);
+    if (rec.pinnedBottom) {
+      el.scrollTop = maxScroll;
+    } else {
+      var delta = prevH - h;
+      var nextTop = Math.max(0, Math.min(maxScroll, (el.scrollTop || 0) + delta));
+      el.scrollTop = nextTop;
+    }
+  }
+}
+
+function startImeScrollAnchor() {
+  stopImeScrollAnchor();
+  try {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    var viewports = doc.querySelectorAll('[data-testid="autoscroll-viewport"]');
+    if (!viewports || viewports.length === 0) return;
+    var records = [];
+    for (var i = 0; i < viewports.length; i++) {
+      var el = viewports[i];
+      if (!el || !el.isConnected) continue;
+      var h = el.clientHeight || 0;
+      if (h <= 0) continue;
+      var maxScroll = Math.max(0, (el.scrollHeight || 0) - h);
+      var distFromBottom = maxScroll - (el.scrollTop || 0);
+      records.push({ el: el, lastHeight: h, pinnedBottom: distFromBottom <= 72 });
+    }
+    if (records.length === 0) return;
+    imeScrollTargets = records;
+    var RO = origResizeObserver || global.ResizeObserver;
+    if (typeof RO === 'function') {
+      imeScrollObserver = new RO(syncImeScrollAnchor);
+      for (var j = 0; j < records.length; j++) {
+        imeScrollObserver.observe(records[j].el);
+      }
+    }
+  } catch (_) {
+    stopImeScrollAnchor();
+  }
+}
+
+function setImeAnimatingClass(active) {
+  try {
+    var root = doc && doc.documentElement;
+    if (root && root.classList) {
+      root.classList.toggle('agy-ime-animating', !!active);
+    }
+  } catch (_) {}
+}
+
 global.__agIsImeAnimating = function () {
   return !!imeAnimating;
 };
@@ -84,18 +155,28 @@ global.__agSetImeAnimating = function (active) {
     imeFailsafeTimer = 0;
   }
   if (next) {
+    if (!imeAnimating || !imeScrollTargets) {
+      startImeScrollAnchor();
+    }
     imeAnimating = true;
+    setImeAnimatingClass(true);
     if (typeof setTimeout === 'function') {
       imeFailsafeTimer = setTimeout(function () {
         imeFailsafeTimer = 0;
         if (imeAnimating) {
+          syncImeScrollAnchor();
+          stopImeScrollAnchor();
+          setImeAnimatingClass(false);
           imeAnimating = false;
           flushDeferredResizes(global);
         }
-      }, 450);
+      }, 1200);
     }
     return;
   }
+  syncImeScrollAnchor();
+  stopImeScrollAnchor();
+  setImeAnimatingClass(false);
   imeAnimating = false;
   flushDeferredResizes(global);
 };
@@ -196,6 +277,7 @@ function installResizeObserverGate(win) {
   try {
     var OrigRO = win.ResizeObserver;
     if (!OrigRO || OrigRO.__agGated) return;
+    origResizeObserver = OrigRO;
 
     var WrappedRO = function (cb) {
       var roInstance;
@@ -340,9 +422,9 @@ function installStyles(documentRef) {
       } catch (_) {}
     }
 
-    var reduceEnabled = false;
+    var reduceEnabled = true;
     try {
-      reduceEnabled = !!(global.localStorage && global.localStorage.getItem('ag_reduce_animations') === 'true');
+      reduceEnabled = !(global.localStorage && global.localStorage.getItem('ag_reduce_animations') === 'false');
     } catch (_) {}
     applyReduceAnimations(reduceEnabled);
     global.__agSetReduceAnimations = function (enabled) {
@@ -384,6 +466,12 @@ function installStyles(documentRef) {
       '  --agy-safe-right: max(env(safe-area-inset-right, 0px), var(--agy-inset-right, 0px));',
       '}',
       'html.agy-extra-keys { --agy-safe-bottom: 0px; }',
+      'html.agy-ime-animating [data-testid="mobile-layout"],',
+      'html.agy-ime-animating [data-main-content-body],',
+      'html.agy-ime-animating [data-testid="agent-input-box"],',
+      'html.agy-ime-animating [data-testid="bottom-sheet"] {',
+      '  transition: none !important;',
+      '}',
       '[data-testid="mobile-layout"] [style*="calc(48px + env(safe-area-inset-top))"] {',
       '  height: calc(48px + var(--agy-safe-top)) !important;',
       '  padding-top: var(--agy-safe-top) !important;',
@@ -395,7 +483,7 @@ function installStyles(documentRef) {
       '  padding-left: var(--agy-safe-left);',
       '  padding-right: var(--agy-safe-right);',
       '}',
-      '[data-testid="mobile-layout"]:not(:has([data-testid="agent-input-box"])) {',
+      '[data-testid="mobile-layout"].agy-no-composer {',
       '  padding-bottom: var(--agy-safe-bottom);',
       '}',
       '[data-testid="mobile-layout"] [data-testid="agent-input-box"],',
@@ -451,9 +539,10 @@ function installStyles(documentRef) {
       '[data-turn-content], [data-testid="agent-response"], [data-testid="user-message"] {',
       '  contain: layout style;',
       '}',
-      '[data-testid="autoscroll-viewport"] .scroll-mt-4:not([data-turn-content="latest"]) {',
+      '[data-testid="autoscroll-viewport"] .scroll-mt-4:not([data-turn-content="latest"]),',
+      '[data-testid="autoscroll-viewport"] [role="article"]:not([data-turn-content="latest"]) {',
       '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 240px;',
+      '  contain-intrinsic-size: auto 220px;',
       '}',
       '[data-testid="autoscroll-viewport"] > div > .scroll-mt-4,',
       '[data-testid="autoscroll-viewport"] [role="article"][aria-label="Agent response"],',
@@ -471,14 +560,12 @@ function installStyles(documentRef) {
       '.aux-drawer-backdrop, [data-testid="bottom-sheet-backdrop"] {',
       '  transition: none !important;',
       '  animation: none !important;',
-      '  backface-visibility: hidden;',
       '}',
       '.aux-drawer-popup, [data-testid="bottom-sheet"] {',
       '  transition: none !important;',
       '  animation: none !important;',
       '  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.22) !important;',
       '  contain: layout paint style;',
-      '  backface-visibility: hidden;',
       '}',
       '.animate-slideIn, .animate-overview-panel {',
       '  transition: none !important;',
@@ -535,7 +622,7 @@ function installStyles(documentRef) {
       'html.agy-hidden *, html.agy-hidden *::before, html.agy-hidden *::after {',
       '  animation-play-state: paused !important;',
       '}',
-      'code[class*="language-"], pre[class*="language-"], code[class*="language-"] *, pre[class*="language-"] * {',
+      'code[class*="language-"], pre[class*="language-"] {',
       '  text-shadow: none !important;',
       '}',
       '[data-testid="input-attachment"] img[alt*="video" i],',
@@ -606,6 +693,9 @@ function installStyles(documentRef) {
       '  animation-timing-function: steps(12, end) !important;',
       '  animation-duration: 1.2s !important;',
       '}',
+      'html.no-animations {',
+      '  --ag-caret-anim: none;',
+      '}',
       'html.no-animations .animate-shimmer-text,',
       'html.no-animations .animate-shimmer-text.text-muted-foreground {',
       '  overflow: hidden !important;',
@@ -617,6 +707,7 @@ function installStyles(documentRef) {
       'html.no-animations .animate-pulse,',
       'html.no-animations .animate-pulse-strong,',
       'html.no-animations .animate-unread-ping,',
+      'html.no-animations [data-agent-state-dot],',
       'html.no-animations .skeleton-shimmer,',
       'html.no-animations .skeleton-shimmer-tinted {',
       '  animation: none !important;',
@@ -627,8 +718,7 @@ function installStyles(documentRef) {
       '  background-image: none !important;',
       '}',
       'html.no-animations .animate-spin {',
-      '  animation-timing-function: steps(8, end) !important;',
-      '  animation-duration: 1.6s !important;',
+      '  animation: none !important;',
       '}',
       'html.agy-oled-black:not(.light),',
       'html.dark.agy-oled-black {',
@@ -679,6 +769,20 @@ function installStyles(documentRef) {
         global.addEventListener('agy:host-resume', clearHiddenAnim, { passive: true });
       }
       syncHiddenAnim();
+    }
+    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function' && !documentRef.__agComposerSafeHooked) {
+      documentRef.__agComposerSafeHooked = true;
+      var syncComposerSafeBottom = function () {
+        try {
+          var layout = documentRef.querySelector && documentRef.querySelector('[data-testid="mobile-layout"]');
+          if (layout && layout.classList) {
+            var hasBox = Boolean(documentRef.querySelector('[data-testid="agent-input-box"]'));
+            layout.classList.toggle('agy-no-composer', !hasBox);
+          }
+        } catch (_) {}
+      };
+      global.__AG_DOM_HUB__.subscribe(syncComposerSafeBottom, { structuralOnly: true, outsideChatOnly: true });
+      syncComposerSafeBottom();
     }
   } catch (e) {}
 }

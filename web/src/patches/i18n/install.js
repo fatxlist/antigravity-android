@@ -205,10 +205,14 @@ if (!global.__AG_I18N_INSTALLED__) {
 
   function onMutations(mutations) {
     if (currentLocale === 'en') return;
+    var skipCache = typeof Map === 'function' ? new Map() : null;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
       if (!m || !m.addedNodes || !m.addedNodes.length) continue;
-      if (isSkippedNode(m.target)) continue;
+      var mt = m.target;
+      var targetSkipped = skipCache && skipCache.has(mt) ? skipCache.get(mt) : isSkippedNode(mt);
+      if (skipCache && mt) skipCache.set(mt, targetSkipped);
+      if (targetSkipped) continue;
       var added = m.addedNodes;
       for (var j = 0; j < added.length; j++) {
         var n = added[j];
@@ -249,7 +253,7 @@ if (!global.__AG_I18N_INSTALLED__) {
     }
     if (observer || observerUnsub || !doc) return;
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      observerUnsub = global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true });
+      observerUnsub = global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true, outsideChatOnly: true });
       return;
     }
     if (typeof global.MutationObserver !== 'function') return;

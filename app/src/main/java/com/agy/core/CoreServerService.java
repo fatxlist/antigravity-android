@@ -752,6 +752,16 @@ public final class CoreServerService extends Service {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (gatewayServer != null && (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+                || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+                || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)) {
+            gatewayServer.clearStaticAssetCache();
+        }
+    }
+
+    @Override
     public IBinder onBind(Intent intent) {
         return null;
     }

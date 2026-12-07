@@ -29,7 +29,7 @@ public final class ImeInsetsAnimator {
     private ImeInsetsAnimator() {
     }
 
-    public static void install(View target, final Listener listener) {
+    public static void install(final View target, final Listener listener) {
         if (target == null || listener == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return;
         }
@@ -53,6 +53,10 @@ public final class ImeInsetsAnimator {
             public void onPrepare(WindowInsetsAnimation animation) {
                 if (animation != null && (animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
                     activeImeAnims.add(animation);
+                    if (!started[0]) {
+                        started[0] = true;
+                        listener.onImeAnimationStart();
+                    }
                 }
             }
 
@@ -102,7 +106,14 @@ public final class ImeInsetsAnimator {
                 activeImeAnims.remove(animation);
                 if (activeImeAnims.isEmpty()) {
                     started[0] = false;
-                    listener.onImeAnimationEnd(latestInsets[0]);
+                    WindowInsets rootInsets = target.getRootWindowInsets();
+                    EdgeToEdge.InsetsRect finalInsets = rootInsets != null
+                            ? EdgeToEdge.resolveInsets(rootInsets)
+                            : latestInsets[0];
+                    if (finalInsets != null) {
+                        latestInsets[0] = finalInsets;
+                    }
+                    listener.onImeAnimationEnd(finalInsets);
                 }
             }
         });

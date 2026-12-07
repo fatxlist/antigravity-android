@@ -594,6 +594,9 @@ final class UiAndGatewayTests {
         check("frame rate severe=30/20",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
                         && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 20f);
+        check("frame rate imeAnimating=0/20",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, true, 0) == 0f
+                        && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, 0) == 20f);
         check("UiReclaimPolicy.BG_TRIM_DELAY_MS == 5000",
                 com.agy.ui.lifecycle.UiReclaimPolicy.BG_TRIM_DELAY_MS == 5_000L);
 

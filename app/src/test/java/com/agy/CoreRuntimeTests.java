@@ -231,18 +231,18 @@ final class CoreRuntimeTests {
         check("mem limit default 0", CoreEnvironment.computeGoMemLimitMiB(0L) == 384L);
         check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 384L);
         check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 256L);
-        check("mem limit eighth 3GiB", CoreEnvironment.computeGoMemLimitMiB(3L * 1024L * 1024L * 1024L) == 384L);
-        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 1024L);
-        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 1536L);
-        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 1536L);
+        check("mem limit sixteenth 4GiB", CoreEnvironment.computeGoMemLimitMiB(4L * 1024L * 1024L * 1024L) == 256L);
+        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 512L);
+        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 640L);
+        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 640L);
 
-        check("gogc 100 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 100);
-        check("gogc 50 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 50);
+        check("gogc 60 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 60);
+        check("gogc 40 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 40);
 
         check("gomaxprocs default 0", CoreEnvironment.computeGoMaxProcs(0) == 4);
         check("gomaxprocs floor 1", CoreEnvironment.computeGoMaxProcs(1) == 2);
         check("gomaxprocs mid 4", CoreEnvironment.computeGoMaxProcs(4) == 4);
-        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 6);
+        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 4);
     }
 
     private static void testRuntimeManagerCpuFeatures() {
@@ -357,6 +357,14 @@ final class CoreRuntimeTests {
             BootstrapExtractor.cleanPrefixExcept(prefix, staged);
             check("partial bin dir cleaned before fallback", !binDir.exists());
             check("staged archive preserved", staged.isFile());
+
+            File cacheDir = new File(tmpDir, "cache");
+            File httpCache = new File(cacheDir, "WebView/Default/HTTP Cache/Code Cache/js");
+            check("mkdirs httpCache", httpCache.mkdirs());
+            Files.write(new File(httpCache, "stale_entry").toPath(), "v8".getBytes(StandardCharsets.UTF_8));
+            check("pruneStaleWebViewHttpCache deletes cache",
+                    com.agy.runtime.CoreInstaller.pruneStaleWebViewHttpCache(cacheDir));
+            check("httpCache dir removed", !new File(cacheDir, "WebView/Default/HTTP Cache").exists());
         } finally {
             deleteRecursively(tmpDir);
         }

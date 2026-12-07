@@ -921,7 +921,7 @@ function mountQuickControls() {
   // Watch for Settings (Appearance / Application) to inject the native Android Tools card.
   tryInjectSettingsSection();
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-    settingsObserver = global.__AG_DOM_HUB__.subscribe(scheduleSettingsScan, { structuralOnly: true });
+    settingsObserver = global.__AG_DOM_HUB__.subscribe(scheduleSettingsScan, { structuralOnly: true, outsideChatOnly: true });
   } else if (typeof global.MutationObserver === 'function') {
     var root = doc.getElementById('root') || doc.body;
     if (root) {

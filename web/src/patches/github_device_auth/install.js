@@ -850,7 +850,7 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
       }
     }
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true });
+      global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true, outsideChatOnly: true });
     } else if (typeof MutationObserver === 'function') {
       var target = document.body || document.documentElement;
       if (target) {

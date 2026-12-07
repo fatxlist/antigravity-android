@@ -102,12 +102,12 @@ function installTerminalTouchScroll(global, doc) {
       if (cls.indexOf('xterm') !== -1 || cls.indexOf('terminal') !== -1) return true;
       if (node.getAttribute) {
         var tid = node.getAttribute('data-testid') || '';
-        if (tid.indexOf('terminal') !== -1) return true;
+        if (tid.indexOf('terminal') !== -1 || tid.indexOf('aux') !== -1 || tid.indexOf('panel') !== -1) return true;
       }
-      var hasChildren = typeof node.childElementCount === 'number'
-        ? node.childElementCount > 0
-        : !!(node.children && node.children.length > 0);
-      return hasChildren;
+      if ((tag === 'SECTION' || tag === 'ASIDE') && node.querySelector) {
+        try { return Boolean(node.querySelector(TERM_SELECTOR)); } catch (_) {}
+      }
+      return false;
     }
 
     function flushPendingMarks() {
@@ -168,7 +168,7 @@ function installTerminalTouchScroll(global, doc) {
     }
 
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onTermMutations, { structuralOnly: true });
+      global.__AG_DOM_HUB__.subscribe(onTermMutations, { structuralOnly: true, outsideChatOnly: true });
     } else if (typeof global.MutationObserver === 'function') {
       var observer = new global.MutationObserver(onTermMutations);
       var obsRoot = doc.body || doc.documentElement;

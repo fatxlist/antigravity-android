@@ -583,7 +583,7 @@ if (!global.__AG_PROJECT_DELETE_FOLDER_INSTALLED__) {
   function install() {
     scan();
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true });
+      global.__AG_DOM_HUB__.subscribe(onMutations, { structuralOnly: true, outsideChatOnly: true });
     } else if (typeof MutationObserver === 'function' && typeof document !== 'undefined') {
       var target = document.body || document.documentElement;
       if (target) {

@@ -104,6 +104,9 @@ try {
     if (delay === 1000 && (Date.now() - lastResumeTs) < 3000) {
       delay = 40;
     }
+    if (arguments.length <= 2 && typeof fn === 'function') {
+      return origSetTimeout(fn, delay);
+    }
     var args = Array.prototype.slice.call(arguments, 2);
     return origSetTimeout(function () {
       if (typeof fn === 'function') {
@@ -216,6 +219,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
   var sniffTimer = 0;
   var MAX_SNIFF_FRAME_BYTES = 512 * 1024;
   var sniffDisabled = !shouldSniffStream(streamUrlStr);
+  var isAgentStateStream = streamUrlStr.indexOf('StreamAgentStateUpdates') !== -1;
   var textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
   var entry = {
     openedAt: Date.now(),
@@ -274,18 +278,23 @@ function wrapStreamingFetch(origFetch, url, opts) {
       var buf = flattenSniffChunks();
       if (!buf) return;
       if ((b0 & 0x01) === 0 && len > 2) {
-        var slice = buf.subarray(5, 5 + len);
-        if ((b0 & 0x80) !== 0) {
-          var trailerText = textDecoder.decode(slice);
-          if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText) && typeof global.__agQuotaDetected === 'function') {
-            var gm = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
-            var qmsg = gm ? gm[1].trim() : 'Quota exceeded';
-            try { qmsg = decodeURIComponent(qmsg); } catch (_) {}
-            global.__agQuotaDetected({ code: 'resource_exhausted', message: qmsg || 'Quota exceeded' });
+        var isEndOrTrailer = (b0 & 0x82) !== 0;
+        if (!isEndOrTrailer && isAgentStateStream && global.__AG_DIRECT_AGENT_STATE__ === true) {
+          // main.js already decodes StreamAgentStateUpdates and forwards via __AGY_NOTIFY_AGENT_STATE__.
+        } else {
+          var slice = buf.subarray(5, 5 + len);
+          if ((b0 & 0x80) !== 0) {
+            var trailerText = textDecoder.decode(slice);
+            if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText) && typeof global.__agQuotaDetected === 'function') {
+              var gm = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
+              var qmsg = gm ? gm[1].trim() : 'Quota exceeded';
+              try { qmsg = decodeURIComponent(qmsg); } catch (_) {}
+              global.__agQuotaDetected({ code: 'resource_exhausted', message: qmsg || 'Quota exceeded' });
+            }
+          } else if (slice[0] === 123) {
+            var jsonStr = textDecoder.decode(slice);
+            dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
           }
-        } else if (slice[0] === 123) {
-          var jsonStr = textDecoder.decode(slice);
-          dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
         }
       }
       var remaining = buf.byteLength - (5 + len);

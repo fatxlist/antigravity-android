@@ -13,7 +13,7 @@ import com.agy.core.CorePrefsStore;
 public final class UiReclaimPolicy {
 
     public static final long BG_TRIM_DELAY_MS = 5_000L;
-    public static final long DEFAULT_RECLAIM_TIMEOUT_MS = 180_000L;
+    public static final long DEFAULT_RECLAIM_TIMEOUT_MS = 600_000L;
     public static final long MIN_RECLAIM_TIMEOUT_MS = 30_000L;
     public static final long MAX_RECLAIM_TIMEOUT_MS = 3_600_000L;
     public static final long RECLAIM_CONFIRM_DELAY_MS = 500L;

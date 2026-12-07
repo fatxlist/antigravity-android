@@ -31,7 +31,12 @@ import java.util.Set;
  */
 public final class AgyWebView extends WebView {
 
+    public interface ScrollActivityListener {
+        void onWebViewScroll();
+    }
+
     private static final String TAG = "AgyWebView";
+    private volatile ScrollActivityListener scrollActivityListener;
     private static final String[] IMAGE_MIME_TYPES = new String[]{
             "image/png", "image/jpeg", "image/webp", "image/gif", "image/*"
     };
@@ -40,6 +45,19 @@ public final class AgyWebView extends WebView {
         super(context);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Api31ReceiveContentHelper.install(this);
+        }
+    }
+
+    public void setScrollActivityListener(ScrollActivityListener listener) {
+        this.scrollActivityListener = listener;
+    }
+
+    @Override
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        super.onScrollChanged(l, t, oldl, oldt);
+        ScrollActivityListener listener = this.scrollActivityListener;
+        if (listener != null && (l != oldl || t != oldt)) {
+            listener.onWebViewScroll();
         }
     }
 

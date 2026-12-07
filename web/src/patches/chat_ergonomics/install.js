@@ -302,6 +302,7 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     var turns = doc.querySelectorAll('[data-testid="agent-response"], [role="article"]');
     for (var i = 0; i < turns.length; i++) {
       var t = turns[i];
+      if (t.getAttribute && t.getAttribute(ATTACHED_ATTR) === '1') continue;
       if (t.getAttribute && t.getAttribute('data-testid') !== 'agent-response' && t.getAttribute('aria-label') !== 'Agent response') {
         continue;
       }

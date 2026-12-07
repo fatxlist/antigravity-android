@@ -1458,16 +1458,18 @@ def _inject_token_coalescing(content):
     repl = (
         f'function {fn}({a},{b},{c},{d}){{void "__agTokenCoalesce";'
         f'var {f_var}=new {gg},{g_var}={uf}({c}),{h_var}="",{k_var}=new AbortController,'
-        f'_agInit=0,_agSt=void 0,_agTot=-1,_agS0=void 0,_agS1=void 0,_agT=0,_agPd=0,'
+        f'_agInit=0,_agSt=void 0,_agTot=-1,_agS0=void 0,_agS1=void 0,_agT=0,_agPd=0,_agNtf=0,'
         f'_agFl=()=>{{if(_agT){{clearTimeout(_agT);_agT=0}}_agPd=0;{f_var}.fire({g_var})}},'
         f'_agVis=()=>{{typeof document!=="undefined"&&!document.hidden&&_agPd&&_agFl()}},'
         f'_agRes=()=>{{_agPd&&_agFl()}};'
+        f'typeof window!=="undefined"&&(window.__AG_DIRECT_AGENT_STATE__=!0);'
         f'typeof document!=="undefined"&&document.addEventListener("visibilitychange",_agVis,{{passive:!0}});'
         f'typeof window!=="undefined"&&window.addEventListener("agy:host-resume",_agRes,{{passive:!0}});'
         f'{uda}({a},{c},{l_var}=>{{{g_var}={l_var};'
         f'var _sl={l_var}?.trajectorySlice?.stepsSlice,_ns={l_var}?.status,_nt={l_var}?.trajectorySlice?.totalStepsLength??0,'
         f'_s0=_sl?.startIndex,_s1=_sl?.endIndexExclusive,'
         f'_stChg=_ns!==_agSt,_imm=!_agInit||_stChg||_nt!==_agTot||_s0!==_agS0||_s1!==_agS1;'
+        f'var _now=Date.now();if(_imm||(_now-_agNtf)>=250){{_agNtf=_now;try{{typeof window!=="undefined"&&typeof window.__AGY_NOTIFY_AGENT_STATE__==="function"&&window.__AGY_NOTIFY_AGENT_STATE__({l_var})}}catch(_){{}}}}'
         f'_agInit=1;_agSt=_ns;_agTot=_nt;_agS0=_s0;_agS1=_s1;'
         f'var _hd=typeof document!=="undefined"&&document.hidden;'
         f'if(_imm&&(!_hd||_stChg))_agFl();'
@@ -1575,6 +1577,20 @@ def _inject_store_lru_caches(content):
     return patched, changed
 
 
+def _patch_agent_state_caret_css(content):
+    """Route inline agentStateCaret animation through --ag-caret-anim so no-animations can disable it."""
+    target = 'animation:"agentStateCaret 2.8s ease-in-out infinite"'
+    repl = 'animation:"var(--ag-caret-anim, agentStateCaret 2.8s ease-in-out infinite)"'
+    if repl in content:
+        print("[web-patch] agentStateCaret CSS variable already present in main.js")
+        return content, False
+    if content.count(target) != 1:
+        print(f"[web-patch] WARNING: agentStateCaret match count={content.count(target)}; skipping.", file=sys.stderr)
+        return content, False
+    print("[web-patch] Patched agentStateCaret CSS variable in main.js")
+    return content.replace(target, repl, 1), True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1602,6 +1618,7 @@ def patch_main(file_path):
         _optimize_scroll_distance,
         _optimize_pagination_and_scroll_anchor,
         _inject_token_coalescing,
+        _patch_agent_state_caret_css,
         _inject_store_lru_caches,
         _unlock_generative_ui,
         _patch_voice_audio_worklet_blob,

@@ -169,29 +169,29 @@ public final class CoreEnvironment {
         env.remove("LD_PRELOAD");
     }
 
-    /** Computes a bounded Go soft memory limit (256..1536 MiB, ~12.5% of device RAM, default 384 MiB). */
+    /** Computes a bounded Go soft memory limit (256..640 MiB, ~6.25% of device RAM, default 384 MiB). */
     public static long computeGoMemLimitMiB(long totalMemBytes) {
         if (totalMemBytes <= 0L) {
             return 384L;
         }
-        long eighthMiB = (totalMemBytes / (1024L * 1024L)) / 8L;
-        return Math.max(256L, Math.min(1536L, eighthMiB));
+        long sixteenthMiB = (totalMemBytes / (1024L * 1024L)) / 16L;
+        return Math.max(256L, Math.min(640L, sixteenthMiB));
     }
 
-    /** Returns GOGC=100 on >=8 GiB devices (12-16 GB Pixel 10), or 50 on tighter RAM devices. */
+    /** Returns GOGC=60 on >=8 GiB devices, or 40 on tighter RAM devices. */
     public static int computeGoGcPercent(long totalMemBytes) {
         if (totalMemBytes <= 0L || totalMemBytes >= 8L * 1024L * 1024L * 1024L) {
-            return 100;
+            return 60;
         }
-        return 50;
+        return 40;
     }
 
-    /** Caps GOMAXPROCS between 2 and 6 cores (default 4) to match big+mid cores on Tensor G5. */
+    /** Caps GOMAXPROCS between 2 and 4 cores (default 4) to limit Go thread/cache contention on mobile. */
     public static int computeGoMaxProcs(int availableCpus) {
         if (availableCpus <= 0) {
             return 4;
         }
-        return Math.max(2, Math.min(availableCpus, 6));
+        return Math.max(2, Math.min(availableCpus, 4));
     }
 
     private static long queryTotalDeviceMemoryBytes(Context context) {

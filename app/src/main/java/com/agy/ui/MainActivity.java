@@ -440,8 +440,11 @@ public class MainActivity extends Activity
 
             @Override
             public void onImeAnimatingChanged(boolean active) {
+                if (frameRateController != null) {
+                    frameRateController.setImeAnimating(active);
+                }
                 if (bridgeDispatcher != null) {
-                    bridgeDispatcher.setImeAnimating(active, uiReady);
+                    bridgeDispatcher.setImeAnimating(active, uiReady || pageFinished);
                 }
             }
         });
@@ -552,6 +555,17 @@ public class MainActivity extends Activity
         webViewHost.setListener(this);
         if (frameRateController != null) {
             frameRateController.setWebView(webViewHost.getWebView());
+        }
+        if (webViewHost.getWebView() instanceof com.agy.ui.webview.AgyWebView) {
+            ((com.agy.ui.webview.AgyWebView) webViewHost.getWebView()).setScrollActivityListener(
+                    new com.agy.ui.webview.AgyWebView.ScrollActivityListener() {
+                        @Override
+                        public void onWebViewScroll() {
+                            if (frameRateController != null) {
+                                frameRateController.onScrollActivity();
+                            }
+                        }
+                    });
         }
         logStartup("webViewCreated");
 
@@ -726,6 +740,17 @@ public class MainActivity extends Activity
                 newWebView.setFitsSystemWindows(false);
                 if (frameRateController != null) {
                     frameRateController.setWebView(newWebView);
+                }
+                if (newWebView instanceof com.agy.ui.webview.AgyWebView) {
+                    ((com.agy.ui.webview.AgyWebView) newWebView).setScrollActivityListener(
+                            new com.agy.ui.webview.AgyWebView.ScrollActivityListener() {
+                                @Override
+                                public void onWebViewScroll() {
+                                    if (frameRateController != null) {
+                                        frameRateController.onScrollActivity();
+                                    }
+                                }
+                            });
                 }
                 if (contentColumn != null) {
                     contentColumn.addView(newWebView, 0,

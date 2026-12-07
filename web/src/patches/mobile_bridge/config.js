@@ -157,7 +157,7 @@ function setEnterNewlineDesktopState(enabled) {
 }
 
 function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+  return readStorage(STORAGE_KEYS.reduceAnimations) !== 'false';
 }
 
 function setReduceAnimationsState(enabled) {
@@ -200,7 +200,7 @@ function setOledBlackState(enabled) {
 }
 
 function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+  return readStorage(STORAGE_KEYS.reduceAnimations) !== 'false';
 }
 
 function setReduceAnimationsState(enabled) {
@@ -298,7 +298,7 @@ function setSidecarsEnabledState(enabled) {
 }
 
 function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
+  return readStorage(STORAGE_KEYS.reduceAnimations) !== 'false';
 }
 
 function setReduceAnimationsState(enabled) {

@@ -945,11 +945,12 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes(':not([data-turn-content="latest"])'), 'Non-latest turns must be scoped for content-visibility');
   assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Scoped content-visibility:auto must be enabled');
   assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto'), 'contain-intrinsic-size:auto must be paired with content-visibility');
-  assert.equal(document.documentElement.classList.contains('no-animations'), false, 'no-animations class must be opt-in (off by default)');
+  assert.equal(document.documentElement.classList.contains('no-animations'), true, 'no-animations class must be opt-out (on by default)');
+  winProxy.__agSetReduceAnimations(false);
+  assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
   winProxy.__agSetReduceAnimations(true);
   assert.equal(document.documentElement.classList.contains('no-animations'), true, '__agSetReduceAnimations(true) must enable no-animations');
   winProxy.__agSetReduceAnimations(false);
-  assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
   assert.ok(!injectedStyle.textContent.includes('overflow: visible !important'), 'shimmer text must never force overflow:visible (prevents timer overlap)');
   assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'shimmer override must be present');
   assert.ok(injectedStyle.textContent.includes('agy-compositor-pulse'), 'compositor low-FPS pulse keyframes must be present');
@@ -998,6 +999,33 @@ function createMockDom() {
   assert.equal(removedResizeCalls, 0, 'Removed resize listener must not fire');
   assert.equal(roActiveCalls, 1, 'Deferred ResizeObserver must flush once with latest entries');
   assert.equal(roDisconnectedCalls, 0, 'Disconnected ResizeObserver must not flush after disconnect()');
+
+  // Verify IME scroll-anchor observer keeps autoscroll-viewport pinned during height changes
+  const viewportEl = document.createElement('div');
+  viewportEl.setAttribute('data-testid', 'autoscroll-viewport');
+  viewportEl.clientHeight = 700;
+  viewportEl.scrollHeight = 1400;
+  viewportEl.scrollTop = 700;
+  document.body.appendChild(viewportEl);
+
+  const roCountBeforeIme = MockResizeObserver.instances.length;
+  winProxy.__agSetImeAnimating(true);
+  assert.equal(document.documentElement.classList.contains('agy-ime-animating'), true);
+  assert.equal(MockResizeObserver.instances.length, roCountBeforeIme + 1);
+  const imeAnchorObs = MockResizeObserver.instances[roCountBeforeIme];
+
+  viewportEl.clientHeight = 420;
+  imeAnchorObs.trigger([{ target: viewportEl }]);
+  assert.equal(viewportEl.scrollTop, 980, 'scrollTop must stay pinned to bottom while shrinking');
+
+  viewportEl.clientHeight = 700;
+  imeAnchorObs.trigger([{ target: viewportEl }]);
+  assert.equal(viewportEl.scrollTop, 700, 'scrollTop must stay pinned to bottom while expanding');
+
+  winProxy.__agSetImeAnimating(false);
+  assert.equal(document.documentElement.classList.contains('agy-ime-animating'), false);
+  assert.equal(imeAnchorObs.disconnected, true, 'IME scroll-anchor observer must disconnect on end');
+  document.body.removeChild(viewportEl);
 
   // Verify 48kHz Live Voice AudioContext loads audioWorklet synchronously when awaited
   const voiceCtx = new winProxy.AudioContext({ sampleRate: 48000 });

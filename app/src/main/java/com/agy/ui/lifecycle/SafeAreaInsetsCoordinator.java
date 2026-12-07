@@ -64,19 +64,11 @@ public final class SafeAreaInsetsCoordinator {
 
                 @Override
                 public void onImeAnimationProgress(int imeBottomPx, int navBottomPx) {
-                    ExtraKeysBarView extraKeysBar = host != null ? host.getExtraKeysBar() : null;
-                    if (extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE) {
-                        int targetPad = EdgeToEdge.computeImeBottomPadding(imeBottomPx, navBottomPx);
-                        extraKeysBar.setTranslationY(-Math.max(0, targetPad - appliedImeBottomPadding));
-                    }
+                    applyImeBottomPadding(imeBottomPx, navBottomPx);
                 }
 
                 @Override
                 public void onImeAnimationEnd(EdgeToEdge.InsetsRect finalInsets) {
-                    ExtraKeysBarView extraKeysBar = host != null ? host.getExtraKeysBar() : null;
-                    if (extraKeysBar != null) {
-                        extraKeysBar.setTranslationY(0f);
-                    }
                     if (finalInsets != null) {
                         lastInsets = finalInsets;
                         applyImeBottomPadding(finalInsets.imeBottom, finalInsets.navBottom);

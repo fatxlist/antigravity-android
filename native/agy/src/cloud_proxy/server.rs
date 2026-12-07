@@ -122,6 +122,15 @@ impl ProxyState {
     }
 }
 
+struct WorkerPoolState {
+    total: usize,
+    idle: usize,
+}
+
+fn should_spawn_worker(total: usize, idle: usize, max_workers: usize) -> bool {
+    idle == 0 && total < max_workers
+}
+
 pub fn serve(args: ProxyArgs) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", args.port))
         .map_err(|e| format!("bind 127.0.0.1:{} failed: {e}", args.port))?;
@@ -145,11 +154,12 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         active_conns: AtomicUsize::new(0),
     });
 
-    const WORKER_THREADS: usize = 16;
+    const WORKER_THREADS: usize = 8;
     const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
-    let workers: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+    let workers: Arc<Mutex<WorkerPoolState>> =
+        Arc::new(Mutex::new(WorkerPoolState { total: 0, idle: 0 }));
 
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
@@ -169,8 +179,8 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             continue;
         }
         let should_spawn = if let Ok(mut w) = workers.lock() {
-            if *w < WORKER_THREADS {
-                *w += 1;
+            if should_spawn_worker(w.total, w.idle, WORKER_THREADS) {
+                w.total += 1;
                 true
             } else {
                 false
@@ -189,22 +199,32 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
                         Ok(g) => g,
                         Err(_) => break,
                     };
-                    while guard.is_empty() {
-                        let (ng, res) = match cv.wait_timeout(guard, IDLE_TIMEOUT) {
-                            Ok(pair) => pair,
-                            Err(_) => {
-                                if let Ok(mut wc) = w.lock() {
-                                    *wc = wc.saturating_sub(1);
+                    if guard.is_empty() {
+                        if let Ok(mut wp) = w.lock() {
+                            wp.idle += 1;
+                        }
+                        while guard.is_empty() {
+                            let (ng, res) = match cv.wait_timeout(guard, IDLE_TIMEOUT) {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    if let Ok(mut wp) = w.lock() {
+                                        wp.idle = wp.idle.saturating_sub(1);
+                                        wp.total = wp.total.saturating_sub(1);
+                                    }
+                                    return;
+                                }
+                            };
+                            guard = ng;
+                            if guard.is_empty() && res.timed_out() {
+                                if let Ok(mut wp) = w.lock() {
+                                    wp.idle = wp.idle.saturating_sub(1);
+                                    wp.total = wp.total.saturating_sub(1);
                                 }
                                 return;
                             }
-                        };
-                        guard = ng;
-                        if guard.is_empty() && res.timed_out() {
-                            if let Ok(mut wc) = w.lock() {
-                                *wc = wc.saturating_sub(1);
-                            }
-                            return;
+                        }
+                        if let Ok(mut wp) = w.lock() {
+                            wp.idle = wp.idle.saturating_sub(1);
                         }
                     }
                     guard.pop_front().unwrap()
@@ -844,5 +864,13 @@ mod tests {
         let (id, val) = parse_external_model_envelope(br#"{"model":"agy-ext-ds","request":{"x":1}}"#).unwrap();
         assert_eq!(id, "agy-ext-ds");
         assert_eq!(val["request"]["x"], 1);
+    }
+
+    #[test]
+    fn worker_pool_spawns_only_when_no_idle_and_under_cap() {
+        assert!(should_spawn_worker(0, 0, 8));
+        assert!(should_spawn_worker(3, 0, 8));
+        assert!(!should_spawn_worker(3, 1, 8));
+        assert!(!should_spawn_worker(8, 0, 8));
     }
 }
