@@ -8,7 +8,9 @@ Provides five non-instantiable static helper classes that isolate `MainActivity`
 
 - `[AppLifecycle.java:AppLifecycle]` Static lifecycle helpers `ensureResumed(WebView)`, `resume(WebView)`, `pause(WebView)`, `setRendererPriority(WebView, boolean)`, `trimMemory(int, Handler, WebViewHost)`, and `destroy(Handler)`.
 - `[BackNavigator.java:BackNavigator]` Static back-navigation helpers `handleAsync(Activity, WebView, Runnable)` (invoking JS `window.__agHandleBack()` with 600ms timeout and single in-flight guard before falling back to WebView history or the 2-second double-back exit guard) plus synchronous `handle(Context, WebView)` and `handle(WebView)` overloads.
+- `[CoreIpcCoordinator.java:CoreIpcCoordinator]` Registers/unregisters internal `CoreIpc` and `VoiceForegroundService` broadcast receivers and forwards state, voice, agent, network, and external URL callbacks to `MainActivity`.
 - `[PredictiveBackHelper.java:PredictiveBackHelper]` Static API 33+ back-dispatcher bridge `register(Activity, Runnable)` and `unregister(Activity, Object)`.
+- `[SafeAreaInsetsCoordinator.java:SafeAreaInsetsCoordinator]` Installs API 30+ `ImeInsetsAnimator` / legacy `OnApplyWindowInsetsListener`, applies IME bottom padding, and pushes `--agy-inset-*` CSS variables to the WebView.
 - `[ThemeRefresher.java:ThemeRefresher]` Static theme sync helper `refresh(Activity, ThemeManager, View, SplashController, WebViewHost)`.
 - `[UiReclaimPolicy.java:UiReclaimPolicy]` Background UI auto-reclaim timeout policy (`BG_TRIM_DELAY_MS`, `DEFAULT_RECLAIM_TIMEOUT_MS`, `MIN_RECLAIM_TIMEOUT_MS`, `MAX_RECLAIM_TIMEOUT_MS`, `normalizeTimeoutMs`, `getTimeoutMs`, `setTimeoutMs`, `shouldReclaimUi`).
 

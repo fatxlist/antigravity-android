@@ -12,6 +12,7 @@ pub struct ProxyArgs {
     pub config_path: PathBuf,
     pub slots_path: PathBuf,
     pub upstream_override: Option<String>,
+    pub auth_token: Option<String>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<ProxyArgs, String> {
@@ -53,11 +54,16 @@ pub fn parse_args(args: &[String]) -> Result<ProxyArgs, String> {
 
     let port = port.ok_or("--port is required")?;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let auth_token = std::env::var("AGY_PROXY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(ProxyArgs {
         port,
         config_path: config_path.unwrap_or_else(|| home.join(".agy_external_models.json")),
         slots_path: slots_path.unwrap_or_else(|| home.join(".agy_external_slots.json")),
         upstream_override,
+        auth_token,
     })
 }
 

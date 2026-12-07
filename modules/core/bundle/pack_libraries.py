@@ -10,6 +10,8 @@ import stat
 import subprocess
 
 _STRIP_TOOL = None
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_CANONICAL_HOSTS = os.path.join(_REPO_ROOT, "env", "overlay", "etc", "hosts")
 
 
 def _resolve_strip_tool():
@@ -57,9 +59,9 @@ def pack_libraries(glibc_dir: str, dest_lib_dir: str) -> list:
             
     # Copy glibc/etc network and name service configs (hosts, resolv.conf, nsswitch.conf)
     etc_src = os.path.join(glibc_dir, "etc")
+    dest_etc = os.path.abspath(os.path.join(dest_lib_dir, "..", "etc"))
+    os.makedirs(dest_etc, exist_ok=True)
     if os.path.isdir(etc_src):
-        dest_etc = os.path.abspath(os.path.join(dest_lib_dir, "..", "etc"))
-        os.makedirs(dest_etc, exist_ok=True)
         for fname in sorted(os.listdir(etc_src)):
             s_file = os.path.join(etc_src, fname)
             if os.path.isfile(s_file):
@@ -71,6 +73,16 @@ def pack_libraries(glibc_dir: str, dest_lib_dir: str) -> list:
                 mode = os.stat(d_file).st_mode
                 os.chmod(d_file, mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
                 copied.append(f"etc/{fname}")
+
+    if "etc/hosts" not in copied and os.path.isfile(_CANONICAL_HOSTS):
+        d_hosts = os.path.join(dest_etc, "hosts")
+        with open(_CANONICAL_HOSTS, "rb") as rf:
+            raw = rf.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        with open(d_hosts, "wb") as wf:
+            wf.write(raw)
+        mode = os.stat(d_hosts).st_mode
+        os.chmod(d_hosts, mode | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        copied.append("etc/hosts")
 
     return copied
 

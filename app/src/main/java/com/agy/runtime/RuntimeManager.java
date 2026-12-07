@@ -167,20 +167,6 @@ public final class RuntimeManager {
         network.unregister();
     }
 
-    /**
-     * Refresh DNS config in place. Rewriting resolv.conf is enough for a running
-     * core: it uses GODEBUG=netdns=go and re-reads the file, so the process is
-     * not restarted.
-     */
-    public synchronized void refreshNetwork() {
-        writeNetworkConfig();
-        if (CoreRuntimeState.serverUrl != null) {
-            android.util.Log.d("RuntimeManager", "network changed; rewrote DNS config (core stays up)");
-        } else {
-            android.util.Log.d("RuntimeManager", "network changed; DNS config refreshed");
-        }
-    }
-
     public synchronized void writeNetworkConfig() {
         NetworkConfigWriter.write(appContext);
     }

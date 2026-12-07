@@ -9,6 +9,9 @@ import stat
 
 from pack_libraries import strip_elf_copy
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_CANONICAL_RISH = os.path.join(_REPO_ROOT, "env", "overlay", "bin", "rish")
+
 def make_exec(p: str):
     mode = os.stat(p).st_mode
     os.chmod(p, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
@@ -43,8 +46,13 @@ def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin
     installed.append("libloader.so")
 
     dest_ld = os.path.join(dest_bin_dir, "ld-linux-aarch64.so.1")
-    shutil.copyfile(dest_loader, dest_ld)
-    make_exec(dest_ld)
+    try:
+        if os.path.lexists(dest_ld):
+            os.unlink(dest_ld)
+        os.symlink("libloader.so", dest_ld)
+    except OSError:
+        shutil.copyfile(dest_loader, dest_ld)
+        make_exec(dest_ld)
     installed.append("ld-linux-aarch64.so.1")
 
     # 3. Shims
@@ -58,64 +66,44 @@ def pack_binaries(core_bin_path: str, loader_path: str, shims_dir: str, dest_bin
         make_exec(dst_xdg)
         installed.append("xdg-open")
 
-    # Browser shims (symlinks to xdg-open with fallback to compact delegate script)
-    browser_dir = os.path.join(shims_dir, "browser")
-    if os.path.isdir(browser_dir):
-        browser_delegates = [
-            ("chrome.sh", "chrome"),
-            ("chromium.sh", "chromium"),
-            ("gnome_open.sh", "gnome-open"),
-            ("google_chrome.sh", "google-chrome"),
-            ("open.sh", "open"),
-            ("sensible_browser.sh", "sensible-browser"),
-            ("x_www_browser.sh", "x-www-browser"),
-        ]
-        for src_name, dst_name in browser_delegates:
-            dst_f = os.path.join(dest_bin_dir, dst_name)
-            try:
-                if os.path.lexists(dst_f):
-                    os.unlink(dst_f)
-                os.symlink("xdg-open", dst_f)
-            except OSError:
-                src_f = os.path.join(browser_dir, src_name)
-                if os.path.isfile(src_f):
-                    copy_text_lf(src_f, dst_f)
-                else:
-                    with open(dst_f, "w", encoding="utf-8", newline="\n") as f:
-                        f.write('#!/system/bin/sh\nexec "$(dirname "$0")/xdg-open" "$@"\n')
-                make_exec(dst_f)
-            installed.append(dst_name)
-
-    # System shims
-    sys_dir = os.path.join(shims_dir, "system")
-    if os.path.isdir(sys_dir):
-        src_open_helper = os.path.join(sys_dir, "open_helper.sh")
-        if os.path.isfile(src_open_helper):
-            dst_f = os.path.join(dest_bin_dir, "open_helper")
-            try:
-                if os.path.lexists(dst_f):
-                    os.unlink(dst_f)
-                os.symlink("xdg-open", dst_f)
-            except OSError:
-                copy_text_lf(src_open_helper, dst_f)
-                make_exec(dst_f)
-            installed.append("open_helper")
+    # Browser & system delegates (symlinks to xdg-open with compact inline delegate fallback)
+    for dst_name in (
+        "chrome",
+        "chromium",
+        "gnome-open",
+        "google-chrome",
+        "open",
+        "sensible-browser",
+        "x-www-browser",
+        "open_helper",
+    ):
+        dst_f = os.path.join(dest_bin_dir, dst_name)
+        try:
+            if os.path.lexists(dst_f):
+                os.unlink(dst_f)
+            os.symlink("xdg-open", dst_f)
+        except OSError:
+            with open(dst_f, "w", encoding="utf-8", newline="\n") as f:
+                f.write('#!/system/bin/sh\nexec "$(dirname "$0")/xdg-open" "$@"\n')
+            make_exec(dst_f)
+        installed.append(dst_name)
 
     # Privilege shims
     priv_dir = os.path.join(shims_dir, "privilege")
-    if os.path.isdir(priv_dir):
-        src_rish = os.path.join(priv_dir, "rish.sh")
-        if os.path.isfile(src_rish):
-            dst_f = os.path.join(dest_bin_dir, "rish")
-            copy_text_lf(src_rish, dst_f)
-            make_exec(dst_f)
-            installed.append("rish")
-        
-        src_dex = os.path.join(priv_dir, "rish_shizuku.dex")
-        if os.path.isfile(src_dex):
-            dst_dex = os.path.join(dest_bin_dir, "rish_shizuku.dex")
-            shutil.copyfile(src_dex, dst_dex)
-            installed.append("rish_shizuku.dex")
+    src_rish = os.path.join(priv_dir, "rish.sh")
+    if not os.path.isfile(src_rish):
+        src_rish = _CANONICAL_RISH
+    if os.path.isfile(src_rish):
+        dst_f = os.path.join(dest_bin_dir, "rish")
+        copy_text_lf(src_rish, dst_f)
+        make_exec(dst_f)
+        installed.append("rish")
+
+    src_dex = os.path.join(priv_dir, "rish_shizuku.dex")
+    if os.path.isfile(src_dex):
+        dst_dex = os.path.join(dest_bin_dir, "rish_shizuku.dex")
+        shutil.copyfile(src_dex, dst_dex)
+        installed.append("rish_shizuku.dex")
 
     if native_agy_bin and os.path.isfile(native_agy_bin):
         dst_agy = os.path.join(dest_bin_dir, "agy")

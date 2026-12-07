@@ -289,8 +289,12 @@ public final class SystemGatewayServer {
 
                     Map<String, String> headers = new HashMap<>();
                     int contentLength = 0;
+                    int headerCount = 0;
                     String line;
                     while ((line = readHeaderLine(in, lineBuf)) != null && !line.isEmpty()) {
+                        if (++headerCount > MAX_HEADER_COUNT) {
+                            throw new IOException("Too many HTTP headers");
+                        }
                         int colon = line.indexOf(':');
                         if (colon <= 0) continue;
                         String key = line.substring(0, colon).trim().toLowerCase(Locale.US);
@@ -533,6 +537,7 @@ public final class SystemGatewayServer {
     }
 
     private static final int MAX_HEADER_LINE_BYTES = 8192;
+    private static final int MAX_HEADER_COUNT = 64;
 
     private static String readHeaderLine(InputStream in, byte[] lineBuf) throws IOException {
         int pos = 0;
@@ -555,6 +560,29 @@ public final class SystemGatewayServer {
         return new String(lineBuf, 0, pos, StandardCharsets.UTF_8);
     }
 
+    /** Returns the request Origin only when it matches the active loopback core HTTPS origin. */
+    public static String resolveAllowedAssetOrigin(String originHeader, int coreHttpsPort) {
+        if (originHeader == null || coreHttpsPort <= 0) {
+            return null;
+        }
+        String trimmed = originHeader.trim();
+        if (trimmed.equals("https://127.0.0.1:" + coreHttpsPort)
+                || trimmed.equals("https://localhost:" + coreHttpsPort)) {
+            return trimmed;
+        }
+        return null;
+    }
+
+    private static String assetCorsHeaders(Map<String, String> headers) {
+        String allowed = resolveAllowedAssetOrigin(
+                getHeaderIgnoreCase(headers, "origin"),
+                CoreRuntimeState.httpsPort);
+        if (allowed == null) {
+            return "";
+        }
+        return "Access-Control-Allow-Origin: " + allowed + "\r\nVary: Origin\r\n";
+    }
+
     private void serveStaticAsset(String path, Map<String, String> headers,
                                   OutputStream out, boolean keepAlive) throws IOException {
         int q = path.indexOf('?');
@@ -562,15 +590,19 @@ public final class SystemGatewayServer {
         String query = q >= 0 ? path.substring(q + 1) : "";
         String relPath = rawPath.substring("/assets/".length());
         File webDir = new File(context.getFilesDir(), "web");
-        LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.contains("..") || relPath.indexOf('\0') >= 0)
+        boolean forbiddenManifest = "manifest.json".equalsIgnoreCase(relPath)
+                || relPath.toLowerCase(Locale.US).endsWith("/manifest.json");
+        LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.startsWith("/")
+                || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest)
                 ? null
                 : staticAssetServer.resolveAsset(webDir, relPath);
+        String cors = assetCorsHeaders(headers);
         if (asset == null) {
             byte[] nf = "Not Found".getBytes(StandardCharsets.UTF_8);
             String hdr = "HTTP/1.1 404 Not Found\r\n"
                     + "Content-Type: text/plain; charset=utf-8\r\n"
                     + "Content-Length: " + nf.length + "\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
+                    + cors
                     + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
             out.write(hdr.getBytes(StandardCharsets.UTF_8));
             out.write(nf);
@@ -584,7 +616,7 @@ public final class SystemGatewayServer {
             String hdr = "HTTP/1.1 304 Not Modified\r\n"
                     + "ETag: " + etag + "\r\n"
                     + "Date: " + dateHdr + "\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
+                    + cors
                     + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
             out.write(hdr.getBytes(StandardCharsets.UTF_8));
             out.flush();
@@ -600,7 +632,7 @@ public final class SystemGatewayServer {
                 + "ETag: " + etag + "\r\n"
                 + "Last-Modified: " + formatHttpDate(asset.lastModified > 0L ? asset.lastModified : System.currentTimeMillis()) + "\r\n"
                 + "Date: " + dateHdr + "\r\n"
-                + "Access-Control-Allow-Origin: *\r\n"
+                + cors
                 + "Connection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
         out.write(hdr.getBytes(StandardCharsets.UTF_8));
         if (asset.cachedBytes != null) {

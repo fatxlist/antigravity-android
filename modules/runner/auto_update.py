@@ -80,6 +80,33 @@ def fetch_upstream_release(url: str = DOWNLOAD_PAGE_URL) -> Tuple[str, str, str,
     return ver, build_id, f"{ver}-{build_id}", m.group(0)
 
 
+def _safe_extract_zip(zf: zipfile.ZipFile, dest_dir: str) -> int:
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_real = os.path.realpath(dest_dir)
+    extracted = 0
+    for info in zf.infolist():
+        if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError(f"Unsafe zip symlink entry: {info.filename!r}")
+        raw = info.filename.replace("\\", "/")
+        if "\x00" in raw or raw.startswith("/"):
+            raise ValueError(f"Unsafe zip entry path: {info.filename!r}")
+        parts = [p for p in raw.split("/") if p and p != "."]
+        if not parts:
+            continue
+        if ":" in parts[0] or any(p == ".." for p in parts):
+            raise ValueError(f"Unsafe zip entry path: {info.filename!r}")
+        if info.is_dir() or raw.endswith("/"):
+            continue
+        target = os.path.realpath(os.path.join(dest_real, *parts))
+        if os.path.commonpath([dest_real, target]) != dest_real or target == dest_real:
+            raise ValueError(f"Zip entry escapes destination: {info.filename!r}")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info, "r") as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst, 1048576)
+        extracted += 1
+    return extracted
+
+
 def extract_embedded_web_zip(core_bytes: bytes, dest_dir: str) -> int:
     """Locate and extract the embedded web asset ZIP inside language_server."""
     pos = len(core_bytes)
@@ -95,9 +122,7 @@ def extract_embedded_web_zip(core_bytes: bytes, dest_dir: str) -> int:
                     zf = zipfile.ZipFile(io.BytesIO(core_bytes[zip_start:eocd + 22]))
                     names = zf.namelist()
                     if "main.js" in names and "compiled_tailwind.css" in names:
-                        os.makedirs(dest_dir, exist_ok=True)
-                        zf.extractall(dest_dir)
-                        return len([n for n in names if not n.endswith("/")])
+                        return _safe_extract_zip(zf, dest_dir)
                 except zipfile.BadZipFile:
                     pass
         pos = eocd

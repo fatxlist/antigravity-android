@@ -3,7 +3,7 @@ use agy::cloud_proxy::anthropic::{
 };
 use agy::cloud_proxy::catalog::{inject_catalogue, inject_orchestrator_roles, SlotTable};
 use agy::cloud_proxy::config::{normalize_base_url, normalize_endpoint_url, parse_config_str, Protocol};
-use agy::cloud_proxy::server::{is_retryable_status, retry_delay_ms};
+use agy::cloud_proxy::server::{authorize_and_strip_path, is_retryable_status, retry_delay_ms};
 use agy::cloud_proxy::translate::{
     auto_heal_tool_args, build_openai_request, compact_openai_messages, extract_tool_schemas,
     StreamTranslator, PLACEHOLDER_THOUGHT_SIG,
@@ -20,6 +20,29 @@ fn base_url_validation_allows_https_and_loopback_rejects_public_http() {
     assert!(normalize_base_url("http://127.0.0.1:11434/v1").is_ok());
     assert!(normalize_base_url("http://api.deepseek.com").is_err());
     assert!(normalize_base_url("https://user:pass@api.deepseek.com").is_err());
+}
+
+#[test]
+fn authorize_and_strip_path_enforces_token_and_preserves_query() {
+    assert_eq!(
+        authorize_and_strip_path("/v1internal:generateContent?alt=sse", None),
+        Some("/v1internal:generateContent?alt=sse".to_string())
+    );
+    assert_eq!(
+        authorize_and_strip_path("/p/secret123/v1internal:generateContent?alt=sse", Some("secret123")),
+        Some("/v1internal:generateContent?alt=sse".to_string())
+    );
+    assert_eq!(
+        authorize_and_strip_path("/p/secret123?x=1", Some("secret123")),
+        Some("/?x=1".to_string())
+    );
+    assert_eq!(
+        authorize_and_strip_path("/p/secret123", Some("secret123")),
+        Some("/".to_string())
+    );
+    assert_eq!(authorize_and_strip_path("/p/wrong/v1internal:generateContent", Some("secret123")), None);
+    assert_eq!(authorize_and_strip_path("/v1internal:generateContent", Some("secret123")), None);
+    assert_eq!(authorize_and_strip_path("/p/secret123", Some("")), None);
 }
 
 #[test]

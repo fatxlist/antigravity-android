@@ -67,6 +67,20 @@ while [ $# -gt 0 ]; do
             export CUSTOM_OUT="$2"
             shift 2
             ;;
+        --clean)
+            rm -rf "$BUILD_DIR" "$PROJECT_ROOT/env/dist" "$PROJECT_ROOT/web/generated"
+            find "$PROJECT_ROOT" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+            echo "[OK] Cleaned build/, env/dist/, web/generated/, and __pycache__."
+            exit 0
+            ;;
+        --clean-all)
+            rm -rf "$BUILD_DIR" "$PROJECT_ROOT/env/dist" "$PROJECT_ROOT/web/generated" \
+                   "$PROJECT_ROOT/native/agy/target" "$PROJECT_ROOT/native/agy/target-native" \
+                   "$DIST_DIR" "$PROJECT_ROOT/env/bootstrap/bootstrap.tar.gz"
+            find "$PROJECT_ROOT" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+            echo "[OK] Deep-cleaned all build, Rust target, dist, and bootstrap outputs."
+            exit 0
+            ;;
         *)
             echo "[WARNING] Unknown argument: $1" >&2
             shift
@@ -136,6 +150,10 @@ for tool in python3 aapt javac java apksigner; do
         exit 1
     fi
 done
+
+if [ ! -f "$TOOLS_DIR/android.jar" ] || [ ! -f "$TOOLS_DIR/r8.jar" ]; then
+    bash "$TOOLS_DIR/fetch_build_jars.sh"
+fi
 
 # Clean previous build artifacts (preserve cached runtime/env assets under --fast)
 if [ "$FAST_BUILD" = "1" ]; then

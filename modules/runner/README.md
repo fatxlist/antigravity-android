@@ -23,7 +23,7 @@ modules/runner/
 | Файл | Язык | Назначение | Ключевые зависимости |
 |---|---|---|---|
 | `prepare_runtime.py` | Python 3 | Распаковка pristine ядра, применение патчей, компоновка `standalone_runtime/`, сверка `manifest.json` | `modules/core`, `modules/patches` |
-| `start_core.sh` | Bash | Настройка glibc-загрузчика, Bionic-библиотек, запуск ядра и конвейера `stream_splitter.py` в фоне | `modules/io`, `libloader.so`, `liblse_compat.so` |
+| `start_core.sh` | Bash | Настройка glibc-загрузчика, Bionic-библиотек и запуск ядра | `libloader.so`, `liblse_compat.so` |
 | `probe_server.py` | Python 3 | Опрос локального TCP/HTTP порта до подтверждения готовности или таймаута | `urllib.request`, `os.kill` |
 | `stop_core.sh` | Bash | Остановка серверного процесса: чтение PID, отправка `SIGTERM`, ожидание, эскалация до `SIGKILL` | Linux `/proc`, `kill` |
 | `test_e2e.sh` | Bash | Автоматический прогон полного цикла: сборка -> запуск -> probe -> проверка логов -> остановка | Все утилиты runner |

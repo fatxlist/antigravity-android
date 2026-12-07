@@ -6,25 +6,36 @@ import sys
 import os
 import shutil
 
-def pack_certs(certs_dir: str, dest_certs_dir: str) -> list:
-    if not os.path.isdir(certs_dir):
-        raise NotADirectoryError(f"Certs directory not found: {certs_dir}")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_CANONICAL_CERT = os.path.join(_REPO_ROOT, "env", "overlay", "etc", "tls", "cert.pem")
+
+
+def _copy_cert_file(src: str, dst: str) -> None:
+    if os.path.basename(src).endswith((".crt", ".pem")):
+        with open(src, "rb") as rf:
+            raw = rf.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        with open(dst, "wb") as wf:
+            wf.write(raw)
+    else:
+        shutil.copyfile(src, dst)
+
+
+def pack_certs(certs_dir: str, dest_certs_dir: str, fallback_cert_path: str = _CANONICAL_CERT) -> list:
     os.makedirs(dest_certs_dir, exist_ok=True)
-    
     copied = []
-    for item in sorted(os.listdir(certs_dir)):
-        src = os.path.join(certs_dir, item)
-        if os.path.isfile(src):
-            dst = os.path.join(dest_certs_dir, item)
-            if item.endswith((".crt", ".pem")):
-                with open(src, "rb") as rf:
-                    raw = rf.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-                with open(dst, "wb") as wf:
-                    wf.write(raw)
-            else:
-                shutil.copyfile(src, dst)
-            copied.append(item)
-            
+    if certs_dir and os.path.isdir(certs_dir):
+        for item in sorted(os.listdir(certs_dir)):
+            src = os.path.join(certs_dir, item)
+            if os.path.isfile(src):
+                _copy_cert_file(src, os.path.join(dest_certs_dir, item))
+                copied.append(item)
+
+    if "ca-certificates.crt" not in copied and fallback_cert_path and os.path.isfile(fallback_cert_path):
+        _copy_cert_file(fallback_cert_path, os.path.join(dest_certs_dir, "ca-certificates.crt"))
+        copied.append("ca-certificates.crt")
+
+    if not copied:
+        raise FileNotFoundError(f"No certificate files found in {certs_dir} or {fallback_cert_path}")
     return copied
 
 def main():

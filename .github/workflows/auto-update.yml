@@ -22,24 +22,28 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
 
       - name: Check upstream Antigravity release
         id: check
+        env:
+          INPUT_FORCE: ${{ github.event.inputs.force }}
         run: |
           FORCE_FLAG=""
-          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+          if [ "$INPUT_FORCE" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python3 modules/runner/auto_update.py $FORCE_FLAG check --github-output "$GITHUB_OUTPUT"
 
       - name: Download, patch, and update core metadata
         if: steps.check.outputs.needs_update == 'true'
+        env:
+          INPUT_FORCE: ${{ github.event.inputs.force }}
         run: |
           FORCE_FLAG=""
-          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+          if [ "$INPUT_FORCE" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python3 modules/runner/auto_update.py $FORCE_FLAG apply --summary-out "${RUNNER_TEMP}/auto_update_summary.json"
@@ -51,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VER: ${{ steps.check.outputs.upstream_version }}
           TAG: ${{ steps.check.outputs.upstream_build_tag }}
+          BASE_REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -65,5 +70,5 @@ jobs:
           git checkout -B "$BRANCH"
           git commit -m "$MSG"
           git push --force-with-lease origin "$BRANCH"
-          gh pr create --base "${{ github.ref_name }}" --head "$BRANCH" --title "$MSG" --body "Automated upstream core & web sync for \`${TAG}\`." || \
+          gh pr create --base "$BASE_REF" --head "$BRANCH" --title "$MSG" --body "Automated upstream core & web sync for \`${TAG}\`." || \
             gh pr edit "$BRANCH" --title "$MSG" --body "Automated upstream core & web sync for \`${TAG}\`."

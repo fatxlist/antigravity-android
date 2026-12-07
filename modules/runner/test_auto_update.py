@@ -54,6 +54,26 @@ class TestAutoUpdate(unittest.TestCase):
                 self.assertEqual(f.read(), "console.log('new');")
             self.assertTrue(os.path.isfile(os.path.join(web_dir, "prism", "components", "prism-latex.min.js")))
 
+    def test_extract_embedded_web_zip_rejects_zip_slip_and_symlinks(self):
+        for bad_name, ext_attr in (
+            ("../escape.txt", 0),
+            ("/etc/passwd", 0),
+            ("link_out", (0o120777 << 16)),
+        ):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("main.js", "console.log(1);")
+                zf.writestr("compiled_tailwind.css", "body{}")
+                zi = zipfile.ZipInfo(bad_name)
+                zi.external_attr = ext_attr
+                zf.writestr(zi, "pwn")
+            fake_bin = b"\x7fELF" + buf.getvalue()
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "out")
+                with self.assertRaises(ValueError):
+                    auto_update.extract_embedded_web_zip(fake_bin, dest)
+                self.assertFalse(os.path.exists(os.path.join(tmp, "escape.txt")))
+
 
 if __name__ == "__main__":
     unittest.main()

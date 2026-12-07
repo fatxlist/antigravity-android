@@ -20,17 +20,11 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.content.ClipData;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-
-import org.json.JSONObject;
-
-import java.util.ArrayList;
-import java.util.List;
 
 import com.agy.bridge.AgentNotifications;
 import com.agy.bridge.AndroidBridge;
@@ -43,15 +37,18 @@ import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.EdgeToEdge;
-import com.agy.theme.ImeInsetsAnimator;
 import com.agy.theme.ThemeColors;
 import com.agy.theme.ThemeManager;
+import com.agy.ui.extra.ActivityResultCoordinator;
 import com.agy.ui.extra.ExtraKeysBarView;
 import com.agy.ui.extra.LocalPreviewDialog;
 import com.agy.ui.extra.VoiceDictationController;
+import com.agy.ui.extra.WebBridgeDispatcher;
 import com.agy.ui.lifecycle.AppLifecycle;
 import com.agy.ui.lifecycle.BackNavigator;
+import com.agy.ui.lifecycle.CoreIpcCoordinator;
 import com.agy.ui.lifecycle.PredictiveBackHelper;
+import com.agy.ui.lifecycle.SafeAreaInsetsCoordinator;
 import com.agy.ui.lifecycle.ThemeRefresher;
 import com.agy.ui.lifecycle.UiReclaimPolicy;
 import com.agy.ui.splash.SplashController;
@@ -75,9 +72,11 @@ public class MainActivity extends Activity
     private static final String TAG = "MainActivity";
     public static final String EXTRA_SHARED_PAYLOAD_JSON = "com.agy.EXTRA_SHARED_PAYLOAD_JSON";
     private static final int REQUEST_STORAGE = 100;
-    private static final int REQUEST_FILE_CHOOSER = 1002;
     private static final int REQUEST_RECORD_AUDIO = 1003;
     public static final int REQUEST_POST_NOTIFICATIONS = 1005;
+    public static final int REQUEST_DIR_CHOOSER = ActivityResultCoordinator.REQUEST_DIR_CHOOSER;
+    public static final int REQUEST_BACKUP_EXPORT = ActivityResultCoordinator.REQUEST_BACKUP_EXPORT;
+    public static final int REQUEST_BACKUP_IMPORT = ActivityResultCoordinator.REQUEST_BACKUP_IMPORT;
     private static final String PREF_ASKED_NOTIFICATIONS = "asked_post_notifications";
     private static final long SPLASH_TIMEOUT_MS = 60000;
     private static final long UI_PROCESS_EXIT_DELAY_MS = 400L;
@@ -127,8 +126,6 @@ public class MainActivity extends Activity
         h.postDelayed(UI_PROCESS_EXIT_RUNNABLE, UI_PROCESS_EXIT_DELAY_MS);
     }
 
-    private ValueCallback<Uri[]> filePathCallback;
-
     private ThemeManager themeManager;
     private OAuthManager oauthManager;
     private RuntimeManager runtimeManager;
@@ -139,16 +136,17 @@ public class MainActivity extends Activity
     private FrameLayout rootLayout;
     private LinearLayout contentColumn;
     private ExtraKeysBarView extraKeysBar;
-    private EdgeToEdge.InsetsRect lastInsets;
     private Object backInvokedHandle;
     private LocalPreviewDialog localPreviewDialog;
     private VoiceDictationController voiceDictation;
     private VoiceForegroundService.StateListener voiceServiceStateListener;
     private AdaptiveFrameRateController frameRateController;
+    private ActivityResultCoordinator activityResults;
+    private WebBridgeDispatcher bridgeDispatcher;
+    private CoreIpcCoordinator coreIpcCoordinator;
+    private SafeAreaInsetsCoordinator insetsCoordinator;
 
     private Integer liveSurfaceColor;
-    private int appliedImeBottomPadding = 0;
-    private String lastPushedSafeAreaKey;
     private boolean appLoaded = false;
     private boolean pageFinished = false;
     private boolean uiReady = false;
@@ -158,14 +156,9 @@ public class MainActivity extends Activity
     private boolean destroying = false;
     private boolean pendingManualRestart = false;
     private boolean reclaimingForBackground = false;
-    private boolean lastNotifiedVoiceActive = false;
-    private boolean lastNotifiedVoiceMuted = false;
-    private BroadcastReceiver coreIpcReceiver;
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
-    private String pendingCascadeId;
-    private final List<String> pendingSharedPayloads = new ArrayList<>();
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -303,7 +296,7 @@ public class MainActivity extends Activity
                         splash.showLoading();
                     }
                     boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-                    webViewHost.loadApp(lastInsets, extraVisible);
+                    webViewHost.loadApp(insetsCoordinator != null ? insetsCoordinator.getLastInsets() : null, extraVisible);
                     logStartup("loadApp gen=" + generation);
                     handler.removeCallbacks(splashWatchdog);
                     handler.postDelayed(splashWatchdog, 10000);
@@ -374,17 +367,97 @@ public class MainActivity extends Activity
         androidBridge.setActivity(this);
         frameRateController = new AdaptiveFrameRateController(this, null, handler);
 
-        installRootInsetsListener();
+        final ActivityResultCoordinator.WebViewProvider wvProvider = new ActivityResultCoordinator.WebViewProvider() {
+            @Override
+            public WebView getWebView() {
+                return webViewHost != null ? webViewHost.getWebView() : null;
+            }
+        };
+        activityResults = new ActivityResultCoordinator(wvProvider);
+        bridgeDispatcher = new WebBridgeDispatcher(new WebBridgeDispatcher.WebViewProvider() {
+            @Override
+            public WebView getWebView() {
+                return webViewHost != null ? webViewHost.getWebView() : null;
+            }
+        });
+        insetsCoordinator = new SafeAreaInsetsCoordinator(new SafeAreaInsetsCoordinator.Host() {
+            @Override
+            public LinearLayout getContentColumn() {
+                return contentColumn;
+            }
+
+            @Override
+            public ExtraKeysBarView getExtraKeysBar() {
+                return extraKeysBar;
+            }
+
+            @Override
+            public WebView getWebView() {
+                return webViewHost != null ? webViewHost.getWebView() : null;
+            }
+
+            @Override
+            public boolean isReadyForJs() {
+                return uiReady || pageFinished;
+            }
+
+            @Override
+            public void onImeAnimatingChanged(boolean active) {
+                if (bridgeDispatcher != null) {
+                    bridgeDispatcher.setImeAnimating(active, uiReady);
+                }
+            }
+        });
+        coreIpcCoordinator = new CoreIpcCoordinator(new CoreIpcCoordinator.Listener() {
+            @Override
+            public boolean isDestroying() {
+                return destroying;
+            }
+
+            @Override
+            public boolean isResumed() {
+                return activityResumed;
+            }
+
+            @Override
+            public void onCoreStateChanged() {
+                handler.post(coreWatchTask);
+            }
+
+            @Override
+            public void onVoiceStateChanged(boolean active, boolean muted) {
+                notifyVoiceServiceStateChanged(active, muted);
+            }
+
+            @Override
+            public void onNativeAgentState(String conversationId, boolean finished) {
+                dispatchNativeAgentState(conversationId, finished);
+            }
+
+            @Override
+            public void onNetworkRecovered() {
+                networkChangeListener.run();
+            }
+
+            @Override
+            public void onOpenExternalUrl(final String url) {
+                if (oauthManager != null) {
+                    handler.post(() -> oauthManager.openInBrowser(MainActivity.this, url));
+                }
+            }
+        });
+
+        insetsCoordinator.install(this, rootLayout);
 
         voiceDictation = new VoiceDictationController(this, new VoiceDictationController.Listener() {
             @Override
             public void onVoiceText(String text, boolean isFinal) {
-                deliverVoiceTextToJs(text, isFinal);
+                bridgeDispatcher.deliverVoiceText(text, isFinal);
             }
 
             @Override
             public void onDictationStateChanged(boolean listening, String error) {
-                notifyVoiceDictationStateChanged(listening, error);
+                bridgeDispatcher.notifyVoiceDictationStateChanged(listening, error);
             }
         });
 
@@ -395,7 +468,7 @@ public class MainActivity extends Activity
             }
         };
         VoiceForegroundService.setStateListener(voiceServiceStateListener);
-        registerCoreIpcReceiver();
+        coreIpcCoordinator.register(this);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
 
         handleSharedIntent(getIntent());
@@ -423,7 +496,7 @@ public class MainActivity extends Activity
             uiReady = false;
             loadedGeneration = 0;
             boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-            webViewHost.loadApp(lastInsets, extraVisible);
+            webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
             logStartup("webview_preload_start");
             handler.removeCallbacks(splashWatchdog);
             handler.postDelayed(splashWatchdog, 10000);
@@ -431,71 +504,6 @@ public class MainActivity extends Activity
 
         if (earlyCoreStartError != null) {
             showFatalError(earlyCoreStartError);
-        }
-    }
-
-    private void installRootInsetsListener() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ImeInsetsAnimator.install(rootLayout, new ImeInsetsAnimator.Listener() {
-                @Override
-                public WindowInsets onApplyInsets(WindowInsets rawInsets,
-                                                  EdgeToEdge.InsetsRect r,
-                                                  boolean deferringIme) {
-                    lastInsets = r;
-                    boolean extraVisible = extraKeysBar != null
-                            && extraKeysBar.getVisibility() == View.VISIBLE;
-                    if (extraKeysBar != null) {
-                        extraKeysBar.setBottomInset(extraVisible ? r.navBottom : 0);
-                    }
-                    if (!deferringIme) {
-                        applyImeBottomPadding(r.imeBottom, r.navBottom);
-                    }
-                    pushSafeAreaInsetsToJs(r, false);
-                    return EdgeToEdge.passSafeAreasConsumeIme(rawInsets, extraVisible);
-                }
-
-                @Override
-                public void onImeAnimationStart() {
-                    setWebImeAnimating(true);
-                }
-
-                @Override
-                public void onImeAnimationProgress(int imeBottomPx, int navBottomPx) {
-                    if (extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE) {
-                        int targetPad = EdgeToEdge.computeImeBottomPadding(imeBottomPx, navBottomPx);
-                        extraKeysBar.setTranslationY(-Math.max(0, targetPad - appliedImeBottomPadding));
-                    }
-                }
-
-                @Override
-                public void onImeAnimationEnd(EdgeToEdge.InsetsRect finalInsets) {
-                    if (extraKeysBar != null) {
-                        extraKeysBar.setTranslationY(0f);
-                    }
-                    if (finalInsets != null) {
-                        lastInsets = finalInsets;
-                        applyImeBottomPadding(finalInsets.imeBottom, finalInsets.navBottom);
-                    }
-                    setWebImeAnimating(false);
-                }
-            });
-        } else {
-            final int imeThresholdPx = Math.round(100f * getResources().getDisplayMetrics().density);
-            rootLayout.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-                @Override
-                public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                    EdgeToEdge.InsetsRect r = EdgeToEdge.resolveInsets(insets, imeThresholdPx);
-                    lastInsets = r;
-                    boolean extraVisible = extraKeysBar != null
-                            && extraKeysBar.getVisibility() == View.VISIBLE;
-                    if (extraKeysBar != null) {
-                        extraKeysBar.setBottomInset(extraVisible ? r.navBottom : 0);
-                    }
-                    applyImeBottomPadding(r.imeBottom, r.navBottom);
-                    pushSafeAreaInsetsToJs(r, false);
-                    return EdgeToEdge.passSafeAreasConsumeIme(insets, extraVisible);
-                }
-            });
         }
     }
 
@@ -525,24 +533,22 @@ public class MainActivity extends Activity
         extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
             @Override
             public void onKeyPressed(String key, boolean ctrlActive) {
-                dispatchExtraKeyToJs(key, ctrlActive);
+                bridgeDispatcher.dispatchExtraKey(key, ctrlActive);
             }
 
             @Override
             public void onHideRequested() {
                 ExtraKeysBarView.setVisiblePref(MainActivity.this, false);
                 setExtraKeysVisible(false);
-                notifyExtraKeysVisibilityChanged(false);
+                bridgeDispatcher.notifyExtraKeysVisibilityChanged(false);
             }
         });
         contentColumn.addView(extraKeysBar,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         rootLayout.addView(contentColumn, 0, ViewParams.full());
-        if (lastInsets != null) {
-            boolean extraVisible = extraKeysBar.getVisibility() == View.VISIBLE;
-            extraKeysBar.setBottomInset(extraVisible ? lastInsets.navBottom : 0);
-            applyImeBottomPadding(lastInsets.imeBottom, lastInsets.navBottom);
+        if (insetsCoordinator != null) {
+            insetsCoordinator.syncViewsWithLastInsets();
         }
     }
 
@@ -566,72 +572,6 @@ public class MainActivity extends Activity
         } catch (Exception e) {
             return "cannot start core service: "
                     + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-        }
-    }
-
-    private void registerCoreIpcReceiver() {
-        if (coreIpcReceiver != null) {
-            return;
-        }
-        coreIpcReceiver = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                if (intent == null || destroying) {
-                    return;
-                }
-                String action = intent.getAction();
-                if (CoreIpc.ACTION_CORE_STATE_CHANGED.equals(action)) {
-                    CoreIpc.CoreStateSnapshot snap = CoreIpc.applyStateIntent(intent);
-                    if (snap != null && (snap.voiceActive != lastNotifiedVoiceActive
-                            || snap.voiceMuted != lastNotifiedVoiceMuted)) {
-                        lastNotifiedVoiceActive = snap.voiceActive;
-                        lastNotifiedVoiceMuted = snap.voiceMuted;
-                        notifyVoiceServiceStateChanged(snap.voiceActive, snap.voiceMuted);
-                    }
-                    handler.post(coreWatchTask);
-                } else if (CoreIpc.ACTION_NATIVE_AGENT_STATE.equals(action)) {
-                    String convId = intent.getStringExtra(CoreIpc.EXTRA_CONVERSATION_ID);
-                    boolean finished = intent.getBooleanExtra(CoreIpc.EXTRA_FINISHED, false);
-                    CoreIpc.recordUiFinished(convId, finished);
-                    dispatchNativeAgentState(convId, finished);
-                } else if (CoreIpc.ACTION_ACTIVE_AGENTS_CHANGED.equals(action)) {
-                    final boolean hasActive = intent.getBooleanExtra(CoreIpc.EXTRA_HAS_ACTIVE_AGENTS, false);
-                    CoreIpc.setCachedHasActiveAgents(hasActive);
-                } else if (CoreIpc.ACTION_NETWORK_RECOVERED.equals(action)) {
-                    networkChangeListener.run();
-                } else if (CoreIpc.ACTION_OPEN_EXTERNAL_URL.equals(action)) {
-                    final String url = intent.getStringExtra(CoreIpc.EXTRA_URL);
-                    if (activityResumed && !destroying && url != null && !url.isEmpty() && oauthManager != null) {
-                        handler.post(() -> oauthManager.openInBrowser(MainActivity.this, url));
-                    }
-                } else if (VoiceForegroundService.ACTION_VOICE_STATE_CHANGED.equals(action)) {
-                    boolean active = intent.getBooleanExtra(VoiceForegroundService.EXTRA_ACTIVE, false);
-                    boolean muted = intent.getBooleanExtra(VoiceForegroundService.EXTRA_MUTED, false);
-                    VoiceForegroundService.syncClientState(active, muted);
-                    lastNotifiedVoiceActive = active;
-                    lastNotifiedVoiceMuted = muted;
-                    notifyVoiceServiceStateChanged(active, muted);
-                }
-            }
-        };
-        IntentFilter filter = new IntentFilter();
-        filter.addAction(CoreIpc.ACTION_CORE_STATE_CHANGED);
-        filter.addAction(CoreIpc.ACTION_NATIVE_AGENT_STATE);
-        filter.addAction(CoreIpc.ACTION_ACTIVE_AGENTS_CHANGED);
-        filter.addAction(CoreIpc.ACTION_NETWORK_RECOVERED);
-        filter.addAction(CoreIpc.ACTION_OPEN_EXTERNAL_URL);
-        filter.addAction(VoiceForegroundService.ACTION_VOICE_STATE_CHANGED);
-        CoreIpc.registerInternalReceiver(this, coreIpcReceiver, filter);
-    }
-
-    private void unregisterCoreIpcReceiver() {
-        BroadcastReceiver receiver = coreIpcReceiver;
-        coreIpcReceiver = null;
-        if (receiver != null) {
-            try {
-                unregisterReceiver(receiver);
-            } catch (Throwable ignored) {
-            }
         }
     }
 
@@ -662,6 +602,15 @@ public class MainActivity extends Activity
 
     /** Retry re-runs install + start: stop the service, then start it again. */
     private void retryCore() {
+        scheduleCoreRestart(true, 400L);
+    }
+
+    /** Restarts the core process cleanly (without deleting runtime marker) after switching saved accounts. */
+    public void restartCorePreservingRuntime() {
+        scheduleCoreRestart(false, 300L);
+    }
+
+    private void scheduleCoreRestart(boolean deleteRuntimeMarker, long delayMs) {
         handler.removeCallbacks(splashWatchdog);
         handler.removeCallbacks(splashDeadlineTask);
         splash.clearFatal();
@@ -674,12 +623,14 @@ public class MainActivity extends Activity
         pendingManualRestart = true;
         CoreRuntimeState.resetForRestart();
         CoreServiceLauncher.stop(this);
-        try {
-            java.io.File marker = new java.io.File(runtimeManager.getRuntimeDir(), com.agy.runtime.RuntimePaths.RUNTIME_MARKER);
-            if (marker.exists()) {
-                marker.delete();
+        if (deleteRuntimeMarker) {
+            try {
+                java.io.File marker = new java.io.File(runtimeManager.getRuntimeDir(), com.agy.runtime.RuntimePaths.RUNTIME_MARKER);
+                if (marker.exists()) {
+                    marker.delete();
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
         handler.postDelayed(new Runnable() {
             @Override
@@ -688,31 +639,7 @@ public class MainActivity extends Activity
                 startCoreService();
                 watchCore();
             }
-        }, 400);
-    }
-
-    /** Restarts the core process cleanly (without deleting runtime marker) after switching saved accounts. */
-    public void restartCorePreservingRuntime() {
-        handler.removeCallbacks(splashWatchdog);
-        handler.removeCallbacks(splashDeadlineTask);
-        splash.clearFatal();
-        appLoaded = false;
-        pageFinished = false;
-        uiReady = false;
-        loadedGeneration = -1;
-        splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
-        splash.showLoading();
-        pendingManualRestart = true;
-        CoreRuntimeState.resetForRestart();
-        CoreServiceLauncher.stop(this);
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                pendingManualRestart = false;
-                startCoreService();
-                watchCore();
-            }
-        }, 300);
+        }, delayMs);
     }
 
     /**
@@ -726,8 +653,8 @@ public class MainActivity extends Activity
         Log.i(TAG, "onPageFinished " + safe);
         logStartup("pageFinished " + safe);
         pageFinished = true;
-        if (lastInsets != null) {
-            pushSafeAreaInsetsToJs(lastInsets, true);
+        if (insetsCoordinator != null) {
+            insetsCoordinator.pushToJs(this, true);
         }
     }
 
@@ -773,7 +700,9 @@ public class MainActivity extends Activity
                 uiReady = false;
                 webViewPaused = false;
                 loadedGeneration = -1;
-                lastPushedSafeAreaKey = null;
+                if (insetsCoordinator != null) {
+                    insetsCoordinator.resetPushedKey();
+                }
                 splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
                 if (splash != null) {
                     splash.showLoading();
@@ -804,20 +733,21 @@ public class MainActivity extends Activity
         Log.i(TAG, "dismissSplash: fading out splashView (120ms)");
         logStartup("dismissSplash");
         splash.dismiss();
-        if (!pendingSharedPayloads.isEmpty()) {
-            flushPendingSharedPayloads();
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.flushPendingOnSplashDismiss();
         }
-        flushPendingCascadeId();
     }
 
     /** Called on the main thread when startup_ready.js signals AndroidBridge.onUiReady(). */
     public void onWebUiReady() {
         logStartup("uiReady");
         uiReady = true;
-        flushPendingSharedPayloads();
-        flushPendingCascadeId();
-        if (lastInsets != null) {
-            pushSafeAreaInsetsToJs(lastInsets, true);
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.flushPendingSharedPayloads();
+            bridgeDispatcher.flushPendingCascadeId();
+        }
+        if (insetsCoordinator != null) {
+            insetsCoordinator.pushToJs(this, true);
         }
         if (VoiceForegroundService.isActive()) {
             notifyVoiceServiceStateChanged(true, VoiceForegroundService.isMuted());
@@ -826,77 +756,9 @@ public class MainActivity extends Activity
     }
 
     public void setExtraKeysVisible(boolean visible) {
-        if (extraKeysBar != null) {
-            extraKeysBar.setVisibility(visible ? View.VISIBLE : View.GONE);
-            if (!visible) {
-                extraKeysBar.resetStickyModifiers();
-                extraKeysBar.setBottomInset(0);
-            } else if (lastInsets != null) {
-                extraKeysBar.setBottomInset(lastInsets.navBottom);
-            }
+        if (insetsCoordinator != null) {
+            insetsCoordinator.onExtraKeysVisibilityChanged(this, visible);
         }
-        if (lastInsets != null) {
-            applyImeBottomPadding(lastInsets.imeBottom, lastInsets.navBottom);
-            pushSafeAreaInsetsToJs(lastInsets, true);
-        }
-        if (contentColumn != null) {
-            contentColumn.requestApplyInsets();
-        }
-    }
-
-    private void applyImeBottomPadding(int imeBottomPx, int navBottomPx) {
-        if (contentColumn == null) {
-            return;
-        }
-        int pad = EdgeToEdge.computeImeBottomPadding(imeBottomPx, navBottomPx);
-        if (pad != appliedImeBottomPadding) {
-            appliedImeBottomPadding = pad;
-            contentColumn.setPadding(0, 0, 0, pad);
-        }
-    }
-
-    private void setWebImeAnimating(boolean active) {
-        if (!uiReady || webViewHost == null) {
-            return;
-        }
-        WebView wv = webViewHost.getWebView();
-        if (wv == null) {
-            return;
-        }
-        wv.evaluateJavascript("window.__agSetImeAnimating&&window.__agSetImeAnimating("
-                + (active ? "true" : "false") + ");", null);
-    }
-
-    private void pushSafeAreaInsetsToJs(EdgeToEdge.InsetsRect r, boolean force) {
-        if ((!uiReady && !pageFinished) || r == null || webViewHost == null) {
-            return;
-        }
-        WebView wv = webViewHost.getWebView();
-        if (wv == null) {
-            return;
-        }
-        float density = getResources().getDisplayMetrics().density;
-        if (density <= 0f) {
-            density = 1f;
-        }
-        boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-        int topDp = (int) Math.ceil(r.top / density);
-        int bottomDp = extraVisible ? 0 : (int) Math.ceil(r.navBottom / density);
-        int leftDp = (int) Math.ceil(r.left / density);
-        int rightDp = (int) Math.ceil(r.right / density);
-        String key = topDp + ":" + bottomDp + ":" + leftDp + ":" + rightDp + ":" + extraVisible;
-        if (!force && key.equals(lastPushedSafeAreaKey)) {
-            return;
-        }
-        lastPushedSafeAreaKey = key;
-        String js = "(function(d){if(!d)return;var s=d.style;"
-                + "s.setProperty('--agy-inset-top','" + topDp + "px');"
-                + "s.setProperty('--agy-inset-bottom','" + bottomDp + "px');"
-                + "s.setProperty('--agy-inset-left','" + leftDp + "px');"
-                + "s.setProperty('--agy-inset-right','" + rightDp + "px');"
-                + "d.classList.toggle('agy-extra-keys'," + (extraVisible ? "true" : "false") + ");"
-                + "})(document.documentElement);";
-        wv.evaluateJavascript(js, null);
     }
 
     public void openLocalPreview(String url) {
@@ -959,45 +821,9 @@ public class MainActivity extends Activity
     }
 
     private void handleNotificationIntent(Intent intent) {
-        if (intent == null) {
-            return;
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.handleNotificationIntent(intent, uiReady);
         }
-        String raw = intent.getStringExtra(com.agy.util.HostActivityResolver.EXTRA_CASCADE_ID);
-        if (raw == null || raw.isEmpty()) {
-            return;
-        }
-        intent.removeExtra(com.agy.util.HostActivityResolver.EXTRA_CASCADE_ID);
-        String cleanId = com.agy.util.HostActivityResolver.sanitizeCascadeId(raw);
-        if (cleanId == null) {
-            return;
-        }
-        pendingCascadeId = cleanId;
-        if (uiReady) {
-            flushPendingCascadeId();
-        }
-    }
-
-    private void flushPendingCascadeId() {
-        if (pendingCascadeId == null || pendingCascadeId.isEmpty()) {
-            return;
-        }
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        String target = pendingCascadeId;
-        pendingCascadeId = null;
-        deliverOpenConversationToJs(wv, target);
-    }
-
-    private void deliverOpenConversationToJs(WebView webView, String cascadeId) {
-        String quoted = JSONObject.quote(cascadeId)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029");
-        String js = "(function(id){if(typeof window.__agOpenConversation==='function'){"
-                + "window.__agOpenConversation(id);"
-                + "}else{window.__AG_PENDING_CASCADE_ID__=id;}})(" + quoted + ");";
-        webView.evaluateJavascript(js, null);
     }
 
     /** Forwards native ConnectRPC agent completion events into the active WebView. */
@@ -1013,92 +839,22 @@ public class MainActivity extends Activity
                     return;
                 }
                 WebView wv = act.webViewHost != null ? act.webViewHost.getWebView() : null;
-                if (wv == null) {
-                    return;
-                }
-                int status = finished ? 1 : 2;
-                String js = "window.__AGY_VERIFIED_AGENT_OBSERVE__&&window.__AGY_VERIFIED_AGENT_OBSERVE__({"
-                        + "conversationId:" + JSONObject.quote(conversationId)
-                        + ",status:" + status
-                        + ",fullyIdle:" + (finished ? "true" : "false")
-                        + "});";
-                wv.evaluateJavascript(js, null);
+                WebBridgeDispatcher.dispatchNativeAgentState(wv, conversationId, finished);
             }
         });
     }
 
     private void handleSharedIntent(Intent intent) {
-        if (intent == null) {
-            return;
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.handleSharedIntent(intent, EXTRA_SHARED_PAYLOAD_JSON, uiReady);
         }
-        String payloadJson = intent.getStringExtra(EXTRA_SHARED_PAYLOAD_JSON);
-        if (payloadJson == null || payloadJson.isEmpty()) {
-            return;
-        }
-        intent.removeExtra(EXTRA_SHARED_PAYLOAD_JSON);
-        pendingSharedPayloads.add(payloadJson);
-        if (uiReady) {
-            flushPendingSharedPayloads();
-        }
-    }
-
-    private void flushPendingSharedPayloads() {
-        if (pendingSharedPayloads.isEmpty()) {
-            return;
-        }
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        List<String> batch = new ArrayList<>(pendingSharedPayloads);
-        pendingSharedPayloads.clear();
-        for (String payloadJson : batch) {
-            deliverSharedPayloadToJs(wv, payloadJson);
-        }
-    }
-
-    private void deliverSharedPayloadToJs(WebView webView, String payloadJson) {
-        String quoted = JSONObject.quote(payloadJson)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029");
-        String js = "(function(raw){try{var p=JSON.parse(raw);"
-                + "if(typeof window.__agDeliverSharedPayload==='function'){"
-                + "window.__agDeliverSharedPayload(p);"
-                + "}else{window.__AG_PENDING_SHARED_PAYLOAD__=p;}"
-                + "}catch(e){console.error('share payload delivery failed',e);}})("
-                + quoted + ");";
-        webView.evaluateJavascript(js, null);
-    }
-
-    private void dispatchExtraKeyToJs(String key, boolean ctrlActive) {
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        String js = "window.__agExtraKey && window.__agExtraKey("
-                + JSONObject.quote(key) + ", " + (ctrlActive ? "true" : "false") + ");";
-        wv.evaluateJavascript(js, null);
     }
 
     /** Evaluates JavaScript in the host WebView on the main thread when available. */
     public void evaluateBridgeScript(String js) {
-        if (destroying || js == null || js.isEmpty() || webViewHost == null) {
-            return;
+        if (!destroying && bridgeDispatcher != null) {
+            bridgeDispatcher.evaluateScript(js);
         }
-        WebView wv = webViewHost.getWebView();
-        if (wv != null) {
-            wv.evaluateJavascript(js, null);
-        }
-    }
-
-    private void notifyExtraKeysVisibilityChanged(boolean visible) {
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        wv.evaluateJavascript(
-                "window.__agExtraKeysVisibilityChanged && window.__agExtraKeysVisibilityChanged("
-                        + (visible ? "true" : "false") + ");", null);
     }
 
     public boolean startVoiceDictation() {
@@ -1113,43 +869,10 @@ public class MainActivity extends Activity
         return voiceDictation != null && voiceDictation.isListening();
     }
 
-    private void deliverVoiceTextToJs(String text, boolean isFinal) {
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null || text == null) {
-            return;
-        }
-        String quoted = JSONObject.quote(text)
-                .replace("\u2028", "\\u2028")
-                .replace("\u2029", "\\u2029");
-        String js = "window.__agDeliverVoiceText && window.__agDeliverVoiceText("
-                + quoted + ", " + (isFinal ? "true" : "false") + ");";
-        wv.evaluateJavascript(js, null);
-    }
-
-    private void notifyVoiceDictationStateChanged(boolean listening, String error) {
-        WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        String errArg = error != null ? JSONObject.quote(error) : "null";
-        String js = "window.__agVoiceDictationStateChanged && window.__agVoiceDictationStateChanged({listening:"
-                + (listening ? "true" : "false") + ",error:" + errArg + "});";
-        wv.evaluateJavascript(js, null);
-    }
-
     public void notifyVoiceServiceStateChanged(final boolean active, final boolean muted) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-                if (wv == null) {
-                    return;
-                }
-                String js = "window.__agVoiceServiceStateChanged && window.__agVoiceServiceStateChanged({active:"
-                        + (active ? "true" : "false") + ",muted:" + (muted ? "true" : "false") + "});";
-                wv.evaluateJavascript(js, null);
-            }
-        });
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.notifyVoiceServiceStateChanged(this, active, muted);
+        }
     }
 
     @Override
@@ -1198,7 +921,9 @@ public class MainActivity extends Activity
         activityResumed = false;
         uiReady = false;
         CoreRuntimeState.removeStateListener(coreStateListener);
-        unregisterCoreIpcReceiver();
+        if (coreIpcCoordinator != null) {
+            coreIpcCoordinator.unregister(this);
+        }
         com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
         handler.removeCallbacks(backgroundTrimTask);
@@ -1229,12 +954,8 @@ public class MainActivity extends Activity
         if (themeManager != null) {
             themeManager.setThemeChangeListener(null);
         }
-        if (filePathCallback != null) {
-            try {
-                filePathCallback.onReceiveValue(null);
-            } catch (Throwable ignored) {
-            }
-            filePathCallback = null;
+        if (activityResults != null) {
+            activityResults.cancelPendingFileChooser();
         }
         if (androidBridge != null) {
             androidBridge.setActivity(null);
@@ -1281,36 +1002,14 @@ public class MainActivity extends Activity
     }
 
     private void syncFoldableViewport() {
-        if (rootLayout != null) {
-            rootLayout.requestLayout();
-        }
-        final WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        wv.requestLayout();
-        final String js = "(function(){try{"
-                + "if(window.scrollX||window.scrollY)window.scrollTo(0,0);"
-                + "var vv=window.visualViewport,de=document.documentElement;"
-                + "if(de){"
-                + "var h=(vv&&vv.height)?vv.height:window.innerHeight;"
-                + "var w=(vv&&vv.width)?vv.width:window.innerWidth;"
-                + "if(h>0)de.style.setProperty('--agy-vvh',Math.round(h)+'px');"
-                + "if(w>0)de.style.setProperty('--agy-vvw',Math.round(w)+'px');"
-                + "}"
-                + "window.dispatchEvent(new Event('resize'));"
-                + "window.dispatchEvent(new CustomEvent('agy:fold-layout'));"
-                + "}catch(e){}})();";
-        wv.evaluateJavascript(js, null);
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (activityResumed && webViewHost != null && webViewHost.getWebView() == wv) {
-                    wv.requestLayout();
-                    wv.evaluateJavascript(js, null);
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.syncFoldableViewport(rootLayout, handler, new WebBridgeDispatcher.ActiveCheck() {
+                @Override
+                public boolean isActive() {
+                    return activityResumed;
                 }
-            }
-        }, 140L);
+            });
+        }
     }
 
     @Override
@@ -1546,180 +1245,30 @@ public class MainActivity extends Activity
      * always attach markdown, JSON, YAML, and skill/documentation files.
      */
     public static String[] expandFileChooserMimeTypes(String[] acceptTypes) {
-        if (acceptTypes == null || acceptTypes.length == 0) {
-            return new String[0];
-        }
-        java.util.LinkedHashSet<String> mimes = new java.util.LinkedHashSet<>();
-        boolean hasAny = false;
-        boolean hasWildcard = false;
-        for (String raw : acceptTypes) {
-            if (raw == null) {
-                continue;
-            }
-            for (String part : raw.split(",")) {
-                String type = part.trim();
-                if (type.isEmpty()) {
-                    continue;
-                }
-                hasAny = true;
-                if ("*/*".equals(type)) {
-                    hasWildcard = true;
-                }
-                if (type.contains("/")) {
-                    mimes.add(type);
-                } else if (type.startsWith(".")) {
-                    String lower = type.toLowerCase(java.util.Locale.US);
-                    if (".json".equals(lower)) {
-                        mimes.add("application/json");
-                    } else if (".md".equals(lower) || ".markdown".equals(lower)
-                            || ".txt".equals(lower) || ".yaml".equals(lower)
-                            || ".yml".equals(lower)) {
-                        mimes.add("text/*");
-                    }
-                }
-            }
-        }
-        if (!hasAny) {
-            return new String[0];
-        }
-        if (!hasWildcard) {
-            mimes.add("text/*");
-            mimes.add("application/json");
-            mimes.add("application/octet-stream");
-        }
-        return mimes.toArray(new String[0]);
+        return ActivityResultCoordinator.expandFileChooserMimeTypes(acceptTypes);
     }
 
     @Override
     public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback,
-                                      WebChromeClient.FileChooserParams fileChooserParams) {
-        if (filePathCallback != null) {
-            filePathCallback.onReceiveValue(null);
-            filePathCallback = null;
-        }
-        this.filePathCallback = callback;
-
-        Intent chooserIntent = null;
-        String[] expandedMimes = fileChooserParams != null
-                ? expandFileChooserMimeTypes(fileChooserParams.getAcceptTypes())
-                : new String[0];
-
-        // 1. Try standard intent built by Chromium WebChromeClient
-        if (fileChooserParams != null) {
-            try {
-                Intent defaultIntent = fileChooserParams.createIntent();
-                if (defaultIntent != null) {
-                    if (expandedMimes.length > 0) {
-                        defaultIntent.setType("*/*");
-                        defaultIntent.putExtra(Intent.EXTRA_MIME_TYPES, expandedMimes);
-                    }
-                    chooserIntent = Intent.createChooser(defaultIntent, "Select Media / Files");
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "fileChooserParams.createIntent failed: " + t.getMessage());
-            }
-        }
-
-        // 2. Fallback to universal ACTION_GET_CONTENT chooser (supports Gallery, Photos, Files)
-        if (chooserIntent == null) {
-            Intent contentIntent = new Intent(Intent.ACTION_GET_CONTENT);
-            contentIntent.addCategory(Intent.CATEGORY_OPENABLE);
-            contentIntent.setType("*/*");
-            if (expandedMimes.length > 0) {
-                contentIntent.putExtra(Intent.EXTRA_MIME_TYPES, expandedMimes);
-            }
-            if (fileChooserParams != null
-                    && fileChooserParams.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                contentIntent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-            }
-            chooserIntent = Intent.createChooser(contentIntent, "Select Media / Files");
-        }
-
-        try {
-            startActivityForResult(chooserIntent, REQUEST_FILE_CHOOSER);
-            return true;
-        } catch (Throwable e) {
-            Log.w(TAG, "Chooser failed, fallback to plain GET_CONTENT: " + e.getMessage());
-            try {
-                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
-                fallback.addCategory(Intent.CATEGORY_OPENABLE);
-                fallback.setType("*/*");
-                if (fileChooserParams != null
-                        && fileChooserParams.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                    fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                }
-                startActivityForResult(fallback, REQUEST_FILE_CHOOSER);
-                return true;
-            } catch (Throwable ex) {
-                Log.e(TAG, "Cannot launch file chooser: " + ex.getMessage());
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
-                    filePathCallback = null;
-                }
-                return false;
-            }
-        }
+                                     WebChromeClient.FileChooserParams fileChooserParams) {
+        return activityResults != null && activityResults.onShowFileChooser(this, callback, fileChooserParams);
     }
 
-    public static final int REQUEST_DIR_CHOOSER = 2002;
-    public static final int REQUEST_BACKUP_EXPORT = 2003;
-    public static final int REQUEST_BACKUP_IMPORT = 2004;
-    private volatile String pendingBackupScopes = "skills,conversations,configs";
-
     public void launchBackupExport(String scopesCsv) {
-        pendingBackupScopes = (scopesCsv != null && !scopesCsv.trim().isEmpty())
-                ? scopesCsv.trim() : "skills,conversations,configs";
-        try {
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/zip");
-            intent.putExtra(Intent.EXTRA_TITLE, "antigravity-backup-"
-                    + new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
-                            .format(new java.util.Date()) + ".zip");
-            startActivityForResult(intent, REQUEST_BACKUP_EXPORT);
-        } catch (Throwable t) {
-            deliverBackupResult("{\"ok\":false,\"error\":\"cannot_open_save_dialog\"}");
+        if (activityResults != null) {
+            activityResults.launchBackupExport(this, scopesCsv);
         }
     }
 
     public void launchBackupImport() {
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("application/zip");
-            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/octet-stream"});
-            startActivityForResult(intent, REQUEST_BACKUP_IMPORT);
-        } catch (Throwable t) {
-            deliverBackupResult("{\"ok\":false,\"error\":\"cannot_open_file_picker\"}");
+        if (activityResults != null) {
+            activityResults.launchBackupImport(this);
         }
     }
 
-    private void deliverBackupResult(final String jsonResult) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
-                if (wv == null) {
-                    return;
-                }
-                String js = "window.__onBackupResult&&window.__onBackupResult("
-                        + JSONObject.quote(jsonResult != null ? jsonResult : "{}") + ");";
-                wv.evaluateJavascript(js, null);
-            }
-        });
-    }
-
     public void launchDirectoryPicker() {
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            startActivityForResult(intent, REQUEST_DIR_CHOOSER);
-        } catch (Throwable t) {
-            Log.w(TAG, "Cannot launch directory picker: " + t.getMessage());
-            if (webViewHost != null && webViewHost.getWebView() != null) {
-                webViewHost.getWebView().evaluateJavascript("window.__onDirectoryPicked && window.__onDirectoryPicked(null);", null);
-            }
+        if (activityResults != null) {
+            activityResults.launchDirectoryPicker(this);
         }
     }
 
@@ -1729,100 +1278,8 @@ public class MainActivity extends Activity
         if (voiceDictation != null && voiceDictation.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }
-        if (requestCode == REQUEST_BACKUP_EXPORT) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                final Uri destUri = data.getData();
-                final String scopes = pendingBackupScopes;
-                new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        JSONObject res = com.agy.util.BackupRestoreHelper.exportBackup(
-                                MainActivity.this, destUri, scopes);
-                        deliverBackupResult(res.toString());
-                    }
-                }, "AgyBackupExport").start();
-            } else {
-                deliverBackupResult("{\"ok\":false,\"cancelled\":true}");
-            }
-            return;
-        }
-        if (requestCode == REQUEST_BACKUP_IMPORT) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                final Uri srcUri = data.getData();
-                new Thread(new Runnable() {
-                    @Override
-                    public void run() {
-                        JSONObject res = com.agy.util.BackupRestoreHelper.importBackup(
-                                MainActivity.this, srcUri);
-                        deliverBackupResult(res.toString());
-                    }
-                }, "AgyBackupImport").start();
-            } else {
-                deliverBackupResult("{\"ok\":false,\"cancelled\":true}");
-            }
-            return;
-        }
-        if (requestCode == REQUEST_DIR_CHOOSER) {
-            String realPath = null;
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                Uri treeUri = data.getData();
-                try {
-                    grantUriPermission(getPackageName(), treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Throwable ignored) {}
-                try {
-                    getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (Throwable ignored) {}
-                realPath = com.agy.util.DocumentsContractHelper.resolveTreeUriToPath(this, treeUri);
-            }
-            if (webViewHost != null && webViewHost.getWebView() != null) {
-                final String path = realPath;
-                webViewHost.getWebView().post(new Runnable() {
-                    @Override
-                    public void run() {
-                        String jsArg = path != null ? org.json.JSONObject.quote(path) : "null";
-                        webViewHost.getWebView().evaluateJavascript(
-                                "window.__onDirectoryPicked && window.__onDirectoryPicked(" + jsArg + ");", null);
-                    }
-                });
-            }
-            return;
-        }
-        if (requestCode == REQUEST_FILE_CHOOSER) {
-            if (filePathCallback != null) {
-                Uri[] results = null;
-                try {
-                    results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
-                } catch (Throwable t) {
-                    Log.w(TAG, "parseResult error: " + t.getMessage());
-                }
-                if (results == null && resultCode == RESULT_OK && data != null) {
-                    ClipData clipData = data.getClipData();
-                    if (clipData != null && clipData.getItemCount() > 0) {
-                        results = new Uri[clipData.getItemCount()];
-                        for (int i = 0; i < clipData.getItemCount(); i++) {
-                            results[i] = clipData.getItemAt(i).getUri();
-                        }
-                    } else if (data.getData() != null) {
-                        results = new Uri[]{data.getData()};
-                    } else if (data.getDataString() != null) {
-                        results = new Uri[]{Uri.parse(data.getDataString())};
-                    }
-                }
-                if (results != null) {
-                    for (Uri uri : results) {
-                        if (uri != null) {
-                            try {
-                                grantUriPermission(getPackageName(), uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                            } catch (Throwable ignored) {}
-                            try {
-                                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                            } catch (Throwable ignored) {}
-                        }
-                    }
-                }
-                filePathCallback.onReceiveValue(results);
-                filePathCallback = null;
-            }
+        if (activityResults != null) {
+            activityResults.handleActivityResult(this, requestCode, resultCode, data);
         }
     }
 

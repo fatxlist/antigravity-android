@@ -81,6 +81,14 @@ def can_reuse_staged_runtime(runtime_dst, project_root=PROJECT_ROOT):
             src_dir = os.path.join(project_root, "modules", "core", rel)
             if _latest_mtime(src_dir) > manifest_mtime:
                 return False
+        for canonical in (
+            os.path.join(project_root, "env", "overlay", "etc", "tls", "cert.pem"),
+            os.path.join(project_root, "env", "overlay", "etc", "hosts"),
+            os.path.join(project_root, "env", "overlay", "etc", "antigravity"),
+            os.path.join(project_root, "env", "overlay", "bin", "rish"),
+        ):
+            if _latest_mtime(canonical) > manifest_mtime:
+                return False
         native_agy = os.environ.get("AGY_NATIVE_BIN") or os.path.join(project_root, "env", "overlay", "bin", "agy")
         if os.path.isfile(native_agy):
             if _latest_mtime(native_agy) > manifest_mtime:

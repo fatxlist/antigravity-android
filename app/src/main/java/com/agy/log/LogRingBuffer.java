@@ -93,16 +93,6 @@ public final class LogRingBuffer {
         return result;
     }
 
-    public synchronized List<LogEntry> getSince(long sinceTimestamp) {
-        List<LogEntry> result = new ArrayList<>();
-        for (LogEntry entry : buffer) {
-            if (entry.timestamp > sinceTimestamp) {
-                result.add(entry);
-            }
-        }
-        return result;
-    }
-
     public static JSONArray toJsonArray(List<LogEntry> entries) {
         JSONArray arr = new JSONArray();
         if (entries != null) {

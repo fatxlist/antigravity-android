@@ -276,13 +276,35 @@ fn load_core_state(paths: &DaemonPaths) -> Option<(String, String)> {
     Some((base_url, csrf))
 }
 
+const CORE_CERT_PEM: &str = include_str!("../../../../app/src/main/res/raw/agy_core_cert.pem");
+static PINNED_CORE_CERT_SHA256: OnceLock<[u8; 32]> = OnceLock::new();
+
+fn decode_pem_cert_der(pem: &str) -> Vec<u8> {
+    let b64: String = pem
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    crate::base64::decode_lossy(&b64)
+}
+
+fn pinned_core_cert_sha256() -> &'static [u8; 32] {
+    PINNED_CORE_CERT_SHA256.get_or_init(|| {
+        let der = decode_pem_cert_der(CORE_CERT_PEM);
+        let d = ring::digest::digest(&ring::digest::SHA256, &der);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(d.as_ref());
+        out
+    })
+}
+
 #[derive(Debug)]
 struct LoopbackCertVerifier;
 
 impl rustls::client::danger::ServerCertVerifier for LoopbackCertVerifier {
     fn verify_server_cert(
         &self,
-        _end_entity: &rustls_pki_types::CertificateDer<'_>,
+        end_entity: &rustls_pki_types::CertificateDer<'_>,
         _intermediates: &[rustls_pki_types::CertificateDer<'_>],
         server_name: &rustls_pki_types::ServerName<'_>,
         _ocsp_response: &[u8],
@@ -296,11 +318,17 @@ impl rustls::client::danger::ServerCertVerifier for LoopbackCertVerifier {
             rustls_pki_types::ServerName::DnsName(d) => d.as_ref().eq_ignore_ascii_case("localhost"),
             _ => false,
         };
-        if is_loopback {
+        if !is_loopback {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidForName,
+            ));
+        }
+        let actual = ring::digest::digest(&ring::digest::SHA256, end_entity.as_ref());
+        if crate::gateway::constant_time_eq(actual.as_ref(), pinned_core_cert_sha256()) {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(
-                rustls::CertificateError::NotValidForName,
+                rustls::CertificateError::UnknownIssuer,
             ))
         }
     }
@@ -674,12 +702,6 @@ pub fn read_head_lines(path: &Path, limit: usize) -> Vec<Value> {
     out
 }
 
-pub fn _exec_cmd_direct(bin: &Path, args: &[&str]) -> i32 {
-    let err = Command::new(bin).args(args).exec();
-    eprintln!("exec {} failed: {err}", bin.display());
-    127
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,11 +711,14 @@ mod tests {
     #[test]
     fn loopback_cert_verifier_allows_loopback_and_rejects_remote() {
         let verifier = LoopbackCertVerifier;
-        let cert = CertificateDer::from(Vec::new());
+        let cert = CertificateDer::from(decode_pem_cert_der(CORE_CERT_PEM));
+        assert!(!cert.as_ref().is_empty());
+        let wrong_cert = CertificateDer::from(vec![1u8, 2, 3, 4]);
         let now = UnixTime::now();
 
         let v4 = ServerName::IpAddress(IpAddr::V4([127, 0, 0, 1].into()));
         assert!(verifier.verify_server_cert(&cert, &[], &v4, &[], now).is_ok());
+        assert!(verifier.verify_server_cert(&wrong_cert, &[], &v4, &[], now).is_err());
 
         let v6 = ServerName::IpAddress(IpAddr::V6([0, 0, 0, 0, 0, 0, 0, 1].into()));
         assert!(verifier.verify_server_cert(&cert, &[], &v6, &[], now).is_ok());

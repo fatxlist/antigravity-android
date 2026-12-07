@@ -20,8 +20,6 @@ import java.util.zip.GZIPInputStream;
 /** Pure-Java tar fallback with path-checked regular files, directories and symlinks. */
 public final class TarExtractor {
 
-    private static final String TAG = "TarExtractor";
-
     private TarExtractor() {
     }
 

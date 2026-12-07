@@ -14,6 +14,8 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -29,6 +31,7 @@ public final class CloudProxySupervisor {
 
     private static volatile Process proxyProcess;
     private static volatile boolean running;
+    private static volatile String activeAuthToken;
     private static final int PORT = BuildConfig.CLOUD_PROXY_PORT;
 
     private CloudProxySupervisor() {
@@ -46,7 +49,20 @@ public final class CloudProxySupervisor {
     }
 
     public static String getActiveEndpointUrl() {
-        return running && isAlive(proxyProcess) ? ("http://127.0.0.1:" + PORT) : null;
+        String tok = activeAuthToken;
+        return running && isAlive(proxyProcess) && tok != null
+                ? ("http://127.0.0.1:" + PORT + "/p/" + tok)
+                : null;
+    }
+
+    private static String generateAuthToken() {
+        byte[] rnd = new byte[32];
+        new SecureRandom().nextBytes(rnd);
+        StringBuilder sb = new StringBuilder(rnd.length * 2);
+        for (byte b : rnd) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
     }
 
     public static synchronized boolean ensureStartedIfNeeded(RuntimeManager rm) {
@@ -90,10 +106,13 @@ public final class CloudProxySupervisor {
             );
             pb.directory(filesDir);
             pb.redirectErrorStream(true);
+            String authToken = generateAuthToken();
+            activeAuthToken = authToken;
             Map<String, String> env = pb.environment();
             env.put("HOME", filesDir.getAbsolutePath());
             env.put("TMPDIR", ctx.getCacheDir().getAbsolutePath());
             env.put("SSL_CERT_FILE", rm.getCertFile().getAbsolutePath());
+            env.put("AGY_PROXY_TOKEN", authToken);
             env.remove("LD_PRELOAD");
             env.remove("LD_LIBRARY_PATH");
 
@@ -127,6 +146,7 @@ public final class CloudProxySupervisor {
     public static synchronized void stop() {
         boolean wasRunning = running;
         running = false;
+        activeAuthToken = null;
         Process proc = proxyProcess;
         proxyProcess = null;
         if (proc != null) {

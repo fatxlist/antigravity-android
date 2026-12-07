@@ -7,6 +7,10 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 TOOLS_DIR="$PROJECT_ROOT/tools"
 ANDROID_JAR="$TOOLS_DIR/android.jar"
 
+if [ ! -f "$ANDROID_JAR" ] && [ -x "$TOOLS_DIR/fetch_build_jars.sh" ]; then
+    bash "$TOOLS_DIR/fetch_build_jars.sh"
+fi
+
 if [ ! -f "$ANDROID_JAR" ]; then
     echo "[ERROR] Missing android.jar at $ANDROID_JAR" >&2
     exit 1

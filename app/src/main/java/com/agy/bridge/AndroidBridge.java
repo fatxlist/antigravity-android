@@ -11,7 +11,6 @@ import android.webkit.JavascriptInterface;
 import com.agy.core.NativeAgentStateObserver;
 import com.agy.core.VoiceForegroundService;
 import com.agy.fs.ProjectFolderDeleter;
-import com.agy.gateway.handlers.NotificationHandler;
 import com.agy.oauth.AccountVaultStore;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
@@ -53,8 +52,6 @@ public final class AndroidBridge {
     private final EngineConfigJson config;
     private final String blobBridgeToken = createBlobBridgeToken();
     private final Object notifyLock = new Object();
-    private volatile NotificationHandler notificationHandler;
-    private volatile AgentNotifications agentNotifications;
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
     private volatile WeakReference<MainActivity> activityRef;
@@ -108,7 +105,10 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void openDirectoryPicker() {
+    public void openDirectoryPicker(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
         final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
         if (act != null) {
             act.runOnUiThread(new Runnable() {
@@ -128,18 +128,20 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean setTheme(String mode) {
-        return themeBridge.setTheme(mode);
+    public boolean setTheme(String token, String mode) {
+        return matchesNativeBridgeToken(token) && themeBridge.setTheme(mode);
     }
 
     @JavascriptInterface
-    public boolean setThemeByUser(final String mode) {
-        return themeBridge.setThemeByUser(mode);
+    public boolean setThemeByUser(String token, final String mode) {
+        return matchesNativeBridgeToken(token) && themeBridge.setThemeByUser(mode);
     }
 
     @JavascriptInterface
-    public void onVisualThemeChanged(String visual) {
-        themeBridge.onVisualThemeChanged(visual);
+    public void onVisualThemeChanged(String token, String visual) {
+        if (matchesNativeBridgeToken(token)) {
+            themeBridge.onVisualThemeChanged(visual);
+        }
     }
 
     @JavascriptInterface
@@ -200,7 +202,10 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void setExtraKeysVisible(final boolean visible) {
+    public void setExtraKeysVisible(String token, final boolean visible) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
         ExtraKeysBarView.setVisiblePref(appContext, visible);
         final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
         if (act != null) {
@@ -296,7 +301,10 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean isVoiceDictating() {
+    public boolean isVoiceDictating(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
         final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
         return act != null && act.isVoiceDictating();
     }
@@ -329,18 +337,21 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean isVoiceServiceActive() {
-        return VoiceForegroundService.isActive();
+    public boolean isVoiceServiceActive(String token) {
+        return matchesNativeBridgeToken(token) && VoiceForegroundService.isActive();
     }
 
     @JavascriptInterface
-    public boolean isVoiceMuted() {
-        return VoiceForegroundService.isMuted();
+    public boolean isVoiceMuted(String token) {
+        return matchesNativeBridgeToken(token) && VoiceForegroundService.isMuted();
     }
 
     /** Reports host runtime RECORD_AUDIO permission state as "granted" or "prompt" for WebView pre-checks. */
     @JavascriptInterface
-    public String getMicrophonePermissionState() {
+    public String getMicrophonePermissionState(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "prompt";
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             return appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                     == PackageManager.PERMISSION_GRANTED ? "granted" : "prompt";
@@ -381,43 +392,6 @@ public final class AndroidBridge {
         return true;
     }
 
-    private static boolean isActionableWebAlert(String title, String body, String tag) {
-        String joined = (title + " " + body + " " + tag).toLowerCase(java.util.Locale.US);
-        return joined.contains("approval")
-                || joined.contains("permission")
-                || joined.contains("input")
-                || joined.contains("question")
-                || joined.contains("waiting")
-                || joined.contains("attention")
-                || joined.contains("error")
-                || joined.contains("failed")
-                || joined.contains("quota");
-    }
-
-    private static String extractUuidFromText(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
-                .matcher(raw);
-        return m.find() ? m.group(1) : "";
-    }
-
-    private NotificationHandler getNotificationHandler() {
-        NotificationHandler handler = notificationHandler;
-        if (handler == null) {
-            synchronized (notifyLock) {
-                handler = notificationHandler;
-                if (handler == null) {
-                    handler = new NotificationHandler(appContext);
-                    notificationHandler = handler;
-                }
-            }
-        }
-        return handler;
-    }
-
     private static String sanitizeWebNotifyTag(String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "agy_web_agent";
@@ -437,8 +411,8 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
-    public boolean hasClipboardImage() {
-        return ClipboardImageReader.hasClipboardImage(appContext);
+    public boolean hasClipboardImage(String token) {
+        return matchesNativeBridgeToken(token) && ClipboardImageReader.hasClipboardImage(appContext);
     }
 
     /**
@@ -454,10 +428,6 @@ public final class AndroidBridge {
     }
 
     // Native-only helpers used while preparing the trusted app document.
-    public boolean isEngineReady() {
-        return engine.isReady();
-    }
-
     public int getEnginePort() {
         return engine.getPort();
     }
@@ -803,19 +773,6 @@ public final class AndroidBridge {
                                 + ");");
             }
         });
-    }
-
-    private AgentNotifications getAgentNotifications() {
-        AgentNotifications existing = agentNotifications;
-        if (existing != null) {
-            return existing;
-        }
-        synchronized (notifyLock) {
-            if (agentNotifications == null) {
-                agentNotifications = new AgentNotifications(appContext);
-            }
-            return agentNotifications;
-        }
     }
 
     private static File resolveSafeLocalFile(Context context, String rawPath) {

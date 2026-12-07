@@ -8,20 +8,26 @@ import os
 import shutil
 
 
-def pack_seed(seed_dir: str, dest_seed_dir: str) -> list:
-    if not os.path.isdir(seed_dir):
-        raise NotADirectoryError(f"Seed directory not found: {seed_dir}")
-    os.makedirs(dest_seed_dir, exist_ok=True)
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+_CANONICAL_ANTIGRAVITY_SEED = os.path.join(_REPO_ROOT, "env", "overlay", "etc", "antigravity")
 
-    copied = []
-    for root, dirs, filenames in os.walk(seed_dir):
+
+def _copy_seed_tree(src_root: str, dest_seed_dir: str, copied: list, seen: set, skip_names: set = None) -> None:
+    if not src_root or not os.path.isdir(src_root):
+        return
+    for root, dirs, filenames in os.walk(src_root):
         dirs.sort()
-        rel_root = os.path.relpath(root, seed_dir)
+        rel_root = os.path.relpath(root, src_root)
         for fn in sorted(filenames):
+            if skip_names and fn in skip_names:
+                continue
             src = os.path.join(root, fn)
             if not os.path.isfile(src):
                 continue
             rel_path = fn if rel_root == "." else os.path.join(rel_root, fn)
+            norm_rel = rel_path.replace(os.sep, "/")
+            if norm_rel in seen:
+                continue
             dst = os.path.join(dest_seed_dir, rel_path)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if fn.endswith((".md", ".pbtxt", ".txt", ".json", ".sh", ".env")):
@@ -31,7 +37,26 @@ def pack_seed(seed_dir: str, dest_seed_dir: str) -> list:
                     wf.write(raw)
             else:
                 shutil.copyfile(src, dst)
-            copied.append(rel_path.replace(os.sep, "/"))
+            seen.add(norm_rel)
+            copied.append(norm_rel)
+
+
+def pack_seed(seed_dir: str, dest_seed_dir: str) -> list:
+    if not os.path.isdir(seed_dir):
+        raise NotADirectoryError(f"Seed directory not found: {seed_dir}")
+    os.makedirs(dest_seed_dir, exist_ok=True)
+
+    copied = []
+    seen = set()
+    _copy_seed_tree(seed_dir, dest_seed_dir, copied, seen)
+    _copy_seed_tree(_CANONICAL_ANTIGRAVITY_SEED, dest_seed_dir, copied, seen, skip_names={"README.md"})
+
+    agy_state = os.path.join(dest_seed_dir, "antigravity_state.pbtxt")
+    jetski_state = os.path.join(dest_seed_dir, "jetski_state.pbtxt")
+    if "jetski_state.pbtxt" not in seen and os.path.isfile(agy_state):
+        shutil.copyfile(agy_state, jetski_state)
+        seen.add("jetski_state.pbtxt")
+        copied.append("jetski_state.pbtxt")
 
     return copied
 

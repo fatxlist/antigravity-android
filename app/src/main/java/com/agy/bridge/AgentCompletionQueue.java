@@ -111,10 +111,6 @@ public final class AgentCompletionQueue {
         scheduler.schedule(drainTask, 0L);
     }
 
-    public int pendingCount() {
-        return pending.size();
-    }
-
     private void save() {
         output.save(new ArrayList<>(pending.values()));
     }

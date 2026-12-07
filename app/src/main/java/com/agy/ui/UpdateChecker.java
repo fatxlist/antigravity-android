@@ -82,14 +82,6 @@ public final class UpdateChecker {
         startCheck(activity, false);
     }
 
-    /** Performs an immediate user-triggered check (showing feedback when already up to date). */
-    public static void checkNow(final Activity activity) {
-        if (activity == null) {
-            return;
-        }
-        startCheck(activity, true);
-    }
-
     private static void startCheck(final Activity activity, final boolean interactive) {
         if (!IN_FLIGHT.compareAndSet(false, true)) {
             return;

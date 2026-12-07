@@ -10,8 +10,6 @@ import com.agy.runtime.RuntimeConfig;
 /** Applies the full WebView settings profile (desktop UA, file access, TLS). */
 public final class WebSettingsFactory {
 
-    private static final String TAG = "WebViewHost";
-
     public static final String DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     + "Chrome/130.0.0.0 Safari/537.36 Antigravity/" + RuntimeConfig.CORE_VERSION;
@@ -55,7 +53,7 @@ public final class WebSettingsFactory {
             CookieManager.getInstance().setAcceptThirdPartyCookies(view, true);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            settings.setSafeBrowsingEnabled(false);
+            settings.setSafeBrowsingEnabled(true);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {

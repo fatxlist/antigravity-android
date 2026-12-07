@@ -10,7 +10,7 @@ function isVoiceServiceActiveNative() {
   var android = getAndroid();
   try {
     if (android && typeof android.isVoiceServiceActive === 'function') {
-      return !!android.isVoiceServiceActive();
+      return !!android.isVoiceServiceActive(getNativeToken());
     }
   } catch (_) {}
   return !!state.voiceServiceActive;
@@ -20,7 +20,7 @@ function isVoiceMutedNative() {
   var android = getAndroid();
   try {
     if (android && typeof android.isVoiceMuted === 'function') {
-      return !!android.isVoiceMuted();
+      return !!android.isVoiceMuted(getNativeToken());
     }
   } catch (_) {}
   return !!state.voiceServiceMuted;
@@ -30,7 +30,7 @@ function isVoiceDictatingNative() {
   var android = getAndroid();
   try {
     if (android && typeof android.isVoiceDictating === 'function') {
-      return !!android.isVoiceDictating();
+      return !!android.isVoiceDictating(getNativeToken());
     }
   } catch (_) {}
   return !!state.dictating;
@@ -454,7 +454,7 @@ function installMicrophonePermissionShim() {
       try {
         var android = getAndroid();
         if (android && typeof android.getMicrophonePermissionState === 'function') {
-          var s = String(android.getMicrophonePermissionState() || '');
+          var s = String(android.getMicrophonePermissionState(getNativeToken()) || '');
           if (s === 'granted' || s === 'prompt') return s;
         }
       } catch (_) {}
