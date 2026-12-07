@@ -462,6 +462,64 @@ public final class CoreIpc {
         return true;
     }
 
+    /**
+     * Re-verifies {@code :core} liveness on UI resume after Android cgroup freeze/thaw,
+     * resyncing {@link CoreRuntimeState} from disk or clearing stale active flags if dead.
+     */
+    public static boolean verifyCoreAliveOrResync(Context context) {
+        if (context == null) {
+            return false;
+        }
+        Context app = context.getApplicationContext();
+        File filesDir = app != null ? app.getFilesDir() : context.getFilesDir();
+        if (filesDir == null) {
+            return false;
+        }
+        File stateFile = new File(filesDir, CoreProcessSupervisor.CORE_STATE_REL_PATH);
+        DiskCoreState disk = parseCoreStateJson(readSmallFile(stateFile, 32 * 1024));
+        if (disk != null && disk.ready && disk.httpsPort >= 1 && disk.httpsPort <= 65535
+                && !disk.csrfToken.isEmpty() && isCorePidAlive(disk.pid)) {
+            if (disk.gatewayPort > 0) {
+                cachedGatewayPort = disk.gatewayPort;
+                cachedGatewayRunning = true;
+            }
+            if (CoreRuntimeState.serverUrl == null
+                    || !CoreRuntimeState.serviceActive
+                    || CoreRuntimeState.corePid != disk.pid
+                    || CoreRuntimeState.httpsPort != disk.httpsPort
+                    || !disk.csrfToken.equals(CoreRuntimeState.csrfToken)) {
+                int nextGen = (CoreRuntimeState.corePid > 0 && CoreRuntimeState.corePid != disk.pid)
+                        ? Math.max(1, CoreRuntimeState.readyGeneration + 1)
+                        : Math.max(1, CoreRuntimeState.readyGeneration);
+                CoreRuntimeState.applyIpcSnapshot(
+                        com.agy.util.CoreUrl.startUrl(disk.httpsPort, disk.csrfToken),
+                        disk.httpsPort,
+                        disk.csrfToken,
+                        disk.pid,
+                        null,
+                        false,
+                        nextGen,
+                        true,
+                        false);
+            }
+            return true;
+        }
+        if (CoreRuntimeState.serviceActive && CoreRuntimeState.corePid > 1
+                && !isCorePidAlive(CoreRuntimeState.corePid)) {
+            CoreRuntimeState.applyIpcSnapshot(
+                    null,
+                    CoreRuntimeState.httpsPort,
+                    CoreRuntimeState.csrfToken,
+                    -1,
+                    null,
+                    false,
+                    CoreRuntimeState.readyGeneration,
+                    false,
+                    false);
+        }
+        return false;
+    }
+
     private static boolean isCorePidAlive(int pid) {
         if (pid <= 1) {
             return false;

@@ -16,6 +16,8 @@ public final class UiReclaimPolicy {
     public static final long DEFAULT_RECLAIM_TIMEOUT_MS = 180_000L;
     public static final long MIN_RECLAIM_TIMEOUT_MS = 30_000L;
     public static final long MAX_RECLAIM_TIMEOUT_MS = 3_600_000L;
+    public static final long RECLAIM_CONFIRM_DELAY_MS = 500L;
+    public static final int MIN_CACHED_IMPORTANCE = 400;
 
     private UiReclaimPolicy() {
     }
@@ -44,6 +46,10 @@ public final class UiReclaimPolicy {
         return normalized;
     }
 
+    public static boolean isProcessCachedForReclaim(int importance) {
+        return importance >= MIN_CACHED_IMPORTANCE;
+    }
+
     public static boolean shouldReclaimUi(boolean activityResumed, boolean destroying,
                                          boolean keepWebViewAlive, boolean changingConfigs,
                                          long timeoutMs) {
@@ -52,5 +58,14 @@ public final class UiReclaimPolicy {
                 && !keepWebViewAlive
                 && !changingConfigs
                 && timeoutMs > 0L;
+    }
+
+    public static boolean shouldReclaimUi(boolean activityResumed, boolean activityStarted,
+                                         boolean destroying, boolean keepWebViewAlive,
+                                         boolean changingConfigs, long timeoutMs,
+                                         boolean processCached) {
+        return !activityStarted
+                && processCached
+                && shouldReclaimUi(activityResumed, destroying, keepWebViewAlive, changingConfigs, timeoutMs);
     }
 }

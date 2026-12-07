@@ -150,6 +150,7 @@ public class MainActivity extends Activity
     private boolean appLoaded = false;
     private boolean pageFinished = false;
     private boolean uiReady = false;
+    private boolean activityStarted = false;
     private boolean activityResumed = false;
     private boolean webViewPaused = false;
     private boolean awaitingStorageSettingsReturn = false;
@@ -188,18 +189,32 @@ public class MainActivity extends Activity
                 return;
             }
             webViewHost.clearAssetCache();
-            webViewHost.freeMemory();
-            logStartup("backgroundTrim freed WebView caches");
+            logStartup("backgroundTrim cleared asset cache");
         }
     };
 
-    private final Runnable backgroundUiReclaimTask = new Runnable() {
+    private static boolean isProcessBackgroundCached() {
+        try {
+            android.app.ActivityManager.RunningAppProcessInfo info =
+                    new android.app.ActivityManager.RunningAppProcessInfo();
+            android.app.ActivityManager.getMyMemoryState(info);
+            return UiReclaimPolicy.isProcessCachedForReclaim(info.importance);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean canReclaimBackgroundUi(long timeoutMs) {
+        return UiReclaimPolicy.shouldReclaimUi(
+                activityResumed, activityStarted, destroying, shouldKeepWebViewAlive(),
+                isChangingConfigurations(), timeoutMs, isProcessBackgroundCached());
+    }
+
+    private final Runnable backgroundUiReclaimConfirmTask = new Runnable() {
         @Override
         public void run() {
             long timeoutMs = UiReclaimPolicy.getTimeoutMs(MainActivity.this);
-            if (!UiReclaimPolicy.shouldReclaimUi(
-                    activityResumed, destroying, shouldKeepWebViewAlive(),
-                    isChangingConfigurations(), timeoutMs)) {
+            if (!canReclaimBackgroundUi(timeoutMs)) {
                 return;
             }
             reclaimingForBackground = true;
@@ -207,6 +222,28 @@ public class MainActivity extends Activity
             finish();
         }
     };
+
+    private final Runnable backgroundUiReclaimTask = new Runnable() {
+        @Override
+        public void run() {
+            long timeoutMs = UiReclaimPolicy.getTimeoutMs(MainActivity.this);
+            if (!canReclaimBackgroundUi(timeoutMs)) {
+                return;
+            }
+            // Yield once to the Looper before finishing so an incoming thaw/onStart/onNewIntent
+            // transaction queued on unfreeze wins over an overdue background timer.
+            handler.removeCallbacks(backgroundUiReclaimConfirmTask);
+            handler.postDelayed(backgroundUiReclaimConfirmTask, UiReclaimPolicy.RECLAIM_CONFIRM_DELAY_MS);
+        }
+    };
+
+    private void cancelBackgroundReclaimTasks() {
+        cancelPendingUiProcessExit();
+        reclaimingForBackground = false;
+        handler.removeCallbacks(backgroundTrimTask);
+        handler.removeCallbacks(backgroundUiReclaimTask);
+        handler.removeCallbacks(backgroundUiReclaimConfirmTask);
+    }
 
     public static boolean shouldKeepWebViewAliveForState(boolean voiceServiceActive,
                                                          boolean pendingAudioPermission) {
@@ -700,6 +737,8 @@ public class MainActivity extends Activity
                 uiReady = false;
                 webViewPaused = false;
                 loadedGeneration = -1;
+                AppLifecycle.ensureResumed(newWebView);
+                AppLifecycle.setRendererPriority(newWebView, activityResumed || shouldKeepWebViewAlive());
                 if (insetsCoordinator != null) {
                     insetsCoordinator.resetPushedKey();
                 }
@@ -822,7 +861,7 @@ public class MainActivity extends Activity
 
     private void handleNotificationIntent(Intent intent) {
         if (bridgeDispatcher != null) {
-            bridgeDispatcher.handleNotificationIntent(intent, uiReady);
+            bridgeDispatcher.handleNotificationIntent(intent, uiReady && !webViewPaused);
         }
     }
 
@@ -846,7 +885,7 @@ public class MainActivity extends Activity
 
     private void handleSharedIntent(Intent intent) {
         if (bridgeDispatcher != null) {
-            bridgeDispatcher.handleSharedIntent(intent, EXTRA_SHARED_PAYLOAD_JSON, uiReady);
+            bridgeDispatcher.handleSharedIntent(intent, EXTRA_SHARED_PAYLOAD_JSON, uiReady && !webViewPaused);
         }
     }
 
@@ -928,6 +967,7 @@ public class MainActivity extends Activity
         handler.removeCallbacks(coreWatchTask);
         handler.removeCallbacks(backgroundTrimTask);
         handler.removeCallbacks(backgroundUiReclaimTask);
+        handler.removeCallbacks(backgroundUiReclaimConfirmTask);
         handler.removeCallbacks(splashDeadlineTask);
         handler.removeCallbacks(splashWatchdog);
         dismissLocalPreview();
@@ -980,12 +1020,14 @@ public class MainActivity extends Activity
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        AppLifecycle.trimMemory(level, handler, webViewHost);
+        AppLifecycle.trimMemory(level, handler, webViewHost, webViewPaused);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        activityStarted = true;
+        cancelBackgroundReclaimTasks();
         setIntent(intent);
         handleSharedIntent(intent);
         handleNotificationIntent(intent);
@@ -1047,15 +1089,22 @@ public class MainActivity extends Activity
                 } catch (Throwable ignored) {
                 }
             }
-            AppLifecycle.setRendererPriority(wv, shouldKeepWebViewAlive());
         }
         logStartup("onPause paused=" + webViewPaused);
         super.onPause();
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        activityStarted = true;
+        cancelBackgroundReclaimTasks();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
+        activityStarted = false;
         AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
         if (!activityResumed && webViewHost != null && !shouldKeepWebViewAlive()) {
@@ -1064,7 +1113,6 @@ public class MainActivity extends Activity
             AppLifecycle.pause(wv);
             webViewPaused = true;
             webViewHost.clearAssetCache();
-            webViewHost.freeMemory();
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);
@@ -1072,6 +1120,7 @@ public class MainActivity extends Activity
             long reclaimMs = UiReclaimPolicy.getTimeoutMs(this);
             if (reclaimMs > 0L) {
                 handler.removeCallbacks(backgroundUiReclaimTask);
+                handler.removeCallbacks(backgroundUiReclaimConfirmTask);
                 handler.postDelayed(backgroundUiReclaimTask, reclaimMs);
             }
         }
@@ -1080,8 +1129,8 @@ public class MainActivity extends Activity
     @Override
     protected void onResume() {
         super.onResume();
-        cancelPendingUiProcessExit();
-        reclaimingForBackground = false;
+        cancelBackgroundReclaimTasks();
+        activityStarted = true;
         activityResumed = true;
         activeActivity = this;
         CoreIpc.sendUiForeground(this, true);
@@ -1091,8 +1140,6 @@ public class MainActivity extends Activity
         }
         AgentNotifications.setForegroundState(true);
         boolean wasPaused = webViewPaused;
-        handler.removeCallbacks(backgroundTrimTask);
-        handler.removeCallbacks(backgroundUiReclaimTask);
         if (webViewHost != null) {
             WebView wv = webViewHost.getWebView();
             AppLifecycle.setRendererPriority(wv, true);
@@ -1103,10 +1150,15 @@ public class MainActivity extends Activity
                 AppLifecycle.ensureResumed(wv);
             }
         }
+        if (uiReady && bridgeDispatcher != null) {
+            bridgeDispatcher.flushPendingSharedPayloads();
+            bridgeDispatcher.flushPendingCascadeId();
+        }
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
         CoreIpc.sendCheckQuotaResets(this);
+        CoreIpc.verifyCoreAliveOrResync(this);
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);

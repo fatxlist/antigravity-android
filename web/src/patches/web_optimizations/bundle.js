@@ -456,15 +456,6 @@ function installStyles(documentRef) {
       '  content-visibility: auto;',
       '  contain-intrinsic-size: auto 240px;',
       '}',
-      '[data-testid="autoscroll-viewport"] [data-step-list] > [data-step-index]:not(:last-child) {',
-      '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 96px;',
-      '}',
-      '[data-testid="autoscroll-viewport"] .code-block,',
-      '[data-testid="autoscroll-viewport"] pre {',
-      '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 160px;',
-      '}',
       '[data-testid="autoscroll-viewport"] > div > .scroll-mt-4,',
       '[data-testid="autoscroll-viewport"] [role="article"][aria-label="Agent response"],',
       '.artifact-viewer, .artifact-card {',
@@ -677,7 +668,17 @@ function installStyles(documentRef) {
           }
         } catch (_) {}
       };
+      var clearHiddenAnim = function () {
+        try {
+          if (documentRef.documentElement && documentRef.documentElement.classList) {
+            documentRef.documentElement.classList.remove('agy-hidden');
+          }
+        } catch (_) {}
+      };
       documentRef.addEventListener('visibilitychange', syncHiddenAnim, { passive: true });
+      if (typeof global.addEventListener === 'function') {
+        global.addEventListener('agy:host-resume', clearHiddenAnim, { passive: true });
+      }
       syncHiddenAnim();
     }
   } catch (e) {}

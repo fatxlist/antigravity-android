@@ -735,6 +735,17 @@ final class CoreLifecycleTests {
                     !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(true, false, false, false, 180_000L)
                             && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(false, false, true, false, 180_000L)
                             && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(false, false, false, false, 0L));
+            check("UiReclaimPolicy.isProcessCachedForReclaim requires cached importance",
+                    !com.agy.ui.lifecycle.UiReclaimPolicy.isProcessCachedForReclaim(100)
+                            && !com.agy.ui.lifecycle.UiReclaimPolicy.isProcessCachedForReclaim(200)
+                            && com.agy.ui.lifecycle.UiReclaimPolicy.isProcessCachedForReclaim(400));
+            check("UiReclaimPolicy.shouldReclaimUi 7-arg requires !activityStarted and processCached",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(
+                            false, false, false, false, false, 180_000L, true)
+                            && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(
+                                    false, true, false, false, false, 180_000L, true)
+                            && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(
+                                    false, false, false, false, false, 180_000L, false));
 
             File tokenFile = new File(tmp, "oauth_token.json");
             File vaultFile = new File(tmp, "account_vault.json");
