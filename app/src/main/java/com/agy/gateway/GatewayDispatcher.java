@@ -24,6 +24,8 @@ public final class GatewayDispatcher {
     private final ClipboardHandler clipboardHandler;
     private final DeviceHandler deviceHandler;
     private final DoctorHandler doctorHandler;
+    private final PhoneAgentHandler phoneAgentHandler;
+    private final PersonalAssistantHandler personalAssistantHandler;
     private final LogRingBuffer logBuffer;
     private final com.agy.log.CommandHistory commandHistory;
     private final ExecHandler execHandler;
@@ -37,6 +39,8 @@ public final class GatewayDispatcher {
         this.clipboardHandler = new ClipboardHandler(context);
         this.deviceHandler = new DeviceHandler(context);
         this.doctorHandler = new DoctorHandler(context);
+        this.phoneAgentHandler = new PhoneAgentHandler(context);
+        this.personalAssistantHandler = new PersonalAssistantHandler(context);
         this.logBuffer = logBuffer;
         this.commandHistory = new com.agy.log.CommandHistory();
         this.execHandler = new ExecHandler(context, this.commandHistory, logBuffer);
@@ -73,6 +77,48 @@ public final class GatewayDispatcher {
                 return deviceHandler.handleToast(payload);
             case "torch":
                 return deviceHandler.handleTorch(payload);
+            case "ui_status":
+                return phoneAgentHandler.handleStatus(payload);
+            case "ui_tree":
+                return phoneAgentHandler.handleUiTree(payload);
+            case "ui_action":
+                return phoneAgentHandler.handleUiAction(payload);
+            case "ui_screenshot":
+                return phoneAgentHandler.handleUiScreenshot(payload);
+            case "notifications_list":
+                return phoneAgentHandler.handleNotificationsList(payload);
+            case "notification_action":
+                return phoneAgentHandler.handleNotificationAction(payload);
+            case "apps_list":
+                return phoneAgentHandler.handleAppsList(payload);
+            case "app_launch":
+                return phoneAgentHandler.handleAppLaunch(payload);
+            case "send_intent":
+                return phoneAgentHandler.handleSendIntent(payload);
+            case "open_settings":
+                return phoneAgentHandler.handleOpenSettings(payload);
+            case "notification_history":
+                try {
+                    payload.put("history", true);
+                } catch (Exception ignored) {}
+                return phoneAgentHandler.handleNotificationsList(payload);
+            case "vip_rules":
+                try {
+                    payload.put("action", "vip_rules");
+                } catch (Exception ignored) {}
+                return phoneAgentHandler.handleNotificationAction(payload);
+            case "contacts":
+                return personalAssistantHandler.handleContacts(payload);
+            case "device_calendar":
+                return personalAssistantHandler.handleCalendar(payload);
+            case "alarms":
+                return personalAssistantHandler.handleAlarms(payload);
+            case "location":
+                return personalAssistantHandler.handleLocation(payload);
+            case "comms_history":
+                return personalAssistantHandler.handleCommsHistory(payload);
+            case "assistant_permissions":
+                return personalAssistantHandler.handlePermissions(payload);
             case "logs":
                 JSONObject logsResp = new JSONObject();
                 try {

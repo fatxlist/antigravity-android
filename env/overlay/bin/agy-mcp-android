@@ -7,6 +7,7 @@ Protocol: JSON-RPC 2.0 over newline-delimited stdin/stdout (MCP 2024-11-05+).
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -17,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 SERVER_NAME = "android-device"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.3.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_GATEWAY_PORT = 45160
@@ -129,11 +130,7 @@ def gateway_post(command, payload=None, timeout=35.0):
 def gateway_get(path, timeout=15.0):
     port = get_gateway_port()
     url = f"http://127.0.0.1:{port}{path}"
-    headers = {}
-    token = get_gateway_token()
-    if token:
-        headers["X-Agy-Gateway-Token"] = token
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
@@ -644,6 +641,10 @@ TOOLS = [
                     "type": "string",
                     "description": "AI prompt to execute via language_server ConnectRPC (for add).",
                 },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model label or enum ID (defaults to language_server default).",
+                },
                 "command": {
                     "type": "string",
                     "description": "Shell command to execute (for add).",
@@ -690,9 +691,670 @@ TOOLS = [
                     "type": "boolean",
                     "description": "Bring Antigravity to foreground upon completion (for add).",
                 },
+                "quiet": {
+                    "type": "boolean",
+                    "description": "Suppress routine start/success notifications (still notifies on failure).",
+                },
                 "active_only": {
                     "type": "boolean",
                     "description": "Filter to active tasks only (for list).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_agent_status",
+        "description": (
+            "Inspect native Android Phone Agent capabilities (Accessibility UI control, "
+            "Notification Listener, battery optimization exemption, All Files Access, "
+            "overlay permission, package install permission, and active foreground app), "
+            "and optionally jump straight to a named Android system settings page."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "open_setting": {
+                    "type": "string",
+                    "enum": [
+                        "accessibility",
+                        "notification_listener",
+                        "battery",
+                        "app_details",
+                        "overlay",
+                        "install_unknown_apps",
+                        "all_files",
+                        "wifi",
+                        "bluetooth",
+                        "location",
+                        "display",
+                        "sound",
+                        "developer",
+                        "settings",
+                    ],
+                    "description": "Optional Android Settings screen to open immediately for the user.",
+                },
+                "request_permissions": {
+                    "type": "boolean",
+                    "description": "When true, prompt on screen for any missing Personal Assistant permissions (Contacts, Calendar, Location, SMS, Call Log).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_ui_tree",
+        "description": (
+            "Read the live cross-app semantic UI hierarchy of the Android screen via "
+            "AgyAccessibilityService (or Shizuku uiautomator fallback). Returns active "
+            "foreground package/activity, windows, and visible UI nodes with index, text, "
+            "content description, view_id, bounds, center [x, y], and clickable/editable/scrollable flags."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "interactive_only": {
+                    "type": "boolean",
+                    "description": "When true, return only clickable, editable, scrollable, checkable, or labeled nodes.",
+                },
+                "max_nodes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1500,
+                    "description": "Maximum number of UI nodes to return (default 350).",
+                },
+                "all_windows": {
+                    "type": "boolean",
+                    "description": "Include system bars, split-screen windows, and dialogs in addition to the active window.",
+                },
+                "ocr_fallback": {
+                    "type": "boolean",
+                    "description": "Automatically run fast 50%-downscaled Tesseract OCR when Android 17 accessibilityDataSensitive hides dialog text (default true).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_ui_act",
+        "description": (
+            "Perform cross-app UI interactions, touch/swipe gestures, text entry, scrolling, "
+            "or global Android navigation (back, home, recents, notifications, quick_settings, "
+            "split_screen, lock_screen) via AgyAccessibilityService."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "click",
+                        "long_click",
+                        "tap",
+                        "long_press",
+                        "swipe",
+                        "drag",
+                        "set_text",
+                        "type",
+                        "paste",
+                        "focus",
+                        "scroll_forward",
+                        "scroll_backward",
+                        "scroll_down",
+                        "scroll_up",
+                        "back",
+                        "home",
+                        "recents",
+                        "notifications",
+                        "quick_settings",
+                        "power_dialog",
+                        "split_screen",
+                        "lock_screen",
+                    ],
+                    "description": "UI action, coordinate gesture, or global hardware key to execute.",
+                },
+                "target_text": {
+                    "type": "string",
+                    "description": "Match target node by visible text (substring match unless exact=true).",
+                },
+                "desc": {
+                    "type": "string",
+                    "description": "Match target node by contentDescription / accessibility label.",
+                },
+                "view_id": {
+                    "type": "string",
+                    "description": "Match target node by Android resource id (full id or suffix, e.g. 'search_box').",
+                },
+                "node_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Match target node by its index from the latest android_ui_tree call.",
+                },
+                "exact": {
+                    "type": "boolean",
+                    "description": "Require exact case-insensitive match for target_text/desc instead of substring.",
+                },
+                "interactive_only": {
+                    "type": "boolean",
+                    "description": "Match node_index against an interactive_only=true tree snapshot.",
+                },
+                "all_windows": {
+                    "type": "boolean",
+                    "description": "Search across all interactive windows (dialogs, split-screen, system overlays).",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Text value to enter into an editable field for action='set_text' or 'type'.",
+                },
+                "submit": {
+                    "type": "boolean",
+                    "description": "Send IME Enter/Search action after setting text (Android 11+).",
+                },
+                "x": {
+                    "type": "number",
+                    "description": "Screen X coordinate in pixels (for tap or long_press).",
+                },
+                "y": {
+                    "type": "number",
+                    "description": "Screen Y coordinate in pixels (for tap or long_press).",
+                },
+                "x1": {
+                    "type": "number",
+                    "description": "Start X coordinate in pixels (for swipe or drag).",
+                },
+                "y1": {
+                    "type": "number",
+                    "description": "Start Y coordinate in pixels (for swipe or drag).",
+                },
+                "x2": {
+                    "type": "number",
+                    "description": "End X coordinate in pixels (for swipe or drag).",
+                },
+                "y2": {
+                    "type": "number",
+                    "description": "End Y coordinate in pixels (for swipe or drag).",
+                },
+                "duration_ms": {
+                    "type": "integer",
+                    "minimum": 40,
+                    "maximum": 5000,
+                    "description": "Gesture stroke duration in milliseconds (default 60 for tap, 280 for swipe, 650 for long_press).",
+                },
+                "via_shizuku": {
+                    "type": "boolean",
+                    "description": "Force hardware input injection via Shizuku rish (bypasses Android 17 accessibilityDataSensitive blocks).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_screenshot",
+        "description": (
+            "Capture a live PNG screenshot of the current Android display via Android 11+ "
+            "Accessibility takeScreenshot API (or Shizuku screencap fallback) and return its file path."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Optional destination PNG file path. Defaults to app cache screenshots directory.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_apps",
+        "description": (
+            "Discover installed launchable Android apps by name/keyword or launch any app "
+            "directly by package name or human-readable app label."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "launch"],
+                    "description": "List/search installed apps or launch an app into the foreground.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Case-insensitive app name or package filter (e.g. 'Chrome', 'Messages', 'Settings').",
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Exact Android package name to launch (e.g. 'com.android.settings').",
+                },
+                "include_system": {
+                    "type": "boolean",
+                    "description": "Include preinstalled system apps in list results (default true).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Maximum number of apps to return for list (default 250).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_intent",
+        "description": (
+            "Fire an Android Intent, deep link URI (tel:, mailto:, geo:, https:, google.navigation:), "
+            "explicit Activity component, or named Android system settings screen."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "setting": {
+                    "type": "string",
+                    "description": (
+                        "Optional shortcut to open a named system Settings screen directly "
+                        "(accessibility, notification_listener, battery, app_details, overlay, "
+                        "install_unknown_apps, all_files, wifi, bluetooth, location, display, sound, developer)."
+                    ),
+                },
+                "action": {
+                    "type": "string",
+                    "description": "Android Intent action (e.g. 'android.intent.action.VIEW', 'android.intent.action.DIAL').",
+                },
+                "uri": {
+                    "type": "string",
+                    "description": "Intent data URI (e.g. 'https://...', 'tel:+15551234567', 'geo:0,0?q=coffee').",
+                },
+                "mime_type": {
+                    "type": "string",
+                    "description": "Optional MIME type for the Intent data.",
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Optional target Android package name to restrict the Intent.",
+                },
+                "component": {
+                    "type": "string",
+                    "description": "Optional flattened ComponentName ('com.example/.MainActivity').",
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional Intent category.",
+                },
+                "extras": {
+                    "type": "object",
+                    "description": "Optional key/value extras map (string, boolean, integer, or number values).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_notifications",
+        "description": (
+            "Read active or historical cross-app Android notifications (including swiped-away notifications), "
+            "open a notification's contentIntent, dismiss notifications, trigger action buttons, send inline "
+            "RemoteInput replies, or configure proactive VIP notification wakeup rules & quiet hours."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "history", "open", "dismiss", "dismiss_all", "trigger_action", "reply", "vip_rules"],
+                    "description": "Notification operation to perform.",
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Optional package filter when listing active or historical notifications.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional text/sender search filter for action='history'.",
+                },
+                "since_ms": {
+                    "type": "integer",
+                    "description": "Optional epoch timestamp (ms) lower bound for action='history'.",
+                },
+                "include_ongoing": {
+                    "type": "boolean",
+                    "description": "Include ongoing foreground service notifications in list (default false).",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "description": "Max notifications to return (default 50).",
+                },
+                "key": {
+                    "type": "string",
+                    "description": "Notification sbn key from list (required for open, dismiss, trigger_action, reply).",
+                },
+                "action_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Action button index from notification actions array (for trigger_action or reply).",
+                },
+                "reply_text": {
+                    "type": "string",
+                    "description": "Inline message text to send via RemoteInput (for action='reply').",
+                },
+                "rule_action": {
+                    "type": "string",
+                    "enum": ["list", "add", "remove", "set_quiet_hours"],
+                    "description": "Sub-action when action='vip_rules'.",
+                },
+                "rule_id": {
+                    "type": "string",
+                    "description": "VIP rule identifier (for vip_rules add/remove).",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Human-readable VIP rule name.",
+                },
+                "package_contains": {
+                    "type": "string",
+                    "description": "Package substring match for VIP rule (e.g. 'outlook', 'gm', 'whatsapp').",
+                },
+                "sender_contains": {
+                    "type": "string",
+                    "description": "Notification title/sender substring match for VIP rule.",
+                },
+                "text_contains": {
+                    "type": "string",
+                    "description": "Notification body substring match for VIP rule.",
+                },
+                "cooldown_sec": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "description": "Minimum seconds between wakeups for this rule (default 300).",
+                },
+                "override_quiet_hours": {
+                    "type": "boolean",
+                    "description": "Allow this VIP rule to fire even during quiet hours.",
+                },
+                "wake_ai": {
+                    "type": "boolean",
+                    "description": "Dispatch an autonomous ConnectRPC AI triage prompt when matched.",
+                },
+                "prompt": {
+                    "type": "string",
+                    "description": "Custom AI triage prompt when wake_ai=true.",
+                },
+                "quiet_hours_start": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23,
+                    "description": "Quiet hours start hour (0..23, default 22).",
+                },
+                "quiet_hours_end": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 23,
+                    "description": "Quiet hours end hour (0..23, default 6).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_contacts",
+        "description": (
+            "Search and resolve phone Contacts (names, phone numbers, email addresses, "
+            "companies, and job titles) via Android ContactsContract, or open the Add Contact sheet."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["search", "add_intent"],
+                    "description": "Search contacts (default) or open pre-filled contact creation UI.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Case-insensitive name, email, phone, company, or role substring to search.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "description": "Maximum contacts to return (default 50).",
+                },
+                "name": {"type": "string", "description": "Contact full name (for add_intent)."},
+                "phone": {"type": "string", "description": "Contact phone number (for add_intent)."},
+                "email": {"type": "string", "description": "Contact email address (for add_intent)."},
+                "company": {"type": "string", "description": "Organization/school name (for add_intent)."},
+                "job_title": {"type": "string", "description": "Role/title (for add_intent)."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_device_calendar",
+        "description": (
+            "Read or create events across ALL calendars synced to the Android phone simultaneously "
+            "(Microsoft Outlook work calendar, Google Calendar, Samsung Calendar) via CalendarContract, "
+            "including automatically expanded recurring events and class/meeting schedules."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["events", "calendars", "create"],
+                    "description": "Query expanded event instances (default), list synced calendars, or create an event.",
+                },
+                "days_ahead": {
+                    "type": "number",
+                    "description": "Number of days ahead from now to query when end_ms is omitted (default 7).",
+                },
+                "start_ms": {
+                    "type": "integer",
+                    "description": "Optional start epoch timestamp in milliseconds.",
+                },
+                "end_ms": {
+                    "type": "integer",
+                    "description": "Optional end epoch timestamp in milliseconds.",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional keyword filter matching title, description, location, or calendar.",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "Optional account/calendar filter (e.g. 'outlook', 'nyc', 'gmail').",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "Maximum events to return (default 100).",
+                },
+                "calendar_id": {"type": "integer", "description": "Target calendar ID for action='create'."},
+                "title": {"type": "string", "description": "Event title for action='create'."},
+                "begin_ms": {"type": "integer", "description": "Event start timestamp (ms) for action='create'."},
+                "description": {"type": "string", "description": "Event description for action='create'."},
+                "location": {"type": "string", "description": "Event location for action='create'."},
+                "all_day": {"type": "boolean", "description": "All-day flag for action='create'."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_alarms",
+        "description": (
+            "Set native Android/Samsung Clock alarms and countdown timers silently, or manage "
+            "Doze-proof hardware-exact proactive AI wakeup alarms (AlarmManager.setExactAndAllowWhileIdle)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["set_clock_alarm", "set_timer", "schedule_exact", "cancel_exact", "list_exact"],
+                    "description": "Clock or proactive exact-alarm operation.",
+                },
+                "hour": {"type": "integer", "minimum": 0, "maximum": 23, "description": "Hour (0..23) for set_clock_alarm or schedule_exact."},
+                "minute": {"type": "integer", "minimum": 0, "maximum": 59, "description": "Minute (0..59) for set_clock_alarm or schedule_exact."},
+                "seconds": {"type": "integer", "minimum": 1, "description": "Countdown duration in seconds for set_timer."},
+                "label": {"type": "string", "description": "Alarm or timer label in Clock app."},
+                "skip_ui": {"type": "boolean", "description": "Set Clock alarm/timer silently without opening UI (default true)."},
+                "alarm_id": {"type": "string", "description": "Unique identifier for schedule_exact or cancel_exact."},
+                "trigger_at_ms": {"type": "integer", "description": "Exact epoch timestamp (ms) for schedule_exact."},
+                "task_id": {"type": "string", "description": "agy-daemon task ID to trigger when exact alarm fires."},
+                "title": {"type": "string", "description": "Notification title if task_id is omitted."},
+                "message": {"type": "string", "description": "Notification message if task_id is omitted."},
+                "repeat_daily": {"type": "boolean", "description": "Repeat exact wakeup daily at the same time."},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_location",
+        "description": (
+            "Retrieve the device's current GPS/Network coordinates, accuracy, fix age, "
+            "and Google Maps link for commute, weather, and location-aware assistance."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fresh": {
+                    "type": "boolean",
+                    "description": "Request a live location update instead of cached last-known fix.",
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "maximum": 15000,
+                    "description": "Max wait time in ms when fresh=true (default 5000).",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_comms_history",
+        "description": (
+            "Search recent SMS text messages or phone Call Log entries (including missed calls) "
+            "via Android Telephony and CallLog providers."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["sms", "calls"],
+                    "description": "Query SMS messages ('sms') or phone call history ('calls').",
+                },
+                "query": {"type": "string", "description": "Keyword or sender filter for SMS search."},
+                "address": {"type": "string", "description": "Phone number / sender filter for SMS search."},
+                "missed_only": {"type": "boolean", "description": "Return only missed calls when kind='calls'."},
+                "since_ms": {"type": "integer", "description": "Optional lower-bound timestamp in ms."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max entries to return (default 30)."},
+            },
+            "required": ["kind"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_memory",
+        "description": (
+            "Persistent SQLite FTS5 Second Brain & Career Memory across conversations. "
+            "Store, search, and digest people/stakeholders, active projects, follow-up commitments "
+            "with due dates, user preferences, and career accomplishments ('brag sheet')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["upsert", "search", "briefing_digest", "update_status", "delete"],
+                    "description": "Memory store operation.",
+                },
+                "category": {
+                    "type": "string",
+                    "enum": ["person", "project", "commitment", "career_win", "preference", "note"],
+                    "description": "Memory category (for upsert, search, update_status, delete).",
+                },
+                "id": {"type": "integer", "description": "Numeric memory row ID (for update_status or delete)."},
+                "key": {"type": "string", "description": "Optional stable slug key for upsert/update_status/delete."},
+                "title": {"type": "string", "description": "Concise memory title (required for upsert)."},
+                "content": {"type": "string", "description": "Detailed memory facts, context, or STAR metric (for upsert)."},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional tags list for organization and search.",
+                },
+                "status": {
+                    "type": "string",
+                    "enum": ["active", "waiting", "completed", "archived"],
+                    "description": "Lifecycle status (default 'active').",
+                },
+                "due_at": {
+                    "type": "string",
+                    "description": "Optional ISO date 'YYYY-MM-DD' for commitments/deadlines.",
+                },
+                "query": {"type": "string", "description": "Full-text BM25 search query (for search)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Max results for search (default 25)."},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "android_media",
+        "description": (
+            "Inspect and manage Android MediaStore photos, videos, albums/buckets, Trash, and "
+            "Gallery cloud-sync status (Google Photos / Samsung Gallery two-way sync trap check). "
+            "Supports safe cloud-verified local cleanup that preserves Screenshots and non-media files."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["buckets", "list", "sync_status", "clean_local", "empty_trash"],
+                    "description": "MediaStore operation to perform.",
+                },
+                "media_type": {
+                    "type": "string",
+                    "enum": ["all", "images", "video"],
+                    "description": "Filter by images, video, or all (default 'all').",
+                },
+                "bucket": {
+                    "type": "string",
+                    "description": "Optional bucket_display_name or relative_path filter (for action='list' or 'clean_local').",
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional filename substring filter (for action='list').",
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["newest", "size"],
+                    "description": "Sort order for action='list' (default 'newest').",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "Maximum items to return for action='list' (default 50).",
+                },
+                "keep_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Relative paths to preserve during clean_local (default ['DCIM/Screenshots/', 'Pictures/Screenshots/']).",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true to execute deletion in clean_local or empty_trash; otherwise runs as a read-only dry_run.",
                 },
             },
             "required": ["action"],
@@ -1113,6 +1775,599 @@ def handle_schedule_task(args):
     return {"ok": False, "error": f"unsupported action: {action}"}
 
 
+def _try_quick_rish(command, timeout_sec=5):
+    rish_bin = _find_rish_bin()
+    if not os.path.isfile(rish_bin):
+        return None
+    try:
+        proc = subprocess.run(
+            [rish_bin, "-c", command],
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip()
+    except Exception:
+        pass
+    return None
+
+
+def handle_agent_status(args):
+    payload = {}
+    if args.get("open_setting"):
+        payload["open_setting"] = str(args["open_setting"])
+    if args.get("request_permissions"):
+        payload["request_permissions"] = bool(args["request_permissions"])
+    return gateway_post("ui_status", payload)
+
+
+SYSTEM_CHROME_PACKAGES = frozenset((
+    "com.android.systemui",
+    "com.samsung.android.app.cocktailbarservice",
+))
+
+
+def _ensure_tessdata_env():
+    env = os.environ.copy()
+    if not env.get("TESSDATA_PREFIX"):
+        cand = os.path.join(get_prefix(), "share", "tessdata")
+        if os.path.isdir(cand):
+            env["TESSDATA_PREFIX"] = cand
+            os.environ["TESSDATA_PREFIX"] = cand
+    return env
+
+
+def _ocr_screen_nodes(scale=0.5):
+    tess_bin = os.path.join(get_prefix(), "bin", "tesseract")
+    if not os.path.isfile(tess_bin):
+        return None
+    ss = handle_screenshot({})
+    if not ss.get("ok") or not ss.get("path") or not os.path.isfile(ss["path"]):
+        return None
+    src_path = ss["path"]
+    ocr_path = src_path
+    inv_scale = 1.0
+    tmp_scaled = os.path.join(os.environ.get("TMPDIR") or os.path.join(get_prefix(), "tmp"), f"agy_ocr_{os.getpid()}.png")
+    try:
+        from PIL import Image  # type: ignore
+        os.makedirs(os.path.dirname(tmp_scaled), exist_ok=True)
+        img = Image.open(src_path)
+        if 0.2 <= scale < 1.0 and img.width >= 720:
+            nw, nh = max(1, int(img.width * scale)), max(1, int(img.height * scale))
+            img.resize((nw, nh)).save(tmp_scaled)
+            ocr_path = tmp_scaled
+            inv_scale = 1.0 / scale
+    except Exception:
+        ocr_path = src_path
+        inv_scale = 1.0
+
+    try:
+        proc = subprocess.run(
+            [tess_bin, ocr_path, "stdout", "--psm", "6", "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=12,
+            env=_ensure_tessdata_env(),
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+        lines_map = {}
+        line_order = []
+        for row in proc.stdout.splitlines()[1:]:
+            cols = row.split("\t")
+            if len(cols) < 12:
+                continue
+            word = cols[11].strip()
+            if not word:
+                continue
+            try:
+                conf = float(cols[10])
+                if conf < 20:
+                    continue
+                key = (int(cols[2]), int(cols[3]), int(cols[4]))
+                x = int(int(cols[6]) * inv_scale)
+                y = int(int(cols[7]) * inv_scale)
+                w = int(int(cols[8]) * inv_scale)
+                h = int(int(cols[9]) * inv_scale)
+            except ValueError:
+                continue
+            if key not in lines_map:
+                lines_map[key] = {"words": [word], "x1": x, "y1": y, "x2": x + w, "y2": y + h}
+                line_order.append(key)
+            else:
+                entry = lines_map[key]
+                entry["words"].append(word)
+                entry["x1"] = min(entry["x1"], x)
+                entry["y1"] = min(entry["y1"], y)
+                entry["x2"] = max(entry["x2"], x + w)
+                entry["y2"] = max(entry["y2"], y + h)
+
+        ocr_nodes = []
+        for idx, k in enumerate(line_order):
+            e = lines_map[k]
+            cx = (e["x1"] + e["x2"]) // 2
+            cy = (e["y1"] + e["y2"]) // 2
+            ocr_nodes.append({
+                "index": idx,
+                "text": " ".join(e["words"]),
+                "bounds": [e["x1"], e["y1"], e["x2"], e["y2"]],
+                "center": [cx, cy],
+                "clickable": True,
+                "ocr": True,
+            })
+        return {"nodes": ocr_nodes, "screenshot_path": src_path}
+    except Exception:
+        return None
+    finally:
+        if ocr_path == tmp_scaled and os.path.exists(tmp_scaled):
+            try:
+                os.remove(tmp_scaled)
+            except OSError:
+                pass
+
+
+def handle_ui_tree(args):
+    payload = {}
+    for key in ("interactive_only", "max_nodes", "all_windows"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    resp = gateway_post("ui_tree", payload, timeout=15.0)
+    if resp.get("ok"):
+        ocr_fallback = args.get("ocr_fallback", True)
+        nodes = resp.get("nodes") or []
+        non_chrome = [
+            n for n in nodes
+            if (n.get("package") not in SYSTEM_CHROME_PACKAGES)
+            and (n.get("text") or n.get("desc") or n.get("view_id") or n.get("clickable"))
+        ]
+        if ocr_fallback and len(non_chrome) == 0 and os.environ.get("AGY_DISABLE_OCR_FALLBACK") != "1":
+            ocr_res = _ocr_screen_nodes(scale=0.5)
+            if ocr_res and ocr_res.get("nodes"):
+                resp["protected_dialog_ocr"] = True
+                resp["ocr_nodes"] = ocr_res["nodes"]
+                resp["screenshot_path"] = ocr_res["screenshot_path"]
+        return resp
+    # Optional Shizuku uiautomator fallback when Accessibility is not yet enabled
+    xml_out = _try_quick_rish(
+        "uiautomator dump /data/local/tmp/agy_uidump.xml >/dev/null 2>&1 && cat /data/local/tmp/agy_uidump.xml",
+        timeout_sec=6,
+    )
+    if xml_out and "<hierarchy" in xml_out:
+        return {
+            "ok": True,
+            "via": "shizuku_uiautomator_xml",
+            "xml": _truncate_text(xml_out),
+        }
+    return resp
+
+
+def _shizuku_gesture_cmd(action, args):
+    if action == "tap" and "x" in args and "y" in args:
+        return f"input tap {int(float(args['x']))} {int(float(args['y']))}"
+    if action == "long_press" and "x" in args and "y" in args:
+        dur = int(args.get("duration_ms", 650))
+        x, y = int(float(args["x"])), int(float(args["y"]))
+        return f"input swipe {x} {y} {x} {y} {dur}"
+    if action == "swipe" and all(k in args for k in ("x1", "y1", "x2", "y2")):
+        dur = int(args.get("duration_ms", 280))
+        return (
+            f"input swipe {int(float(args['x1']))} {int(float(args['y1']))} "
+            f"{int(float(args['x2']))} {int(float(args['y2']))} {dur}"
+        )
+    if action == "back":
+        return "input keyevent 4"
+    if action == "home":
+        return "input keyevent 3"
+    if action == "recents":
+        return "input keyevent 187"
+    return None
+
+
+def handle_ui_act(args):
+    action = str(args.get("action") or "").strip()
+    if not action:
+        return {"ok": False, "error": "action is required"}
+
+    if args.get("via_shizuku"):
+        direct_cmd = _shizuku_gesture_cmd(action, args)
+        if direct_cmd and _try_quick_rish(direct_cmd, timeout_sec=5) is not None:
+            return {"ok": True, "action": action, "via": "shizuku_direct"}
+
+    payload = {"action": action}
+    for key in (
+        "target_text", "desc", "view_id", "node_index", "exact",
+        "interactive_only", "all_windows", "text", "submit",
+        "x", "y", "x1", "y1", "x2", "y2", "duration_ms",
+    ):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    resp = gateway_post("ui_action", payload, timeout=15.0)
+    if resp.get("ok"):
+        return resp
+
+    # Automatic OCR + Shizuku touch fallback for Android 17 accessibilityDataSensitive dialogs
+    needle = str(args.get("target_text") or args.get("desc") or "").strip()
+    if action == "click" and needle and os.environ.get("AGY_DISABLE_OCR_FALLBACK") != "1":
+        exact = bool(args.get("exact"))
+        ocr_res = _ocr_screen_nodes(scale=0.5)
+        if ocr_res and ocr_res.get("nodes"):
+            needle_low = needle.lower()
+            for onode in ocr_res["nodes"]:
+                txt_low = onode["text"].lower()
+                matched = (txt_low == needle_low) if exact else (needle_low in txt_low)
+                if matched:
+                    cx, cy = onode["center"]
+                    if _try_quick_rish(f"input tap {cx} {cy}", timeout_sec=5) is not None:
+                        return {
+                            "ok": True,
+                            "action": "click",
+                            "matched_text": onode["text"],
+                            "center": [cx, cy],
+                            "via": "shizuku_ocr_fallback",
+                        }
+
+    # Optional Shizuku input fallback for coordinate/global actions
+    fallback_cmd = _shizuku_gesture_cmd(action, args)
+    if fallback_cmd and _try_quick_rish(fallback_cmd, timeout_sec=5) is not None:
+        return {"ok": True, "action": action, "via": "shizuku_input_fallback"}
+    return resp
+
+
+def handle_screenshot(args):
+    payload = {}
+    if args.get("path"):
+        payload["path"] = str(args["path"])
+    resp = gateway_post("ui_screenshot", payload, timeout=15.0)
+    if resp.get("ok"):
+        return resp
+    out_path = str(args.get("path") or os.path.join(get_home(), "logs", f"screen_{int(time.time())}.png"))
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    rish_bin = _find_rish_bin()
+    if os.path.isfile(rish_bin):
+        try:
+            with open(out_path, "wb") as f:
+                proc = subprocess.run([rish_bin, "-c", "screencap -p"], stdout=f, stderr=subprocess.PIPE, timeout=6)
+            if proc.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 100:
+                return {"ok": True, "path": out_path, "via": "shizuku_screencap_fallback"}
+        except Exception:
+            pass
+    return resp
+
+
+def handle_apps(args):
+    action = str(args.get("action") or "").strip()
+    if action == "list":
+        payload = {}
+        for key in ("query", "include_system", "limit"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("apps_list", payload, timeout=15.0)
+    if action == "launch":
+        payload = {}
+        for key in ("package", "query"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("app_launch", payload, timeout=10.0)
+    return {"ok": False, "error": f"unsupported apps action: {action}"}
+
+
+def handle_intent(args):
+    if args.get("setting"):
+        return gateway_post("open_settings", {"setting": str(args["setting"])}, timeout=10.0)
+    payload = {}
+    for key in ("action", "uri", "mime_type", "package", "component", "category", "extras"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    return gateway_post("send_intent", payload, timeout=10.0)
+
+
+def handle_notifications(args):
+    action = str(args.get("action") or "").strip()
+    if action == "list":
+        payload = {}
+        for key in ("package", "include_ongoing", "limit"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("notifications_list", payload, timeout=10.0)
+    if action == "history":
+        payload = {"history": True}
+        for key in ("package", "query", "since_ms", "limit"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("notification_history", payload, timeout=10.0)
+    if action == "vip_rules":
+        payload = {"action": "vip_rules"}
+        for key in (
+            "rule_action", "rule_id", "name", "package_contains", "sender_contains",
+            "text_contains", "cooldown_sec", "override_quiet_hours", "wake_ai",
+            "prompt", "quiet_hours_start", "quiet_hours_end",
+        ):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("vip_rules", payload, timeout=10.0)
+    if action in ("open", "dismiss", "dismiss_all", "trigger_action", "reply"):
+        payload = {"action": action}
+        for key in ("key", "action_index", "reply_text"):
+            if key in args and args[key] is not None:
+                payload[key] = args[key]
+        return gateway_post("notification_action", payload, timeout=10.0)
+    return {"ok": False, "error": f"unsupported notifications action: {action}"}
+
+
+def handle_contacts(args):
+    payload = {}
+    for key in ("action", "query", "limit", "name", "phone", "email", "company", "job_title"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    return gateway_post("contacts", payload, timeout=15.0)
+
+
+def handle_device_calendar(args):
+    payload = {}
+    for key in (
+        "action", "days_ahead", "start_ms", "end_ms", "query", "account", "limit",
+        "calendar_id", "title", "begin_ms", "description", "location", "all_day",
+    ):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    return gateway_post("device_calendar", payload, timeout=15.0)
+
+
+def handle_alarms(args):
+    payload = {}
+    for key in (
+        "action", "hour", "minute", "seconds", "label", "skip_ui",
+        "alarm_id", "trigger_at_ms", "task_id", "title", "message", "repeat_daily",
+    ):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    return gateway_post("alarms", payload, timeout=10.0)
+
+
+def handle_location(args):
+    payload = {}
+    for key in ("fresh", "timeout_ms"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    http_timeout = max(10.0, float(args.get("timeout_ms", 5000)) / 1000.0 + 5.0)
+    return gateway_post("location", payload, timeout=http_timeout)
+
+
+def handle_comms_history(args):
+    payload = {}
+    for key in ("kind", "query", "address", "missed_only", "since_ms", "limit"):
+        if key in args and args[key] is not None:
+            payload[key] = args[key]
+    return gateway_post("comms_history", payload, timeout=15.0)
+
+
+def _load_memory_store():
+    lib_dir = os.path.join(get_prefix(), "lib")
+    repo_lib = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+    for candidate in (lib_dir, repo_lib):
+        if os.path.isdir(candidate) and candidate not in sys.path:
+            sys.path.insert(0, candidate)
+    from daemon.memory_store import MemoryStore  # noqa: E402
+    return MemoryStore(home=get_home())
+
+
+def handle_memory(args):
+    action = str(args.get("action") or "").strip().lower()
+    store = _load_memory_store()
+    if action == "upsert":
+        return store.upsert(
+            category=args.get("category", "note"),
+            title=args.get("title", ""),
+            content=args.get("content", ""),
+            key=args.get("key"),
+            tags=args.get("tags"),
+            status=args.get("status", "active"),
+            due_at=args.get("due_at", ""),
+        )
+    if action == "search":
+        return store.search(
+            query=args.get("query", ""),
+            category=args.get("category", ""),
+            status=args.get("status", ""),
+            limit=args.get("limit", 25),
+        )
+    if action == "briefing_digest":
+        return store.briefing_digest()
+    if action == "update_status":
+        return store.update_status(
+            mem_id=args.get("id"),
+            category=args.get("category", ""),
+            key=args.get("key", ""),
+            status=args.get("status", "completed"),
+        )
+    if action == "delete":
+        return store.delete(
+            mem_id=args.get("id"),
+            category=args.get("category", ""),
+            key=args.get("key", ""),
+        )
+    return {"ok": False, "error": f"unsupported memory action: {action}"}
+
+
+_MEDIA_ROW_RE = re.compile(
+    r"_id=(\d+),\s*_display_name=(.*?),\s*bucket_display_name=(.*?),\s*relative_path=(.*?),\s*_data=(.*?),\s*_size=(\d+|NULL),\s*date_modified=(\d+|NULL),\s*is_trashed=(\d+|NULL)"
+)
+
+
+def _query_mediastore_rows(mtypes=("images", "video")):
+    rows = []
+    for mtype in mtypes:
+        out = _try_quick_rish(
+            f"content query --uri content://media/external/{mtype}/media "
+            "--projection _id:_display_name:bucket_display_name:relative_path:_data:_size:date_modified:is_trashed",
+            timeout_sec=15,
+        )
+        if out is None:
+            return None
+        for line in out.splitlines():
+            if not line.startswith("Row:"):
+                continue
+            m = _MEDIA_ROW_RE.search(line)
+            if not m:
+                continue
+            mid, dname, bucket, rpath, fpath, sz, dmod, trashed = m.groups()
+            rows.append({
+                "media_type": mtype,
+                "id": int(mid),
+                "name": dname,
+                "bucket": bucket,
+                "relative_path": rpath,
+                "path": fpath,
+                "size_bytes": int(sz) if sz.isdigit() else 0,
+                "date_modified": int(dmod) if dmod.isdigit() else 0,
+                "is_trashed": trashed == "1",
+                "content_uri": f"content://media/external/{mtype}/media/{mid}",
+            })
+    return rows
+
+
+def handle_media(args):
+    action = str(args.get("action") or "").strip().lower()
+    mtype_arg = str(args.get("media_type") or "all").lower()
+    mtypes = ("images", "video") if mtype_arg == "all" else (mtype_arg,)
+
+    if action == "sync_status":
+        pkgs_out = _try_quick_rish("pm list packages com.google.android.apps.photos; pm list packages com.sec.android.gallery3d", timeout_sec=6) or ""
+        return {
+            "ok": True,
+            "google_photos_installed": "com.google.android.apps.photos" in pkgs_out,
+            "samsung_gallery_installed": "com.sec.android.gallery3d" in pkgs_out,
+            "safety_guidance": (
+                "Before deleting photos in Samsung Gallery UI, verify Gallery Settings -> 'Sync photos and videos' "
+                "is OFF; if ON, Samsung Gallery two-way sync deletes items from Google Photos cloud too. "
+                "Prefer android_media(action='clean_local') after verifying Google Photos 'Backup complete'."
+            ),
+        }
+
+    rows = _query_mediastore_rows(mtypes)
+    if rows is None:
+        return {"ok": False, "error": "MediaStore query requires Shizuku (rish) active on the device."}
+
+    if action == "buckets":
+        buckets = {}
+        trashed_count = 0
+        for r in rows:
+            if r["is_trashed"]:
+                trashed_count += 1
+                continue
+            key = (r["bucket"], r["relative_path"])
+            b = buckets.setdefault(key, {
+                "bucket": r["bucket"],
+                "relative_path": r["relative_path"],
+                "images": 0,
+                "videos": 0,
+                "total_files": 0,
+                "size_bytes": 0,
+            })
+            if r["media_type"] == "video":
+                b["videos"] += 1
+            else:
+                b["images"] += 1
+            b["total_files"] += 1
+            b["size_bytes"] += r["size_bytes"]
+        bucket_list = sorted(buckets.values(), key=lambda x: (-x["total_files"], x["relative_path"]))
+        for b in bucket_list:
+            b["size_mb"] = round(b["size_bytes"] / (1024 * 1024), 2)
+        total_bytes = sum(b["size_bytes"] for b in bucket_list)
+        return {
+            "ok": True,
+            "total_active_items": sum(b["total_files"] for b in bucket_list),
+            "total_size_mb": round(total_bytes / (1024 * 1024), 2),
+            "trashed_items": trashed_count,
+            "buckets": bucket_list,
+        }
+
+    if action == "list":
+        bucket_flt = str(args.get("bucket") or "").strip().lower()
+        query_flt = str(args.get("query") or "").strip().lower()
+        sort_by = str(args.get("sort") or "newest").lower()
+        limit = max(1, min(int(args.get("limit", 50)), 500))
+        filtered = [
+            r for r in rows
+            if not r["is_trashed"]
+            and (not bucket_flt or bucket_flt in r["bucket"].lower() or bucket_flt in r["relative_path"].lower())
+            and (not query_flt or query_flt in r["name"].lower())
+        ]
+        if sort_by == "size":
+            filtered.sort(key=lambda r: -r["size_bytes"])
+        else:
+            filtered.sort(key=lambda r: -r["date_modified"])
+        items = filtered[:limit]
+        for it in items:
+            it["size_mb"] = round(it["size_bytes"] / (1024 * 1024), 2)
+        return {"ok": True, "total_matched": len(filtered), "count": len(items), "items": items}
+
+    if action == "empty_trash":
+        trashed = [r for r in rows if r["is_trashed"]]
+        if not args.get("confirm"):
+            return {
+                "ok": True,
+                "dry_run": True,
+                "trashed_count": len(trashed),
+                "trashed_mb": round(sum(r["size_bytes"] for r in trashed) / (1024 * 1024), 2),
+                "hint": "Pass confirm=true to permanently delete trashed MediaStore items.",
+            }
+        for mtype in mtypes:
+            _try_quick_rish(f"content delete --uri content://media/external/{mtype}/media --where 'is_trashed=1'", timeout_sec=10)
+        return {"ok": True, "dry_run": False, "emptied_count": len(trashed)}
+
+    if action == "clean_local":
+        keep_paths = set(args.get("keep_paths") or ["DCIM/Screenshots/", "Pictures/Screenshots/"])
+        bucket_flt = str(args.get("bucket") or "").strip().lower()
+        to_delete = []
+        kept = 0
+        for r in rows:
+            if r["is_trashed"]:
+                continue
+            if r["relative_path"] in keep_paths:
+                kept += 1
+                continue
+            if bucket_flt and (bucket_flt not in r["bucket"].lower() and bucket_flt not in r["relative_path"].lower()):
+                kept += 1
+                continue
+            to_delete.append(r)
+
+        del_bytes = sum(r["size_bytes"] for r in to_delete)
+        if not args.get("confirm"):
+            return {
+                "ok": True,
+                "dry_run": True,
+                "would_delete_count": len(to_delete),
+                "would_delete_mb": round(del_bytes / (1024 * 1024), 2),
+                "kept_count": kept,
+                "keep_paths": sorted(keep_paths),
+                "hint": "Verify Google Photos reports 'Backup complete' first, then pass confirm=true after user consent.",
+            }
+
+        unlinked = 0
+        freed_bytes = 0
+        for r in to_delete:
+            if os.path.isfile(r["path"]):
+                try:
+                    os.remove(r["path"])
+                    unlinked += 1
+                    freed_bytes += r["size_bytes"]
+                except OSError:
+                    pass
+        _try_quick_rish("content call --uri content://media --method scan_volume --arg external_primary", timeout_sec=20)
+        return {
+            "ok": True,
+            "dry_run": False,
+            "deleted_count": unlinked,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+            "kept_count": kept,
+            "keep_paths": sorted(keep_paths),
+        }
+
+    return {"ok": False, "error": f"unsupported media action: {action}"}
+
+
 TOOL_HANDLERS = {
     "android_device_info": handle_device_info,
     "android_notify": handle_notify,
@@ -1127,6 +2382,20 @@ TOOL_HANDLERS = {
     "android_shizuku_exec": handle_shizuku_exec,
     "android_browser_automate": handle_browser_automate,
     "android_schedule_task": handle_schedule_task,
+    "android_agent_status": handle_agent_status,
+    "android_ui_tree": handle_ui_tree,
+    "android_ui_act": handle_ui_act,
+    "android_screenshot": handle_screenshot,
+    "android_apps": handle_apps,
+    "android_intent": handle_intent,
+    "android_notifications": handle_notifications,
+    "android_contacts": handle_contacts,
+    "android_device_calendar": handle_device_calendar,
+    "android_alarms": handle_alarms,
+    "android_location": handle_location,
+    "android_comms_history": handle_comms_history,
+    "android_memory": handle_memory,
+    "android_media": handle_media,
 }
 
 

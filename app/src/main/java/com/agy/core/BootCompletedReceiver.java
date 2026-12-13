@@ -34,6 +34,11 @@ public final class BootCompletedReceiver extends BroadcastReceiver {
         }
         Context appCtx = context.getApplicationContext();
         com.agy.oauth.QuotaResetNotifier.scheduleNext(appCtx);
+        try {
+            ProactiveAlarmReceiver.restorePersistedAlarms(appCtx);
+        } catch (Throwable t) {
+            Log.w(TAG, "restorePersistedAlarms failed: " + t.getMessage());
+        }
         if (!DaemonAlarmReceiver.isBootAutostartEnabled(appCtx)) {
             return;
         }
