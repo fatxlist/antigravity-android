@@ -2801,3 +2801,64 @@ function createMockDom() {
 
   console.log('test wave 1 web OOM & OLED guards: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 17. Lazy loader (__agLazy) & compact chat layout
+// ---------------------------------------------------------------------------
+{
+  const { windowObj } = createMockDom();
+  const doc = windowObj.document;
+  const appendedScripts = [];
+  doc.head = {
+    appendChild(el) {
+      appendedScripts.push(el);
+      if (typeof el.onload === 'function') el.onload();
+    }
+  };
+  windowObj.__AG_ASSET_VERSION__ = 'v42';
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), windowObj);
+
+  assert.ok(windowObj.__agLazy && typeof windowObj.__agLazy.load === 'function', '__agLazy.load must exist');
+  assert.ok(windowObj.__agExternalModels && windowObj.__agExternalModels.__lazy === true, '__agExternalModels lazy stub must exist');
+  assert.ok(windowObj.AgyCustomProvider && windowObj.AgyCustomProvider.__lazy === true, 'AgyCustomProvider lazy stub must exist');
+
+  await Promise.all([
+    windowObj.__agLazy.load('patches/external_models.js'),
+    windowObj.__agLazy.load('patches/external_models.js')
+  ]);
+  assert.equal(appendedScripts.length, 1, 'duplicate __agLazy.load calls must be deduplicated');
+  assert.equal(appendedScripts[0].src, './generated/patches/external_models.js?v=v42');
+  assert.equal(windowObj.__agLazy.isLoaded('patches/external_models.js'), true);
+
+  // Compact layout default ON, off-ramp, and live toggle
+  const wCompact = createMockDom();
+  const attrs = {};
+  wCompact.windowObj.document.documentElement = {
+    setAttribute(k, v) { attrs[k] = v; },
+    removeAttribute(k) { delete attrs[k]; }
+  };
+  const lsMap = {};
+  wCompact.windowObj.localStorage = {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(lsMap, k) ? lsMap[k] : null; },
+    setItem(k, v) { lsMap[k] = String(v); }
+  };
+  const webOptSrc = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  vm.runInNewContext(webOptSrc, wCompact.windowObj);
+  assert.equal(attrs['data-ag-compact'], '1', 'compact layout must be enabled by default');
+  assert.equal(wCompact.windowObj.__agIsCompactLayout(), true);
+  wCompact.windowObj.__agSetCompactLayout(false);
+  assert.equal(attrs['data-ag-compact'], undefined, '__agSetCompactLayout(false) must remove data-ag-compact');
+  assert.equal(lsMap.ag_compact_layout, '0');
+  wCompact.windowObj.__agSetCompactLayout(true);
+  assert.equal(attrs['data-ag-compact'], '1');
+
+  const indexHtml = fs.readFileSync(path.join(GEN_DIR, '..', 'index.html'), 'utf8');
+  const compactLinkIdx = indexHtml.indexOf('./compact_layout.css');
+  const tailwindLinkIdx = indexHtml.indexOf('./compiled_tailwind.css');
+  assert.ok(compactLinkIdx !== -1 && tailwindLinkIdx !== -1 && compactLinkIdx < tailwindLinkIdx, 'compact_layout.css must precede compiled_tailwind.css in index.html');
+  for (const lazyPatch of ['external_models.js', 'github_device_auth.js', 'project_delete_folder.js']) {
+    assert.ok(!indexHtml.includes(`./generated/patches/${lazyPatch}`), `index.html must not eagerly load ${lazyPatch}`);
+  }
+
+  console.log('test lazy loader & compact layout: OK');
+}

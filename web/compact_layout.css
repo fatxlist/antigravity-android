@@ -1,0 +1,85 @@
+/* Compact layout (hanzvibes PR #32)
+ * Scoped under html[data-ag-compact="1"], set by web/src/patches/web_optimizations/bundle.js
+ * (ON by default; off via window.__AG_COMPACT_LAYOUT__ === false or
+ * localStorage ag_compact_layout === 'false' | '0').
+ * compact_layout.css loads BEFORE compiled_tailwind.css, so each unlayered rule
+ * beats Tailwind utilities on specificity, while ONLY B2/B3 live inside @layer ag-compact
+ * to beat @layer utilities !important declarations.
+ */
+
+/* A. Message line-height ~1.4 (inheritance base for user + agent text). */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] {
+  line-height: 1.4;
+}
+
+/* A2. Agent markdown body & loose leading utilities -> 1.4. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-relaxed,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-normal,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-7,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .leading-6,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] .text-base,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-relaxed,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-normal,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-7,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .leading-6,
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] .text-base {
+  line-height: 1.4;
+}
+
+/* A3. Code guard: Prism code keeps line-height 1.6 inside compact messages. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] pre[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="agent-response"] code[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] pre[class*="language-"],
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-message"] code[class*="language-"] {
+  line-height: 1.6;
+}
+
+/* B1. Agent markdown paragraph spacing: p+p 8px -> 4px. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root]:not(.gap-2) > p + p {
+  margin-top: 4px;
+}
+
+/* B2/B3 live in @layer ag-compact so layered !important precedes @layer utilities. */
+@layer ag-compact {
+  /* B2. Agent markdown headings: h1/h2 !mt-6 (24px) -> 16px, h3/h4 !mt-3 (12px) -> 8px. */
+  html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h1,
+  html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h2 {
+    margin-top: 16px !important;
+  }
+  html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h3,
+  html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root] h4 {
+    margin-top: 8px !important;
+  }
+
+  /* B3. Agent markdown dividers: .md-divider-spacing hr 1.5rem -> 1rem. */
+  html[data-ag-compact="1"] [data-testid="conversation-view"] [data-markdown-root].md-divider-spacing hr {
+    margin-top: 1rem !important;
+    margin-bottom: 1rem !important;
+  }
+}
+
+/* B4. Turn top padding: user-input-step.pt-6 (24px) -> 12px. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="user-input-step"].pt-6 {
+  padding-top: 12px;
+}
+
+/* B5. Queued/pending turn gaps: mt-3.5 -> 8px and mt-[22px] -> 12px. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="pending-user-messages"] .mt-3\.5 {
+  margin-top: 8px;
+}
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="pending-user-messages"] .mt-\[22px\] {
+  margin-top: 12px;
+}
+
+/* C. Subagent-group content padding: py-1 (4px) -> 2px. */
+html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="subagent-group-collapsible"] .pl-2.py-1 {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* D. Composer card outer padding: p-1 (4px) -> 2px. */
+html[data-ag-compact="1"] .surface-composer-card {
+  padding: 2px;
+}

@@ -16,6 +16,41 @@ global.BASE_UI_ANIMATIONS_DISABLED = true;
 var doc = global.document;
 if (!doc) return;
 
+function isCompactLayoutEnabled() {
+  if (global.__AG_COMPACT_LAYOUT__ === false) return false;
+  try {
+    var stored = global.localStorage && global.localStorage.getItem('ag_compact_layout');
+    if (stored === 'false' || stored === '0') return false;
+  } catch (e) { /* ignore */ }
+  return true;
+}
+
+function applyCompactLayoutAttr(enabled) {
+  try {
+    if (!doc.documentElement) return;
+    if (enabled) {
+      doc.documentElement.setAttribute('data-ag-compact', '1');
+    } else {
+      doc.documentElement.removeAttribute('data-ag-compact');
+    }
+  } catch (e) { /* ignore */ }
+}
+
+applyCompactLayoutAttr(isCompactLayoutEnabled());
+
+global.__agIsCompactLayout = isCompactLayoutEnabled;
+global.__agSetCompactLayout = function (enabled) {
+  var on = !!enabled;
+  try {
+    if (global.localStorage) {
+      global.localStorage.setItem('ag_compact_layout', on ? '1' : '0');
+    }
+  } catch (e) { /* ignore */ }
+  global.__AG_COMPACT_LAYOUT__ = on;
+  applyCompactLayoutAttr(on);
+  return on;
+};
+
 var imeAnimating = false;
 var imeFailsafeTimer = 0;
 var pendingWindowResize = false;

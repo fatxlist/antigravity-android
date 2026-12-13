@@ -1,6 +1,6 @@
 var global = typeof window !== 'undefined' ? window : this;
 
-if (!global.__agExternalModels) {
+if (!global.__agExternalModels || global.__agExternalModels.__lazy) {
   function getBridge() {
     return global.Android || global.AndroidBridge || null;
   }
@@ -567,4 +567,7 @@ if (!global.__agExternalModels) {
     matchModelCatalog: matchModelCatalog,
     MODEL_CATALOG: MODEL_CATALOG
   };
+  if (global.__agLazy && typeof global.__agLazy.markLoaded === 'function') {
+    global.__agLazy.markLoaded('patches/external_models.js');
+  }
 }

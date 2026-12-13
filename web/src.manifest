@@ -19,6 +19,7 @@ src/boot/theme-bootstrap.js
 bundle iife bridge.core.js
 src/core/namespace.js
 src/core/dom-hub.js
+src/core/lazy-loader.js
 src/core/online-and-notifications.js
 src/core/polyfills-process.js
 src/core/config.js
