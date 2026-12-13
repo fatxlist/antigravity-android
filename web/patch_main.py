@@ -65,7 +65,8 @@ def _detect_setting_components(content, react_id):
         + escaped_react
         + r"\.createElement\(("
         + IDENT_RE
-        + r"),\{checked:"
+        + r"),\{checked:",
+        re.DOTALL,
     )
 
     for match in re.finditer(r"rightElement:", content):
@@ -115,7 +116,8 @@ def _inject_desktop_mode(content):
         window_end = min(len(content), theme_idx + 500)
         window_text = content[window_start:window_end]
         theme_pattern = re.compile(
-            r"(" + IDENT_RE + r")\.createElement\((" + IDENT_RE + r'),\{label:"Theme",.*?onSelect:' + IDENT_RE + r"\}\)"
+            r"(" + IDENT_RE + r")\.createElement\((" + IDENT_RE + r'),\{label:"Theme",.*?onSelect:' + IDENT_RE + r"\}\)",
+            re.DOTALL,
         )
         theme_match = theme_pattern.search(window_text)
         if theme_match:
@@ -214,14 +216,13 @@ def _inject_account_switcher(content):
         print("[web-patch] WARNING: account switcher anchor not found; skipping.", file=sys.stderr)
         return content, False
 
-    gob_win_start = max(0, gob_idx - 3400)
+    gob_win_start = max(0, gob_idx - 4200)
     gob_win = content[gob_win_start : min(len(content), gob_idx + 4500)]
     gob_m = re.search(
-        rf"var\s+({IDENT_RE})=\(\{{isActive:{IDENT_RE}\}}=\{{\}}\)=>\{{var\s+({IDENT_RE})=({IDENT_RE})\(\)\.core\.authService,.*?"
-        rf"({IDENT_RE})=({IDENT_RE})\(({IDENT_RE})\),({IDENT_RE})=\5\(({IDENT_RE})\),.*?"
+        rf"var\s+({IDENT_RE})=\(\{{isActive:{IDENT_RE}\}}=\{{\}}\)=>\{{var\s+({IDENT_RE})=(?:({IDENT_RE})\(\)\.core\.authService|({IDENT_RE})\(\)),.*?"
+        rf"({IDENT_RE})=({IDENT_RE})\(({IDENT_RE})\),({IDENT_RE})=\6\(({IDENT_RE})\),.*?"
         rf"({IDENT_RE})=({IDENT_RE})\(\),.*?"
-        rf"({IDENT_RE})=({IDENT_RE})\(\),.*?"
-        rf"({IDENT_RE})=\9\.get\(\"isRemoteControl\"\)\?\?!1",
+        rf"({IDENT_RE})=\10\.get\(\"isRemoteControl\"\)\?\?!1",
         gob_win,
         re.DOTALL,
     )
@@ -229,21 +230,29 @@ def _inject_account_switcher(content):
         print("[web-patch] WARNING: account switcher header not matched; skipping.", file=sys.stderr)
         return content, False
 
-    has_use_close_prop = f"{gob_m.group(11)}.useCloseSettings()" in gob_m.group(0)
     auth_svc_var = gob_m.group(2)
     sd_fn = gob_m.group(3)
-    user_status_var = gob_m.group(4)
-    el_fn = gob_m.group(5)
-    sb_sel = gob_m.group(6)
-    xk_sel = gob_m.group(8)
-    nj_fn = gob_m.group(10)
-    ol_fn = gob_m.group(12)
-    close_call = f"{ol_fn}().useCloseSettings()" if has_use_close_prop else f"{ol_fn}()"
+    nd_fn = gob_m.group(4)
+    auth_svc_expr = f"{sd_fn}().core.authService" if sd_fn else f"{nd_fn}()"
+    user_status_var = gob_m.group(5)
+    el_fn = gob_m.group(6)
+    sb_sel = gob_m.group(7)
+    xk_sel = gob_m.group(9)
+    nj_fn = gob_m.group(11)
+    ol_m = re.search(rf"({IDENT_RE})=({IDENT_RE})\(\),.*?{re.escape(gob_m.group(12))}={re.escape(nj_fn)}\.get\(\"isRemoteControl\"\)", gob_m.group(0), re.DOTALL)
+    if ol_m and f"{ol_m.group(1)}.useCloseSettings()" in gob_m.group(0):
+        close_call = f"{ol_m.group(2)}().useCloseSettings()"
+    else:
+        mo_m = re.search(rf",\s*{IDENT_RE}=({IDENT_RE})\(\)", gob_win[gob_m.end() : gob_m.end() + 220])
+        if not mo_m:
+            print("[web-patch] WARNING: account switcher closeSettings hook not matched; skipping.", file=sys.stderr)
+            return content, False
+        close_call = f"{mo_m.group(1)}()"
 
     lu_m = re.search(
         rf"({IDENT_RE})\.createElement\(({IDENT_RE}),\{{title:\"Account\",description:\"Manage your plan, credentials, and general preferences\.\"\}},.*?"
         rf"\1\.createElement\(({IDENT_RE}),\{{title:\"Account\"\}},.*?"
-        rf"\1\.createElement\(({IDENT_RE}),null,{IDENT_RE}&&\1\.createElement\(({IDENT_RE}),",
+        rf"\1\.createElement\(({IDENT_RE}),null,{IDENT_RE}&&(?:\1\.createElement\(\"div\",\{{id:\"account-plan\",[^}}]*\}},)?\1\.createElement\(({IDENT_RE}),",
         gob_win,
         re.DOTALL,
     )
@@ -285,7 +294,7 @@ def _inject_account_switcher(content):
     )
     ib_m = (
         re.search(
-            rf"(function\s+{IDENT_RE}\(\{{agentService:{IDENT_RE},store:({IDENT_RE}),.*?"
+            rf"((?:async\s+)?function\s+{IDENT_RE}\(\{{agentService:{IDENT_RE},store:({IDENT_RE}),.*?"
             rf"\{{userStatus:({IDENT_RE})\}}=[^;]+;if\(!{IDENT_RE}\(\)\)\{{if\(\3\)\{{)",
             content[max(0, kb_idx - 900) : kb_idx],
             re.DOTALL,
@@ -301,15 +310,17 @@ def _inject_account_switcher(content):
         )
         if wmb_idx != -1 else None
     )
-    oxb_idx = content.find('case "Account":return')
-    oxb_m = (
-        re.search(
+    oxb_matches = _find_in_windows(
+        content,
+        'case "Account":return',
+        re.compile(
             rf'(function\s+{IDENT_RE}\({IDENT_RE},{IDENT_RE}=!0\)\{{.*?switch\({IDENT_RE}\)\{{)(case\s+"Account":)',
-            content[max(0, oxb_idx - 220) : min(len(content), oxb_idx + 60)],
             re.DOTALL,
-        )
-        if oxb_idx != -1 else None
+        ),
+        220,
+        60,
     )
+    oxb_m = oxb_matches[0] if oxb_matches else None
     gob_tail_m = re.search(
         rf'("Sign In"\)\}}\)\)\)\)),({IDENT_RE}&&{IDENT_RE}&&{re.escape(react_id)}\.createElement\({IDENT_RE},\{{deleteAllUserData:{IDENT_RE}\}}\))',
         content[gob_idx : min(len(content), gob_idx + 5200)],
@@ -341,7 +352,7 @@ def _inject_account_switcher(content):
 
     # Re-locate GOb header after earlier replacement shifted offsets minimally
     gob_idx2 = patched.find("Manage your plan, credentials, and general preferences.")
-    gob_win2_start = max(0, gob_idx2 - 3400)
+    gob_win2_start = max(0, gob_idx2 - 4200)
     gob_win2 = patched[gob_win2_start : min(len(patched), gob_idx2 + 4500)]
     gob_m2 = re.search(re.escape(gob_m.group(0)), gob_win2)
     if not gob_m2:
@@ -349,7 +360,7 @@ def _inject_account_switcher(content):
         return content, False
     gob_abs_start = gob_win2_start + gob_m2.start()
     gob_header_str = gob_m2.group(0)
-    gob_anchor_prefix = f"var {auth_svc_var}={sd_fn}().core.authService"
+    gob_anchor_prefix = f"var {auth_svc_var}={auth_svc_expr}"
     gob_hooks = (
         f"var _agStore={store_expr},_agRefreshStatus={kb_fn}(),"
         f"_agAuthState={el_fn}({xk_sel}),_agRc={nj_fn}().get(\"isRemoteControl\")??!1,"
@@ -380,7 +391,7 @@ def _inject_account_switcher(content):
 
     ag_screen_comp = (
         f"function AgAccountsScreen(){{"
-        f"var _u={el_fn}({sb_sel}),_au={el_fn}({xk_sel}),_as={sd_fn}().core.authService,"
+        f"var _u={el_fn}({sb_sel}),_au={el_fn}({xk_sel}),_as={auth_svc_expr},"
         f"_rf={kb_fn}(),_st={store_expr},_cs={close_call},"
         f"_rc={nj_fn}().get(\"isRemoteControl\")??!1;"
         f"return window.__agAccountSwitcher?window.__agAccountSwitcher.renderScreen({{"
@@ -461,24 +472,26 @@ def _inject_any_file_attachments(content):
     return patched, changed
 
 
-_SANDBOX_AUTO_ON = 'case "auto":return{sandboxMode:!0'
-_SANDBOX_AUTO_OFF = 'case "auto":return{sandboxMode:!1'
-_SANDBOX_DEFAULT_ON = 'default:return{sandboxMode:!0'
-_SANDBOX_DEFAULT_OFF = 'default:return{sandboxMode:!1'
+_SANDBOX_AUTO_ON_RE = re.compile(r'case "auto":return\{sandboxMode:!0')
+_SANDBOX_AUTO_OFF_RE = re.compile(r'case "auto":return\{sandboxMode:!1')
+_SANDBOX_DEFAULT_ON_RE = re.compile(r'default:return(?:[^{;]{0,60}\?)?\{sandboxMode:!0')
+_SANDBOX_DEFAULT_OFF_RE = re.compile(r'default:return(?:[^{;]{0,60}\?)?\{sandboxMode:!1')
 
 
 def _disable_desktop_sandbox(content):
     """Flip Default/Auto presets to sandboxMode:false, returning (content, changed)."""
     checks = []
     already_disabled = 0
-    for on, off, name in (
-        (_SANDBOX_AUTO_ON, _SANDBOX_AUTO_OFF, '"auto" preset'),
-        (_SANDBOX_DEFAULT_ON, _SANDBOX_DEFAULT_OFF, 'default preset'),
+    for on_re, off_re, name in (
+        (_SANDBOX_AUTO_ON_RE, _SANDBOX_AUTO_OFF_RE, '"auto" preset'),
+        (_SANDBOX_DEFAULT_ON_RE, _SANDBOX_DEFAULT_OFF_RE, 'default preset'),
     ):
-        on_count = content.count(on)
-        off_count = content.count(off)
+        on_matches = list(on_re.finditer(content))
+        off_matches = list(off_re.finditer(content))
+        on_count = len(on_matches)
+        off_count = len(off_matches)
         if on_count == 1 and off_count == 0:
-            checks.append((on, off, name))
+            checks.append((on_matches[0].group(0), name))
         elif on_count == 0 and off_count >= 1:
             already_disabled += 1
         else:
@@ -495,8 +508,8 @@ def _disable_desktop_sandbox(content):
         return content, False
 
     patched = content
-    for on, off, name in checks:
-        patched = patched.replace(on, off, 1)
+    for matched_str, name in checks:
+        patched = patched.replace(matched_str, matched_str.replace("sandboxMode:!0", "sandboxMode:!1", 1), 1)
         print(f"[web-patch] Disabled desktop sandboxMode for {name}")
     return patched, True
 
@@ -788,8 +801,9 @@ def _accelerate_mendel_boot_refresh(content):
     mendel_re = re.compile(
         rf'(?P<gna_head>async function\s+(?P<gna>{IDENT_RE})\((?P<arg>{IDENT_RE})\)\{{'
         rf'var\s+{IDENT_RE}={IDENT_RE},{IDENT_RE}={IDENT_RE};try\{{'
-        rf'let\s+(?P<res>{IDENT_RE})={IDENT_RE}\(await\s+{IDENT_RE}\({IDENT_RE}\((?P=arg)\.lsClient\)\)\);'
-        rf'if\((?P=res)!==void 0\)\{{var\s+{IDENT_RE}=(?P=arg)\.loaded;(?P=arg)\.loaded=!0;'
+        rf'let\s+(?:(?P<seq>{IDENT_RE})=\+\+(?P=arg)\.fetchSeq,)?(?P<res>{IDENT_RE})={IDENT_RE}\(await\s+{IDENT_RE}\({IDENT_RE}\((?P=arg)\.lsClient\)\)\);'
+        rf'if\((?:(?P=res)!==void 0|!\((?P=res)===void 0\|\|(?P=seq)<(?P=arg)\.appliedFetchSeq\))\)\{{(?:(?P=arg)\.appliedFetchSeq=(?P=seq);)?'
+        rf'var\s+{IDENT_RE}=(?P=arg)\.loaded;(?P=arg)\.loaded=!0;'
         rf'(?P=arg)\.flagOverrideSync\.retry\(\);[^}}]+\.setState\((?P=res)\))'
         rf'(?P<gna_tail>\}}\}}finally\{{{IDENT_RE}\(\)\}}\}})'
         rf'(?P<hna_head>function\s+{IDENT_RE}\((?P<harg>{IDENT_RE})\)\{{'
@@ -861,19 +875,22 @@ def _fix_spurious_signout_on_resume(content):
         return content, False
 
     pat = re.compile(
-        rf'async function\s+(?P<fn>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE})=0\)\{{'
-        rf'var\s+(?P<c>{IDENT_RE})={IDENT_RE},(?P<d>{IDENT_RE})={IDENT_RE};try\{{if\(!(?P=a)\.isLoggingOut\)\{{'
+        rf'async function\s+(?P<fn>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE})=0(?:,(?P<opt_c>{IDENT_RE}))?\)\{{'
+        rf'var\s+(?P<c>{IDENT_RE})={IDENT_RE},(?P<d>{IDENT_RE})={IDENT_RE};try\{{if\((?:!(?P=a)\.isDisposed&&)?!(?P=a)\.isLoggingOut\)\{{'
         rf'var\s+(?P<f>{IDENT_RE})=(?P=a)\.sessionTracker\.id,'
         rf'(?P<g>{IDENT_RE})=(?P=a)\._authState\.state==="uninitialized";.*?'
-        rf'var\s+(?P<k>{IDENT_RE})=(?P=d)\(await\s+(?P=c)\((?P=a)\._lsClient\.hasAuthToken\(\{{\}},(?P=g)\)\)\);'
-        rf'if\(!(?P=a)\.isLoggingOut&&(?P=a)\.sessionTracker\.id===(?P=f)\)\{{'
-        rf'var\s+(?P<l>{IDENT_RE})=(?P=a)\._authState\.state;.*?'
-        rf'var\s+(?P<n>{IDENT_RE})=\s*{IDENT_RE}\.authResult;if\((?P=n)\?\.hasValidAuth\)\{{.*?\}}'
+        rf'(?:var\s+(?P<k>{IDENT_RE})=(?P=d)\(await\s+(?P=c)\((?P=a)\._lsClient\.hasAuthToken\(\{{\}},(?P=g)\)\)\);'
+        rf'if\(!(?P=a)\.isLoggingOut&&(?P=a)\.sessionTracker\.id===(?P=f)\)\{{|'
+        rf'if\(!(?P=opt_c)&&\((?P=opt_c)=(?P=d)\(await\s+(?P=c)\((?P=a)\._lsClient\.hasAuthToken\(\{{\}},(?P=g)\)\)\),'
+        rf'{IDENT_RE}\((?P=a),(?P=opt_c)\),{IDENT_RE}\((?P=a),(?P=f)\)\)\)return;.*?'
+        rf'if\(!{IDENT_RE}\((?P=a),(?P=f)\)\)\{{'
+        rf')'
+        rf'var\s+(?P<l>{IDENT_RE})=(?P=a)\._authState\.state(?:;.*?var\s+|,\s*)(?P<n>{IDENT_RE})=\s*{IDENT_RE}\.authResult;if\((?P=n)\?\.hasValidAuth\)\{{.*?\}}'
         rf'(?P<else_part>else\s+(?P<cond>(?P=n)&&!(?P=n)\.hasValidAuth&&(?P=n)\.failureDetails\?\.case==="generalError"'
-        rf'&&(?P=n)\.uiMessage&&{IDENT_RE}\((?P=n)\.uiMessage\)&&\((?P=l)==="signedIn"\|\|(?P=l)==="uninitialized"'
-        rf'&&(?P=k)\.hasToken&&\(!(?P=k)\.isGcpTos\|\|(?P=k)\.projectId\)\))\?'
-        rf'\((?P<br1>(?P=l)==="uninitialized"&&{IDENT_RE}\((?P=a),(?P=k)\),(?P=a)\.recordError\((?P<yg>{IDENT_RE})\.AUTH_STATUS_VALIDATION_FAILED,(?P=n)\?\.uiMessage\))\):'
-        rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),\s*(?P=n),\s*(?P=k),\s*(?P=g)\)\)\)))',
+        rf'&&(?P=n)\.uiMessage&&{IDENT_RE}\((?P=n)\.uiMessage\)&&\((?P=l)==="signedIn"\|\|(?:(?P=l)==="licensePicker"&&(?P=a)\.activePlanSelections>0\|\|)?(?:!(?P=a)\.disableOfflineSessionRestore&&)?(?P=l)===\s*"uninitialized"'
+        rf'&&(?P<tok>{IDENT_RE})\.hasToken&&(?:!(?P=tok)\.hasUncommittedCandidate&&)?\(!(?P=tok)\.isGcpTos\|\|(?P=tok)\.projectId\)\))\?'
+        rf'\((?P<br1>(?P=l)==="uninitialized"&&{IDENT_RE}\((?P=a),(?P=tok)\),(?P=a)\.recordError\((?P<yg>{IDENT_RE})\.AUTH_STATUS_VALIDATION_FAILED,(?P=n)\?\.uiMessage\))\):'
+        rf'(?P<fallback>(?P=d)\(await\s+(?P=c)\((?P<jmb>{IDENT_RE})\((?P=a),\s*(?P=n),\s*(?P=tok),\s*(?P=g)\)\)\)))',
         re.DOTALL,
     )
     matches = _find_in_windows(content, '.AUTH_STATUS_VALIDATION_FAILED,', pat, 2500, 500)
@@ -924,7 +941,7 @@ def _hoist_pr_markdown_styles(content):
     disp_m = disp_matches[0]
 
     comp = disp_m.group(1)
-    comp_re = re.compile(rf'var\s+{re.escape(comp)}=({IDENT_RE})\.memo\(')
+    comp_re = re.compile(rf'(?:var\s+|,){re.escape(comp)}=({IDENT_RE})\.memo\(')
     comp_matches = list(comp_re.finditer(content, max(0, disp_m.start() - 20000), disp_m.start()))
     if len(comp_matches) != 1:
         print(
@@ -938,7 +955,7 @@ def _hoist_pr_markdown_styles(content):
     style_prefix = f'{react_id}.createElement("style",null,'
     style_start = content.find(style_prefix, cm.start(), disp_m.start())
     if style_start == -1:
-        print("[web-patch] WARNING: CustomMarkdown <style> element not found; skipping.", file=sys.stderr)
+        print("[web-patch] CustomMarkdown has no inline <style> tag (upstream already removed); skipping.")
         return content, False
 
     pos = style_start + len(style_prefix)
@@ -1125,18 +1142,19 @@ def _optimize_pagination_and_scroll_anchor(content):
         rf'(?P<eff>var\s+(?P<E>{IDENT_RE})=\(\)=>\{{var\s+(?P<H>{IDENT_RE})=(?P=m)\.current;if\((?P=H)\)\{{'
         rf'var\s+(?P<J>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\),'
         rf'(?P<L>{IDENT_RE})=(?P=I)-(?P=J)<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?P=I)<(?P<r>{IDENT_RE})\.current&&(?P=J)>=(?P=I)-1,'
-        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\),(?P<P>{IDENT_RE})=(?P=I)-(?P=r)\.current;'
-        rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&(?P=P)>0&&(?P=N)<=(?P=P)\+1;var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
-        rf'(?P=N)<0&&!(?P=M)&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
+        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=(?P=I)-(?P=r)\.current;'
+        rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&\s*(?P=P)>0&&(?P=N)<=(?P=P)\+1(?:.*?);var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
+        rf'.*?(?P=N)<0&&!(?P=M)(?:&&![A-Za-z0-9_$]+)?&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
         rf'(?P=L)&&!(?P=y)\.current&&!(?P=P)&&\((?P=p)\.current=!0\);(?P=Q)!==(?P=p)\.current&&\((?P=z)\(\),(?P<w>{IDENT_RE})\.current\?\.\((?P=p)\.current\)\);'
-        rf'(?P<C>{IDENT_RE})\((?P=J)\);(?P=q)\.current=(?P=J);(?P=r)\.current=(?P=I)\}}\}};'
-        rf'(?P<D>{IDENT_RE})\.addEventListener\("scroll",(?P=E),\{{passive:!0\}}\);return\(\)=>\{{(?P=D)\.removeEventListener\("scroll",(?P=E)\)\}}\}})',
+        rf'(?:![A-Za-z0-9_$]+\|\|(?P=L)\|\|(?P=y)\.current\|\|\({IDENT_RE}\(!0\),(?P=J)=(?P=H)\.scrollTop\);)?'
+        rf'(?P<C>{IDENT_RE})\((?P=J)\);(?:(?P<S>{IDENT_RE})\((?P=J)\);)?(?P=q)\.current=(?P=J);(?P=r)\.current=(?P=I)\}}\}};'
+        rf'(?P<D>{IDENT_RE})\.addEventListener\("scroll",(?P=E),\{{passive:!0\}}\);return\(\)=>\{{(?P=D)\.removeEventListener\("scroll",(?P=E)\)(?:;(?P<Z>{IDENT_RE})\(\))?\}}\}})',
         re.DOTALL,
     )
 
     ceb_matches = list(ceb_re.finditer(ceb_win))
     cq_win_start = max(0, cq_anchor - 500)
-    cq_win_end = min(len(patched), cq_anchor + 2200)
+    cq_win_end = min(len(patched), cq_anchor + 2800)
     cq_matches = list(cq_re.finditer(patched[cq_win_start:cq_win_end]))
     if len(ceb_matches) != 1 or len(cq_matches) != 1:
         print(
@@ -1168,7 +1186,7 @@ def _optimize_pagination_and_scroll_anchor(content):
     # The helper itself mentions overflowAnchor, so resume the search past it.
     cq_anchor2 = patched.find("overflowAnchor=", insert_at + len(helper))
     cq_win_start2 = max(0, cq_anchor2 - 500)
-    cq_win_end2 = min(len(patched), cq_anchor2 + 2200)
+    cq_win_end2 = min(len(patched), cq_anchor2 + 2800)
     qm = cq_re.search(patched, cq_win_start2, cq_win_end2)
     if not qm:
         print("[web-patch] WARNING: cQ re-match failed after cEb patch; skipping cQ.", file=sys.stderr)
@@ -1196,6 +1214,8 @@ def _optimize_pagination_and_scroll_anchor(content):
     bq = qm.group("bq")
     w = qm.group("w")
     C = qm.group("C")
+    S_cb = qm.group("S")
+    Z_fn = qm.group("Z")
     D = qm.group("D")
 
     z_new = qm.group("z_block").replace(
@@ -1203,21 +1223,30 @@ def _optimize_pagination_and_scroll_anchor(content):
         f'({p}.current&&!{y}.current)||_agRestoreAnchor.has({zd})?"none":"auto"',
         1,
     )
-    eff_new = (
-        f'_agAnchorSync.set({D},{z});var _rf=0,'
-        f'{E}=()=>{{var {H}={m_ref}.current;if({H}){{'
-        f'var {J}={H}.scrollTop,{I}=Math.max(0,{H}.scrollHeight-{H}.clientHeight),'
-        f'{L}={I}-{J}<={thr},{M}={I}<{r}.current&&{J}>={I}-1,'
-        f'{N}={J}-{q}.current,{O}={beb}({H})||_agRestoreAnchor.has({H}),{P}={I}-{r}.current;'
-        f'{P}={O}||{N}>0&&{P}>0&&{N}<={P}+1;var {Q}={p}.current;'
-        f'{N}<0&&!{M}&&!{O}?({p}.current=!1,{bq}.delete({H})):{N}>0&&'
-        f'{L}&&!{y}.current&&!{P}&&({p}.current=!0);{Q}!=={p}.current&&({z}(),{w}.current?.({p}.current));'
-        f'if({p}.current){C}({J});else if(!_rf)_rf=requestAnimationFrame(()=>{{_rf=0;var _h={m_ref}.current;_h&&{C}(_h.scrollTop)}});'
-        f'{q}.current={J};{r}.current={I}}}}};'
-        f'{D}.addEventListener("scroll",{E},{{passive:!0}});'
-        f'return()=>{{{D}.removeEventListener("scroll",{E});_rf&&cancelAnimationFrame(_rf);'
-        f'_agAnchorSync.get({D})==={z}&&_agAnchorSync.delete({D})}}}}'
+    eff_body = qm.group("eff")
+    eff_body_new = eff_body.replace(
+        f'var {E}=()=>{{',
+        f'_agAnchorSync.set({D},{z});var _rf=0,{E}=()=>{{',
+        1,
+    ).replace(
+        f'{O}={beb}({H})',
+        f'{O}={beb}({H})||_agRestoreAnchor.has({H})',
+        1,
     )
+    old_cb_calls = f'{C}({J});' + (f'{S_cb}({J});' if S_cb else '')
+    new_cb_calls = (
+        f'if({p}.current){{{old_cb_calls}}}else if(!_rf)_rf=requestAnimationFrame(()=>{{_rf=0;var _h={m_ref}.current;if(_h){{{C}(_h.scrollTop);'
+        + (f'{S_cb}(_h.scrollTop);' if S_cb else '')
+        + f'}}}});'
+    )
+    eff_body_new = eff_body_new.replace(old_cb_calls, new_cb_calls, 1)
+    old_cleanup = f'{D}.removeEventListener("scroll",{E})' + (f';{Z_fn}()' if Z_fn else '')
+    new_cleanup = (
+        f'{D}.removeEventListener("scroll",{E});'
+        + (f'{Z_fn}();' if Z_fn else '')
+        + f'_rf&&cancelAnimationFrame(_rf);_agAnchorSync.get({D})==={z}&&_agAnchorSync.delete({D})'
+    )
+    eff_new = eff_body_new.replace(old_cleanup, new_cleanup, 1)
     patched = (
         patched[: qm.start("z_block")]
         + z_new
@@ -1389,7 +1418,7 @@ def _inject_quota_telemetry(content):
 
     # 3. Hook trajectory error card useEffect near cortex_error-
     jlc_re = re.compile(
-        rf"({IDENT_RE})=({IDENT_RE})\?jLc\(\{{errorDetails:\2,userStatus:({IDENT_RE}),.*?"
+        rf"({IDENT_RE})=({IDENT_RE})\?{IDENT_RE}\(\{{errorDetails:\2,userStatus:({IDENT_RE}),.*?"
         rf"({IDENT_RE})\.useEffect\(\(\)=>\{{\1\?\.kind===\"tosViolation\"&&({IDENT_RE})\?\.checkCurrentAuthStatus\?\.\(\)\}},"
         rf"\[\1\?\.kind,\5,({IDENT_RE}),({IDENT_RE})\]\)",
         re.DOTALL,
@@ -1536,15 +1565,15 @@ def _inject_store_lru_caches(content):
 
     # 2. Inline style parser Map (Lma) LRU cap at 256 entries
     lma_re = re.compile(
-        rf'const\s+(?P<lma>{IDENT_RE})=new\s+Map;(?P<mid>.*?)if\((?P<d>{IDENT_RE})\)return\s+(?P=d);(?P<body>.*?)'
+        rf'(?P<decl>const\s+|var\s+|,)(?P<lma>{IDENT_RE})=new\s+Map;(?P<mid>.*?)if\((?P<d>{IDENT_RE})\)return\s+(?P=d);(?P<body>.*?)'
         rf'(?P=lma)\.set\((?P<c>{IDENT_RE}),(?P=d)\);return\s+(?P=d)'
     )
     lma_matches = _find_in_windows(patched, r'\0no-color', lma_re, 180, 320)
     if len(lma_matches) == 1:
         lm = lma_matches[0]
-        lma, mid, d, body, c = lm.group("lma"), lm.group("mid"), lm.group("d"), lm.group("body"), lm.group("c")
+        decl, lma, mid, d, body, c = lm.group("decl"), lm.group("lma"), lm.group("mid"), lm.group("d"), lm.group("body"), lm.group("c")
         lma_repl = (
-            f'const {lma}=new Map;{mid}'
+            f'{decl}{lma}=new Map;{mid}'
             f'if({d})return {lma}.delete({c}),{lma}.set({c},{d}),{d};{body}'
             f'if({lma}.size>=256){{var _ok={lma}.keys().next().value;_ok!==void 0&&{lma}.delete(_ok)}}'
             f'{lma}.set({c},{d});return {d}'

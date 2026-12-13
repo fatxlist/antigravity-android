@@ -129,6 +129,23 @@ class TestDynamicPatches(unittest.TestCase):
         self.assertTrue(ok_r, info_r)
         self.assertEqual(info_r["status"], "already_patched")
 
+    def test_05_sigill_crashpad_scheduled_w8(self):
+        # Crashpad with mov w8,#134 separated from mov w0,#4 by an intervening nop
+        cp_raw = struct.pack("<IIIIII", 0x528010C8, 0xD503201F, 0x52800080, 0x3D802E60, 0xD4000001, 0xB140041F)
+        buf = bytearray(b"\x00" * 256)
+        buf[0x10:0x10 + len(sigill_handler.TARGET_GO)] = sigill_handler.TARGET_GO
+        buf[0x80:0x80 + len(cp_raw)] = cp_raw
+
+        ok, info = sigill_handler.apply(buf, allow_missing=False)
+        self.assertTrue(ok, info)
+        self.assertEqual(info["status"], "patched")
+        self.assertEqual(struct.unpack_from("<I", buf, 0x88)[0], 0x52800000)
+        self.assertEqual(struct.unpack_from("<I", buf, 0x90)[0], 0xAA1F03E0)
+
+        ok_v, info_v = sigill_handler.apply(buf, verify=True, allow_missing=False)
+        self.assertTrue(ok_v, info_v)
+        self.assertEqual(info_v["status"], "verified")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,41 +20,43 @@ TARGET = TARGET_GO
 REPLACEMENT = REPL_GO
 EXPECTED_COUNT = 2
 
-_CRASHPAD_RAW_PREFIX = bytes.fromhex("c810805280008052")
-_CRASHPAD_PAT_PREFIX = bytes.fromhex("c810805200008052")
+_CRASHPAD_MOV_W0_4 = bytes.fromhex("80008052")
+_CRASHPAD_MOV_W0_0 = bytes.fromhex("00008052")
+_INSN_MOV_W8_134 = 0x528010C8
 _INSN_MOV_W0_0 = 0x52800000
 _INSN_SVC_0 = 0xD4000001
 _INSN_MOV_X0_XZR = 0xAA1F03E0
-_INSN_CMN_X0_1000 = 0xB140041F
+
+
+def _has_rt_sigaction_w8(data: bytearray, pos: int, lookback: int = 24) -> bool:
+    """Return True if mov w8, #134 precedes pos within lookback bytes."""
+    start = max(0, pos - lookback)
+    for off in range(start, pos, 4):
+        if struct.unpack_from("<I", data, off)[0] == _INSN_MOV_W8_134:
+            return True
+    return False
 
 
 def _scan_crashpad(data: bytearray) -> Tuple[List[int], List[int]]:
-    """Locate raw and patched Crashpad SIGILL rt_sigaction sites regardless of str q0 base/offset."""
+    """Locate raw and patched Crashpad SIGILL rt_sigaction sites regardless of instruction scheduling or str q0 offset."""
     cp_raw: List[int] = []
     cp_pat: List[int] = []
-    limit = len(data) - 20
+    limit = len(data) - 12
 
-    pos = 0
-    while True:
-        pos = data.find(_CRASHPAD_RAW_PREFIX, pos)
-        if pos < 0 or pos > limit:
-            break
-        if pos % 4 == 0:
-            _, _, insn2, insn3, insn4 = struct.unpack_from("<IIIII", data, pos)
-            if (insn2 & 0xFFC0001F) == 0x3D800000 and insn3 == _INSN_SVC_0 and insn4 == _INSN_CMN_X0_1000:
-                cp_raw.append(pos)
-        pos += 4
-
-    pos = 0
-    while True:
-        pos = data.find(_CRASHPAD_PAT_PREFIX, pos)
-        if pos < 0 or pos > limit:
-            break
-        if pos % 4 == 0:
-            _, _, insn2, insn3, insn4 = struct.unpack_from("<IIIII", data, pos)
-            if (insn2 & 0xFFC0001F) == 0x3D800000 and insn3 == _INSN_MOV_X0_XZR and insn4 == _INSN_CMN_X0_1000:
-                cp_pat.append(pos)
-        pos += 4
+    for needle, target_insn2, out_list in (
+        (_CRASHPAD_MOV_W0_4, _INSN_SVC_0, cp_raw),
+        (_CRASHPAD_MOV_W0_0, _INSN_MOV_X0_XZR, cp_pat),
+    ):
+        pos = 0
+        while True:
+            pos = data.find(needle, pos)
+            if pos < 0 or pos > limit:
+                break
+            if pos % 4 == 0:
+                _, insn1, insn2 = struct.unpack_from("<III", data, pos)
+                if (insn1 & 0xFFC0001F) == 0x3D800000 and insn2 == target_insn2 and _has_rt_sigaction_w8(data, pos):
+                    out_list.append(pos)
+            pos += 4
 
     return cp_raw, cp_pat
 
@@ -103,8 +105,8 @@ def apply(data: bytearray, verify: bool = False, dry_run: bool = False, allow_mi
         for off in go_raw:
             data[off:off + len(REPL_GO)] = REPL_GO
         for off in cp_raw:
-            struct.pack_into("<I", data, off + 4, _INSN_MOV_W0_0)
-            struct.pack_into("<I", data, off + 12, _INSN_MOV_X0_XZR)
+            struct.pack_into("<I", data, off, _INSN_MOV_W0_0)
+            struct.pack_into("<I", data, off + 8, _INSN_MOV_X0_XZR)
         info["status"] = "patched"
     else:
         info["status"] = "dry_run"
