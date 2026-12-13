@@ -28,6 +28,7 @@ from .executor import (
     RUNNING_JOBS,
     RUNNING_LOCK,
 )
+from .memory_store import MemoryStore
 
 __all__ = [
     "matches_cron",
@@ -45,6 +46,7 @@ __all__ = [
     "resolve_model_config",
     "load_tasks",
     "save_tasks",
+    "MemoryStore",
     "CONFIG_DIR",
     "TASKS_FILE",
     "LOG_FILE",

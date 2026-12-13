@@ -15,7 +15,7 @@
   - Linux Userspace Prefix (`$PREFIX`): `$HOME/usr`.
   - Binary Directory: `$PREFIX/bin`.
   - Runtime Internals: `$HOME/runtime/bin`.
-  - Core & Gateway State: `$HOME/logs/core.state.json`, `$HOME/logs/gateway.port`, and `$HOME/logs/gateway.token`.
+  - Core & Gateway State: `$HOME/logs/core.state.json` and `$HOME/logs/gateway.port`.
   - External / Shared Storage: `/storage/emulated/0` (Projects typically reside in `/storage/emulated/0/Documents/`).
   - AI State, Global MCP Config & Skills: `$HOME/.gemini/config/mcp_config.json`, `$HOME/.gemini/config/skills/`, `$HOME/.gemini/config/AGENTS.md`.
   - Conversation Brain & Artifacts: `$HOME/.gemini/antigravity-app/brain/<conversation-id>/`.
@@ -59,6 +59,8 @@ Antigravity automatically seeds two zero-dependency stdio MCP servers into `$HOM
 2. **`android-device` (`$HOME/runtime/bin/agy-mcp-android` -> `$PREFIX/bin/agy-mcp-android`)**:
    - Communicates with `SystemGatewayServer` (`127.0.0.1:<port>`, port in `$HOME/logs/gateway.port`, default `45160`), Shizuku (`rish`), and `agy-daemon`:
 
+- **Cross-App Phone Agent (`AgyAccessibilityService` & `AgyNotificationListenerService`):** `android_agent_status` (checks Accessibility/Notification/Assistant permissions, opens Android Settings, or triggers 1-tap `request_permissions`), `android_ui_tree` (live semantic UI tree across apps), `android_ui_act` (semantic `click`/`set_text`/`scroll` + coordinate `tap`/`swipe` + global `back`/`home`/`recents`/`notifications`/`quick_settings`/`split_screen`), `android_screenshot` (fast Android 11+ Accessibility PNG capture), `android_apps` (`list`/`launch` installed apps by label or package), `android_intent` (deep links, `tel:`, `geo:`, intents & system settings), and `android_notifications` (`list`, persistent `history`, `vip_rules` wakeup filters, `open`, `dismiss`, `trigger_action`, and inline `RemoteInput` `reply`).
+- **Proactive Personal & Career Assistant (`PersonalAssistantHandler` & `MemoryStore`):** `android_memory` (SQLite FTS5 Second Brain in `$HOME/.gemini/memory/assistant.db` + `MEMORY_SNAPSHOT.md` for people, projects, commitments, preferences, and career wins), `android_device_calendar` (unified `CalendarContract` across Microsoft Outlook + Google + Samsung calendars), `android_contacts` (names, phones, emails, orgs/titles), `android_alarms` (silent Clock alarms/timers + Doze-proof `AlarmManager` exact AI wakeups), `android_location` (GPS/Network coordinates & Maps links), and `android_comms_history` (SMS & Call Log / missed calls).
 - **Device & Feedback:** `android_device_info` (battery, charging, network, memory, storage), `android_toast`, `android_vibrate`, `android_torch`.
 - **Clipboard:** `android_clipboard_get`, `android_clipboard_set`.
 - **Notifications, Interactive Approvals & Subagent Progress:** `android_notify` (supports progress bars, `agy_tasks`/`agy_alerts`/`agy_subagents` channels, and `approval: true` preset with **Approve**, **Deny**, and **Deny w/ Comment** inline `RemoteInput` reply), `android_wait_approval` (returns `decision` + inline `comment`), and `android_subagent_notify` (low-buzz progress notifications with one-tap **Cancel** wired to ConnectRPC `CancelCascadeInvocation`).
@@ -67,8 +69,11 @@ Antigravity automatically seeds two zero-dependency stdio MCP servers into `$HOM
 - **Mobile Browser Automation:** `android_browser_automate` (isolated offscreen WebView supporting `navigate`, `eval`, `click`, `type`, `get_text`, `screenshot`, `console_logs`, `close` — always call `close` when finished to release memory).
 - **Autonomous Scheduling:** `android_schedule_task` (`add`, `list`, `pause`, `resume`, `remove`, `run_now`, `status` on `agy-daemon`).
 
-### Bundled Skills
-Three curated skills are automatically seeded into `$HOME/.gemini/config/skills/` (and mirrored in `$PREFIX/etc/antigravity/skills/`):
+### Bundled Skills & Assistant Python Environment
+Six curated skills are automatically seeded into `$HOME/.gemini/config/skills/` (and mirrored in `$PREFIX/etc/antigravity/skills/`):
+- **`executive-assistant`**: Proactive Chief-of-Staff workflows (Morning Briefings, Pre-Meeting Dossiers, unified Outlook/Google/Samsung calendar checks, VIP wakeup rules, and `android_memory` Second Brain discipline).
+- **`career-edtech-copilot`**: Document/PDF/OCR/Excel analytics (`$HOME/.gemini/assistant-venv/bin/python` with `pypdf`, `python-docx`, `openpyxl`, `python-pptx`, plus `poppler` and `tesseract`), school/EdTech ops, and Career Wins ("Brag Sheet") tracking.
+- **`android-phone-agent`**: Cross-app Android UI automation (`Perceive -> Act -> Verify` via `android_ui_tree`, `android_ui_act`, `android_screenshot`, `android_apps`, `android_intent`, `android_notifications`).
 - **`android-device`**: Device telemetry, clipboard, interactive Approve/Reject notifications, torch/haptics, Shizuku `rish` workflows, and `SystemGatewayServer`.
 - **`android-browser`**: Headless mobile browser automation (`android_browser_automate`) for scraping, UI verification, screenshots, and localhost live preview.
 - **`android-daemon`**: Autonomous background AI task scheduling, watchers, and ConnectRPC execution.

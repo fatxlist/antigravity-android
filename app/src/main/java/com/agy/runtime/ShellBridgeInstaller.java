@@ -222,6 +222,7 @@ public final class ShellBridgeInstaller {
                             || "agy-mcp-browser".equals(name)
                             || "agy-mcp-github".equals(name)
                             || "agy-plugin-exec".equals(name)
+                            || "agy-grant-all".equals(name)
                             || "python3".equals(name)
                             || "python".equals(name)
                             || isOpenUrlShim(name)) {
@@ -542,7 +543,7 @@ public final class ShellBridgeInstaller {
      * and across in-place upgrades without inheriting incompatible {@code LD_*} vars.
      */
     private static void writeMcpAndPythonBridges(File bin, File prefix, File filesDir, String appId) {
-        String[] tools = {"agy-mcp-android", "agy-mcp-browser", "agy-mcp-github", "agy-plugin-exec", "python3", "python"};
+        String[] tools = {"agy-mcp-android", "agy-mcp-browser", "agy-mcp-github", "agy-plugin-exec", "agy-grant-all", "python3", "python"};
         for (String t : tools) {
             if (!trySymlinkToNativeAgy(bin, t)) {
                 String fallback = "python".equals(t) ? "python3" : null;

@@ -315,11 +315,43 @@ class TestMcpAndroidServer(unittest.TestCase):
             "android_shizuku_exec",
             "android_browser_automate",
             "android_schedule_task",
+            "android_agent_status",
+            "android_ui_tree",
+            "android_ui_act",
+            "android_screenshot",
+            "android_apps",
+            "android_intent",
+            "android_notifications",
+            "android_contacts",
+            "android_device_calendar",
+            "android_alarms",
+            "android_location",
+            "android_comms_history",
+            "android_memory",
+            "android_media",
         }
         self.assertEqual(names, expected_tools)
         for t in tools:
             self.assertEqual(t["inputSchema"]["type"], "object")
             self.assertIn("properties", t["inputSchema"])
+
+        # 4b. android_memory (FTS5 MemoryStore)
+        mem_set, is_err = self._call_tool(301, "android_memory", {
+            "action": "upsert",
+            "key": "pref_lang",
+            "title": "Language preference",
+            "content": "Prefer concise Russian summaries",
+            "category": "preference",
+        })
+        self.assertFalse(is_err)
+        self.assertTrue(mem_set.get("ok"))
+        mem_search, is_err = self._call_tool(302, "android_memory", {
+            "action": "search",
+            "query": "Russian",
+        })
+        self.assertFalse(is_err)
+        self.assertTrue(mem_search.get("ok"))
+        self.assertTrue(any("Russian" in str(m) for m in mem_search.get("memories", [])))
 
         # 5. android_device_info
         data, is_err = self._call_tool(4, "android_device_info")
