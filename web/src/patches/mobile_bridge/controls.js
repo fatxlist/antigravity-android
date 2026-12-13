@@ -816,6 +816,9 @@ function shouldScanMutationsForSettings(mutations) {
 
 function tryInjectSettingsSection() {
   if (!doc || !doc.body) return false;
+  if (global.__AG_ANDROID_SETTINGS_TAB__ || doc.getElementById('agy-settings-nav-btn')) {
+    return false;
+  }
   var existing = doc.getElementById('ag-mb-settings-section');
   if (existing && existing.isConnected) {
     syncDrawerState();
@@ -852,6 +855,11 @@ function tryInjectSettingsSection() {
 function scheduleSettingsScan(mutations) {
   if (typeof handleDesktopMutationErgonomics === 'function') {
     handleDesktopMutationErgonomics(mutations);
+  }
+  if (global.__AG_ANDROID_SETTINGS_TAB__ || (doc && doc.getElementById('agy-settings-nav-btn'))) {
+    var dupSec = doc && doc.getElementById('ag-mb-settings-section');
+    if (dupSec && dupSec.parentNode) dupSec.parentNode.removeChild(dupSec);
+    return;
   }
   var existing = doc && doc.getElementById('ag-mb-settings-section');
   if (existing && existing.isConnected) return;

@@ -77,6 +77,8 @@ public class MainActivity extends Activity
     public static final int REQUEST_DIR_CHOOSER = ActivityResultCoordinator.REQUEST_DIR_CHOOSER;
     public static final int REQUEST_BACKUP_EXPORT = ActivityResultCoordinator.REQUEST_BACKUP_EXPORT;
     public static final int REQUEST_BACKUP_IMPORT = ActivityResultCoordinator.REQUEST_BACKUP_IMPORT;
+    private static final int REQUEST_CHAT_IMPORT_FOLDER = 2201;
+    private static final int REQUEST_CHAT_IMPORT_FILE = 2202;
     private static final String PREF_ASKED_NOTIFICATIONS = "asked_post_notifications";
     private static final long SPLASH_TIMEOUT_MS = 60000;
     private static final long UI_PROCESS_EXIT_DELAY_MS = 400L;
@@ -750,6 +752,7 @@ public class MainActivity extends Activity
                 handler.removeCallbacks(splashDeadlineTask);
                 if (webViewHost != null) {
                     webViewHost.cancelPendingPermissions();
+                    webViewHost.destroy();
                     WebView old = webViewHost.getWebView();
                     if (old != null) {
                         if (contentColumn != null) {
@@ -1058,6 +1061,7 @@ public class MainActivity extends Activity
         }
         if (webViewHost != null) {
             webViewHost.cancelPendingPermissions();
+            webViewHost.destroy();
             AppLifecycle.ensureResumed(webViewHost.getWebView());
             destroyWebViewInstance(webViewHost.getWebView());
         }
@@ -1381,9 +1385,94 @@ public class MainActivity extends Activity
         }
     }
 
+    public void importChatsFromFolder() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_CHAT_IMPORT_FOLDER);
+        } catch (Throwable t) {
+            deliverChatTransferResult("{\"ok\":false,\"error\":\"Unable to open folder picker.\"}");
+        }
+    }
+
+    public void importChatsFromFile() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            startActivityForResult(intent, REQUEST_CHAT_IMPORT_FILE);
+        } catch (Throwable t) {
+            deliverChatTransferResult("{\"ok\":false,\"error\":\"Unable to open file picker.\"}");
+        }
+    }
+
+    public void exportChatsBackup() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = com.agy.util.ChatTransferManager.exportToZip(MainActivity.this);
+                deliverChatTransferResult(json);
+            }
+        }, "ChatExport").start();
+    }
+
+    public void syncFromTermuxShared() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String json = com.agy.util.ChatTransferManager.autoSyncFromTermuxBridge(MainActivity.this);
+                deliverChatTransferResult(json);
+            }
+        }, "ChatSync").start();
+    }
+
+    private void deliverChatTransferResult(final String json) {
+        final String safeJson = (json == null || json.isEmpty()) ? "{\"ok\":false,\"error\":\"Empty result\"}" : json;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
+                if (wv != null) {
+                    wv.evaluateJavascript(
+                            "window.__onChatTransferDone && window.__onChatTransferDone(" + safeJson + ");",
+                            null);
+                }
+            }
+        });
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CHAT_IMPORT_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri treeUri = data.getData();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        String folderPath = com.agy.util.DocumentsContractHelper.resolveTreeUriToPath(MainActivity.this, treeUri);
+                        String json = (folderPath != null && !folderPath.isEmpty())
+                                ? com.agy.util.ChatTransferManager.importFromFolder(MainActivity.this, new java.io.File(folderPath))
+                                : "{\"ok\":false,\"error\":\"Unable to resolve selected folder path.\"}";
+                        deliverChatTransferResult(json);
+                    }
+                }, "ChatImportFolder").start();
+            }
+            return;
+        }
+        if (requestCode == REQUEST_CHAT_IMPORT_FILE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri fileUri = data.getData();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        String json = com.agy.util.ChatTransferManager.importFromUri(MainActivity.this, fileUri);
+                        deliverChatTransferResult(json);
+                    }
+                }, "ChatImportFile").start();
+            }
+            return;
+        }
         if (voiceDictation != null && voiceDictation.handleActivityResult(requestCode, resultCode, data)) {
             return;
         }

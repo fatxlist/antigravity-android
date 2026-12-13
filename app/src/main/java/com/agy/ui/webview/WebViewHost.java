@@ -30,6 +30,7 @@ public final class WebViewHost {
     private final OAuthManager oauth;
     private final AndroidBridge bridge;
     private final WebView webView;
+    private final NativeHttpBridge nativeHttpBridge;
     private final AgyWebChromeClient chromeClient;
     private final LocalAssetServer assetServer = new LocalAssetServer();
     private Listener listener;
@@ -42,6 +43,8 @@ public final class WebViewHost {
         this.oauth = oauth;
         this.bridge = bridge;
         this.webView = WebViewFactory.create(context, bridge, theme);
+        this.nativeHttpBridge = new NativeHttpBridge(webView, bridge.getBlobBridgeToken());
+        this.webView.addJavascriptInterface(nativeHttpBridge, "AgyNativeHttp");
         this.chromeClient = new AgyWebChromeClient(
                 context, bridge, new PopupWindowHandler(context, oauth),
                 fileChooserCallback, audioPermissionCallback);
@@ -161,5 +164,11 @@ public final class WebViewHost {
     /** Loads our asset UI with initial safe-area insets and extra-keys state pre-seeded. */
     public void loadApp(EdgeToEdge.InsetsRect initialInsets, boolean extraKeysVisible) {
         AppLoader.load(context, webView, theme, bridge, initialInsets, extraKeysVisible);
+    }
+
+    /** Must run before the owning activity destroys the WebView. */
+    public void destroy() {
+        nativeHttpBridge.shutdown();
+        webView.removeJavascriptInterface("AgyNativeHttp");
     }
 }

@@ -178,7 +178,7 @@
     }
     if (pendingTriggers.customProvider) {
       var bodyText = doc.body && doc.body.textContent;
-      if (bodyText && bodyText.indexOf('View Usage') !== -1) {
+      if (doc.querySelector('[data-testid="model-selector-panel"]') || (bodyText && bodyText.indexOf('View Usage') !== -1)) {
         pendingTriggers.customProvider = false;
         lazy.load('patches/custom_provider.js').catch(function () {});
       }

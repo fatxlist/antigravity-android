@@ -2900,3 +2900,85 @@ function createMockDom() {
 
   console.log('test lazy loader & compact layout: OK');
 }
+
+// ---------------------------------------------------------------------------
+// 18. Android Settings tab (M4) & Custom AI Provider + opencode.json (M5)
+// ---------------------------------------------------------------------------
+{
+  const { windowObj } = createMockDom();
+  const doc = windowObj.document;
+  doc.head = { appendChild() {} };
+  doc.documentElement.classList = { contains(c) { return c === 'dark'; }, add() {}, remove() {} };
+
+  const navBtns = [];
+  const navContainer = {
+    children: navBtns,
+    parentElement: null,
+    addEventListener() {},
+    querySelectorAll() { return navBtns; },
+    appendChild(el) { navBtns.push(el); el.parentElement = navContainer; }
+  };
+  const accountBtn = { textContent: 'Account', className: 'nav-btn', parentElement: navContainer };
+  const feedbackBtn = { textContent: 'Provide Feedback', className: 'nav-btn', parentElement: navContainer };
+  navBtns.push(accountBtn, feedbackBtn);
+  const nativeContent = { id: 'native-pane', style: {}, contains() { return false; } };
+  const wrapper = { children: [navContainer, nativeContent], appendChild() {}, parentElement: doc.body };
+  navContainer.parentElement = wrapper;
+  doc.body.appendChild = () => {};
+  doc.querySelectorAll = (sel) => (sel.includes('button') ? navBtns : []);
+
+  let compactState = true;
+  windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-m4';
+  windowObj.__agIsCompactLayout = () => compactState;
+  windowObj.__agSetCompactLayout = (v) => { compactState = !!v; return compactState; };
+  windowObj.Android = {
+    isDesktopMode: () => false,
+    getTextZoom: () => 100,
+    importChatsFromFolder(tok) { assert.equal(tok, 'tok-m4'); },
+    syncFromTermux(tok) { assert.equal(tok, 'tok-m4'); }
+  };
+  windowObj.__AG_DOM_HUB__ = { subscribe() { return () => {}; } };
+
+  const androidSettingsSrc = fs.readFileSync(path.join(GEN_DIR, 'patches', 'android_settings.js'), 'utf8');
+  vm.runInNewContext(androidSettingsSrc, windowObj);
+  assert.equal(windowObj.__AG_ANDROID_SETTINGS_TAB__, true);
+  assert.equal(navBtns.some((b) => b.id === 'agy-settings-nav-btn' && b.textContent === 'Android'), true, 'Android tab button must be injected');
+
+  // mobile_bridge must suppress duplicate #ag-mb-settings-section when __AG_ANDROID_SETTINGS_TAB__ is active
+  const mobileBridgeSrc = fs.readFileSync(path.join(GEN_DIR, 'patches', 'mobile_bridge.js'), 'utf8');
+  const wDup = createMockDom();
+  wDup.windowObj.__AG_ANDROID_SETTINGS_TAB__ = true;
+  wDup.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-mb';
+  wDup.windowObj.Android = {};
+  vm.runInNewContext(mobileBridgeSrc, wDup.windowObj);
+  assert.equal(wDup.windowObj.document.getElementById('ag-mb-settings-section'), null);
+
+  // custom_provider.js: lazy stub replacement, opencode.json import/export
+  const wCp = createMockDom();
+  wCp.windowObj.document.readyState = 'loading';
+  wCp.windowObj.document.addEventListener = () => {};
+  wCp.windowObj.document.head = { appendChild() {} };
+  wCp.windowObj.localStorage = (() => {
+    const m = {};
+    return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } };
+  })();
+  wCp.windowObj.__AG_ASSET_VERSION__ = 'v42';
+  wCp.windowObj.AgyCustomProvider = { __lazy: true };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'custom_provider.js'), 'utf8'), wCp.windowObj);
+  assert.equal(wCp.windowObj.AgyCustomProvider.__installed, true);
+
+  const imported = wCp.windowObj.AgyCustomProvider.importOpenCode(JSON.stringify({
+    provider: {
+      my_openrouter: {
+        name: 'My OpenRouter',
+        options: { baseURL: 'https://openrouter.ai/api/v1', apiKey: 'sk-test-123' },
+        models: { 'deepseek/deepseek-r1': { name: 'DeepSeek R1' } }
+      }
+    }
+  }));
+  assert.ok(imported.imported >= 1 || imported.providers >= 1 || wCp.windowObj.AgyCustomProvider.listProviders().length >= 1, 'importOpenCode must add provider');
+  const exported = JSON.parse(wCp.windowObj.AgyCustomProvider.exportOpenCode(false));
+  assert.ok(exported && exported.providers && Object.keys(exported.providers).length >= 1, 'exportOpenCode must output providers');
+
+  console.log('test android_settings & custom_provider: OK');
+}
