@@ -86,6 +86,22 @@ class SandboxPatchTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(out, missing_src)
 
+    def test_flips_conditional_default_v240(self):
+        v240_src = (
+            '/* Desktop Mode */\n'
+            'function W1a(a,b,c,d){switch(a){'
+            'case "use_global":return{sandboxMode:void 0};'
+            'case "request_review":return{sandboxMode:!1};'
+            'case "auto":return{sandboxMode:!0};'
+            'case "turbo":return{sandboxMode:!1};'
+            'default:return!d||c&&!b?{sandboxMode:!0}:{sandboxMode:!1}}}'
+        )
+        ok, out = _run_patch_main(v240_src)
+        self.assertTrue(ok)
+        self.assertIn('case "auto":return{sandboxMode:!1', out)
+        self.assertIn('default:return!d||c&&!b?{sandboxMode:!1', out)
+        self.assertNotIn('sandboxMode:!0', out)
+
 
 class PluginAuthRedirectPatchTest(unittest.TestCase):
     PLUGIN_AUTH_UNPATCHED = (

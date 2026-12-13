@@ -92,8 +92,38 @@ function computeDiffStats(original, modified) {
     return {additions: 0, deletions: M};
   }
 
-  // 3. Myers' Diff Algorithm O(ND) on the remaining window
-  // We only need the current diagonal frontier V, avoiding history allocation.
+  // 3. Myers' Diff Algorithm O(ND) on the remaining window, minus the lines
+  // only one side has (see sharedLineIndices): each of those is an edit.
+  const oldMid = originalLines.slice(start, mEnd + 1);
+  const newMid = modifiedLines.slice(start, nEnd + 1);
+  const shared = sharedLineIndices(oldMid, newMid);
+  // d is the total number of differences (additions + deletions)
+  // delta is the net change in line count (additions - deletions)
+  let d;
+  if (shared) {
+    const {oldKept, newKept} = shared;
+    d = (M - oldKept.length) + (N - newKept.length) +
+        editDistance(
+            oldKept.map((i) => oldMid[i]), newKept.map((j) => newMid[j]));
+  } else {
+    d = editDistance(oldMid, newMid);
+  }
+  const delta = N - M;
+  return {additions: (d + delta) / 2, deletions: (d - delta) / 2};
+}
+
+/**
+ * Myers' O(ND) edit distance (additions + deletions) between two arrays,
+ * keeping only the current diagonal frontier V, with no history.
+ *
+ * @param {string[]} oldArr
+ * @param {string[]} newArr
+ * @returns {number}
+ */
+function editDistance(oldArr, newArr) {
+  const M = oldArr.length;
+  const N = newArr.length;
+  if (M === 0 || N === 0) return M + N;
   const MAX = M + N;
   const V = new Int32Array(2 * MAX + 1);
   V[MAX + 1] = 0;
@@ -112,30 +142,96 @@ function computeDiffStats(original, modified) {
       let y = x - k;
 
       // Follow diagonals (matching lines)
-      while (
-        x < M &&
-        y < N &&
-        originalLines[start + x] === modifiedLines[start + y]
-      ) {
+      while (x < M && y < N && oldArr[x] === newArr[y]) {
         x++;
         y++;
       }
 
       V[index] = x;
 
-      // Check if we've reached the end of the trimmed window
       if (x >= M && y >= N) {
-        // d is the total number of differences (additions + deletions)
-        // delta is the net change in line count (additions - deletions)
-        const delta = N - M;
-        const additions = (d + delta) / 2;
-        const deletions = (d - delta) / 2;
-        return {additions, deletions};
+        return d;
       }
     }
   }
+  return MAX;
+}
 
-  return {additions: 0, deletions: 0};
+/**
+ * A line found on only one side can't be in any longest common subsequence,
+ * so dropping those lines before Myers keeps the edit script minimal while
+ * shrinking D, and with it Myers' O(D^2) time and O(D * (M + N)) history, to
+ * the differences among the shared lines. An edit that rewrites every line
+ * (D = M + N) goes from seconds and hundreds of MB to linear time.
+ *
+ * Returns the indices of the lines each side shares with the other, or null
+ * when every line is shared and there is nothing to drop.
+ *
+ * @param {string[]} oldArr
+ * @param {string[]} newArr
+ * @returns {?{oldKept: number[], newKept: number[]}}
+ */
+function sharedLineIndices(oldArr, newArr) {
+  const inOld = new Set(oldArr);
+  const inNew = new Set(newArr);
+  const oldKept = [];
+  for (let i = 0; i < oldArr.length; i++) {
+    if (inNew.has(oldArr[i])) oldKept.push(i);
+  }
+  const newKept = [];
+  for (let j = 0; j < newArr.length; j++) {
+    if (inOld.has(newArr[j])) newKept.push(j);
+  }
+  if (oldKept.length === oldArr.length && newKept.length === newArr.length) {
+    return null;
+  }
+  return {oldKept, newKept};
+}
+
+/**
+ * myersDiff over only the lines both sides share (see sharedLineIndices),
+ * mapped back to the full arrays: between two matched lines, the dropped and
+ * unmatched old lines are removed, then the new ones added.
+ *
+ * @param {string[]} oldArr
+ * @param {string[]} newArr
+ */
+function prunedMyersDiff(oldArr, newArr) {
+  const shared = sharedLineIndices(oldArr, newArr);
+  if (!shared) return myersDiff(oldArr, newArr);
+  const {oldKept, newKept} = shared;
+  // Either both sides share a line or neither does.
+  const keptDiff = oldKept.length === 0 ?
+      [] :
+      myersDiff(oldKept.map((i) => oldArr[i]), newKept.map((j) => newArr[j]));
+
+  const changes = [];
+  // The first old and new lines not yet in `changes`.
+  let x = 0;
+  let y = 0;
+  const pushEditsUpTo = (i, j) => {
+    if (i > x) changes.push({type: 'remove', startOld: x, count: i - x});
+    if (j > y) changes.push({type: 'add', startNew: y, count: j - y});
+  };
+  for (const change of keptDiff) {
+    if (change.type !== 'common') continue;
+    for (let c = 0; c < change.count; c++) {
+      const i = oldKept[change.startOld + c];
+      const j = newKept[change.startNew + c];
+      pushEditsUpTo(i, j);
+      const last = changes[changes.length - 1];
+      if (last && last.type === 'common' && last.startOld + last.count === i &&
+          last.startNew + last.count === j) {
+        last.count++;
+      } else {
+        changes.push({type: 'common', startOld: i, startNew: j, count: 1});
+      }
+      x = i + 1;
+      y = j + 1;
+    }
+  }
+  pushEditsUpTo(oldArr.length, newArr.length);
+  return changes;
 }
 
 function computeDiffArrays(oldArr, newArr, ignoreWhitespace) {
@@ -183,8 +279,8 @@ function computeDiffArrays(oldArr, newArr, ignoreWhitespace) {
         {value: oldArr.slice(start, start + M), count: M, removed: true});
   } else if (M > 0 && N > 0) {
     // Run Myers' on the trimmed middle
-    const middleDiff =
-        myersDiff(cmpOld.slice(start, mEnd + 1), cmpNew.slice(start, nEnd + 1));
+    const middleDiff = prunedMyersDiff(
+        cmpOld.slice(start, mEnd + 1), cmpNew.slice(start, nEnd + 1));
     // Map middleDiff indices back and add to result
     for (let i = 0; i < middleDiff.length; i++) {
       const change = middleDiff[i];
@@ -222,47 +318,19 @@ function computeDiffArrays(oldArr, newArr, ignoreWhitespace) {
 }
 
 function myersDiff(oldArr, newArr) {
-  const M0 = oldArr.length;
-  const N0 = newArr.length;
-  let prefix = 0;
-  while (prefix < M0 && prefix < N0 && oldArr[prefix] === newArr[prefix]) {
-    prefix++;
-  }
-  let suffix = 0;
-  while (
-    suffix < (M0 - prefix) &&
-    suffix < (N0 - prefix) &&
-    oldArr[M0 - 1 - suffix] === newArr[N0 - 1 - suffix]
-  ) {
-    suffix++;
-  }
-  const M = M0 - prefix - suffix;
-  const N = N0 - prefix - suffix;
-  if (M === 0 && N === 0) {
-    return prefix + suffix > 0 ? [{ type: 'common', startOld: 0, startNew: 0, count: prefix + suffix }] : [];
-  }
-  if (M === 0 || N === 0) {
-    const out = [];
-    if (prefix > 0) out.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
-    if (M > 0) out.push({ type: 'remove', startOld: prefix, count: M });
-    if (N > 0) out.push({ type: 'add', startNew: prefix, count: N });
-    if (suffix > 0) out.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
-    return out;
-  }
-
+  const M = oldArr.length;
+  const N = newArr.length;
   const MAX = M + N;
-  const MAX_DIFF_D = 4000;
-  const BASE = MAX + 1;
-  const V = new Int32Array(2 * MAX + 3);
+  const V = new Int32Array(2 * MAX + 1);
   const history = [];
 
-  V[BASE + 1] = 0;
+  V[MAX + 1] = 0;
 
-  for (let d = 0; d <= MAX && d <= MAX_DIFF_D; d++) {
-    history.push(V.slice(BASE - d - 1, BASE + d + 2));
+  for (let d = 0; d <= MAX; d++) {
+    history.push(new Int32Array(V));
 
     for (let k = -d; k <= d; k += 2) {
-      const index = k + BASE;
+      const index = k + MAX;
       let x;
       if (k === -d || (k !== d && V[index - 1] < V[index + 1])) {
         x = V[index + 1];
@@ -271,7 +339,7 @@ function myersDiff(oldArr, newArr) {
       }
       let y = x - k;
 
-      while (x < M && y < N && oldArr[prefix + x] === newArr[prefix + y]) {
+      while (x < M && y < N && oldArr[x] === newArr[y]) {
         x++;
         y++;
       }
@@ -279,34 +347,22 @@ function myersDiff(oldArr, newArr) {
       V[index] = x;
 
       if (x >= M && y >= N) {
-        const midChanges = backtrack(history, M, N, prefix);
-        const out = [];
-        if (prefix > 0) out.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
-        for (let i = 0; i < midChanges.length; i++) out.push(midChanges[i]);
-        if (suffix > 0) out.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
-        return groupReversedChanges(out);
+        return backtrack(history, M, N, MAX);
       }
     }
   }
-
-  const fallback = [];
-  if (prefix > 0) fallback.push({ type: 'common', startOld: 0, startNew: 0, count: prefix });
-  fallback.push({ type: 'remove', startOld: prefix, count: M });
-  fallback.push({ type: 'add', startNew: prefix, count: N });
-  if (suffix > 0) fallback.push({ type: 'common', startOld: M0 - suffix, startNew: N0 - suffix, count: suffix });
-  return fallback;
+  return [];
 }
 
-function backtrack(history, M, N, prefix) {
+function backtrack(history, M, N, MAX) {
   const changes = [];
   let x = M;
   let y = N;
 
   for (let d = history.length - 1; d >= 0; d--) {
     const V = history[d];
-    const offset = d + 1;
     const k = x - y;
-    const index = k + offset;
+    const index = k + MAX;
 
     let prevK;
     if (k === -d || (k !== d && V[index - 1] < V[index + 1])) {
@@ -315,7 +371,7 @@ function backtrack(history, M, N, prefix) {
       prevK = k - 1;
     }
 
-    const prevX = V[prevK + offset];
+    const prevX = V[prevK + MAX];
     const prevY = prevX - prevK;
 
     let midX, midY;
@@ -335,17 +391,17 @@ function backtrack(history, M, N, prefix) {
     if (commonLength > 0) {
       changes.push({
         type: 'common',
-        startOld: prefix + midX,
-        startNew: prefix + midY,
+        startOld: midX,
+        startNew: midY,
         count: commonLength
       });
     }
 
     if (d > 0) {
       if (type === 'add') {
-        changes.push({type: 'add', startNew: prefix + prevY, count: 1});
+        changes.push({type: 'add', startNew: prevY, count: 1});
       } else {
-        changes.push({type: 'remove', startOld: prefix + prevX, count: 1});
+        changes.push({type: 'remove', startOld: prevX, count: 1});
       }
     }
 

@@ -143,5 +143,44 @@ function testRealBundle() {
   }
 }
 
+function testIifeFixtureEquivalence() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-split-iife-'));
+  try {
+    const srcPath = path.join(tmpDir, 'fixture_iife.js');
+    const outDir = path.join(tmpDir, 'chunks');
+    const innerSrc = buildFixture();
+    const wrappedSrc = `function _agHelper(){return 1}\n(function(){${innerSrc}}).call(this);\n`;
+    fs.writeFileSync(srcPath, wrappedSrc, 'utf8');
+
+    const res = splitBundle(srcPath, outDir, 4);
+    assert.equal(res.written.length, 4, 'expected 4 IIFE fixture chunks');
+
+    const ctxSingle = vm.createContext({});
+    new vm.Script(wrappedSrc, { filename: 'fixture_iife.js' }).runInContext(ctxSingle);
+
+    const ctxSplit = vm.createContext({});
+    for (let i = 0; i < 4; i++) {
+      const name = `main-${String(i).padStart(2, '0')}.js`;
+      const chunkSrc = fs.readFileSync(path.join(outDir, name), 'utf8');
+      assert.ok(chunkSrc.length > 0, `empty ${name}`);
+      new vm.Script(chunkSrc, { filename: name }).runInContext(ctxSplit);
+    }
+
+    assert.equal(ctxSplit._agHelper(), 1);
+    assert.deepStrictEqual(
+      JSON.parse(JSON.stringify(ctxSplit.__out)),
+      JSON.parse(JSON.stringify(ctxSingle.__out))
+    );
+    assert.deepStrictEqual(
+      Object.keys(ctxSplit.__out),
+      Object.keys(ctxSingle.__out)
+    );
+    console.log('test_split_main: IIFE fixture equivalence OK');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 testFixtureEquivalence();
+testIifeFixtureEquivalence();
 testRealBundle();

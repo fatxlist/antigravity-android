@@ -171,39 +171,170 @@ function balancePieces(pieces, count) {
   return groups;
 }
 
+function isZeroArgIife(stmt) {
+  if (!stmt || stmt.type !== 'ExpressionStatement') return null;
+  let expr = stmt.expression;
+  if (!expr || expr.type !== 'CallExpression') return null;
+
+  let fn = null;
+  if (
+    expr.callee &&
+    expr.callee.type === 'MemberExpression' &&
+    !expr.callee.computed &&
+    expr.callee.property &&
+    expr.callee.property.type === 'Identifier' &&
+    expr.callee.property.name === 'call' &&
+    expr.callee.object &&
+    expr.callee.object.type === 'FunctionExpression' &&
+    expr.arguments.length === 1 &&
+    expr.arguments[0].type === 'ThisExpression'
+  ) {
+    fn = expr.callee.object;
+  } else if (
+    expr.callee &&
+    expr.callee.type === 'FunctionExpression' &&
+    expr.arguments.length === 0
+  ) {
+    fn = expr.callee;
+  }
+
+  if (
+    !fn ||
+    fn.params.length !== 0 ||
+    fn.async ||
+    fn.generator ||
+    !fn.body ||
+    fn.body.type !== 'BlockStatement' ||
+    fn.body.body.length < 2
+  ) {
+    return null;
+  }
+
+  for (const innerStmt of fn.body.body) {
+    if (innerStmt.type === 'ReturnStatement') return null;
+  }
+  return fn;
+}
+
+function unwrapOuterIife(body) {
+  let iifeIndex = -1;
+  for (let i = body.length - 1; i >= 0; i--) {
+    if (body[i].type !== 'EmptyStatement') {
+      iifeIndex = i;
+      break;
+    }
+  }
+  if (iifeIndex === -1) return null;
+
+  const fn = isZeroArgIife(body[iifeIndex]);
+  if (!fn) return null;
+
+  return {
+    iifeIndex,
+    leadingBody: body.slice(0, iifeIndex),
+    innerBody: fn.body.body,
+    blockStart: fn.body.start + 1,
+    blockEnd: fn.body.end - 1,
+  };
+}
+
 function splitBundle(inFile, outDir, chunkCount) {
   const src = fs.readFileSync(inFile, 'utf8');
   const ast = acorn.parse(src, { ecmaVersion: 'latest', sourceType: 'script' });
   const body = ast.body;
 
-  const strict = body.length > 0 && isStrictDirective(body[0]);
-  const startIdx = strict ? 1 : 0;
-  let prevEnd = strict ? body[0].end : 0;
-  const expectedPieceBytes = src.length - prevEnd;
-
+  const unwrapped = unwrapOuterIife(body);
+  let strict = false;
+  let expectedPieceBytes = 0;
+  let origStmtCount = 0;
   const fns = [];
   const rest = [];
+  let varNames = [];
 
-  for (let i = startIdx; i < body.length; i++) {
-    const stmt = body[i];
-    const text = src.slice(prevEnd, stmt.end);
-    prevEnd = stmt.end;
-    if (stmt.type === 'FunctionDeclaration') {
-      fns.push(text);
-    } else {
-      rest.push(text);
-    }
-  }
+  if (unwrapped) {
+    const { leadingBody, innerBody, blockStart, blockEnd } = unwrapped;
+    const outerStrict = leadingBody.length > 0 && isStrictDirective(leadingBody[0]);
+    const leadingStartIdx = outerStrict ? 1 : 0;
+    let leadPrevEnd = outerStrict ? leadingBody[0].end : 0;
+    const leadLastEnd =
+      leadingBody.length > leadingStartIdx
+        ? leadingBody[leadingBody.length - 1].end
+        : leadPrevEnd;
 
-  const trailing = src.slice(prevEnd);
-  if (trailing.length > 0) {
-    if (rest.length > 0) {
-      rest[rest.length - 1] += trailing;
-    } else if (fns.length > 0) {
-      fns[fns.length - 1] += trailing;
-    } else {
-      rest.push(trailing);
+    for (let i = leadingStartIdx; i < leadingBody.length; i++) {
+      const stmt = leadingBody[i];
+      const text = src.slice(leadPrevEnd, stmt.end);
+      leadPrevEnd = stmt.end;
+      if (stmt.type === 'FunctionDeclaration') {
+        fns.push(text);
+      } else {
+        rest.push(text);
+      }
     }
+
+    const innerStrict = innerBody.length > 0 && isStrictDirective(innerBody[0]);
+    const innerStartIdx = innerStrict ? 1 : 0;
+    let innerPrevEnd = innerStrict ? innerBody[0].end : blockStart;
+    strict = outerStrict || innerStrict;
+
+    expectedPieceBytes = (leadLastEnd - (outerStrict ? leadingBody[0].end : 0)) + (blockEnd - innerPrevEnd);
+
+    for (let i = innerStartIdx; i < innerBody.length; i++) {
+      const stmt = innerBody[i];
+      const text = src.slice(innerPrevEnd, stmt.end);
+      innerPrevEnd = stmt.end;
+      if (stmt.type === 'FunctionDeclaration') {
+        fns.push(text);
+      } else {
+        rest.push(text);
+      }
+    }
+
+    const innerTrailing = src.slice(innerPrevEnd, blockEnd);
+    if (innerTrailing.length > 0) {
+      if (rest.length > 0) {
+        rest[rest.length - 1] += innerTrailing;
+      } else if (fns.length > 0) {
+        fns[fns.length - 1] += innerTrailing;
+      } else {
+        rest.push(innerTrailing);
+      }
+    }
+
+    varNames = collectGlobalVarNames(leadingBody, leadingStartIdx).concat(
+      collectGlobalVarNames(innerBody, innerStartIdx)
+    );
+    origStmtCount = countRealStatements(leadingBody) + countRealStatements(innerBody);
+  } else {
+    strict = body.length > 0 && isStrictDirective(body[0]);
+    const startIdx = strict ? 1 : 0;
+    let prevEnd = strict ? body[0].end : 0;
+    expectedPieceBytes = src.length - prevEnd;
+
+    for (let i = startIdx; i < body.length; i++) {
+      const stmt = body[i];
+      const text = src.slice(prevEnd, stmt.end);
+      prevEnd = stmt.end;
+      if (stmt.type === 'FunctionDeclaration') {
+        fns.push(text);
+      } else {
+        rest.push(text);
+      }
+    }
+
+    const trailing = src.slice(prevEnd);
+    if (trailing.length > 0) {
+      if (rest.length > 0) {
+        rest[rest.length - 1] += trailing;
+      } else if (fns.length > 0) {
+        fns[fns.length - 1] += trailing;
+      } else {
+        rest.push(trailing);
+      }
+    }
+
+    varNames = collectGlobalVarNames(body, startIdx);
+    origStmtCount = countRealStatements(body);
   }
 
   let actualPieceBytes = 0;
@@ -214,8 +345,6 @@ function splitBundle(inFile, outDir, chunkCount) {
       `piece byte mismatch: got ${actualPieceBytes}, expected ${expectedPieceBytes}`
     );
   }
-
-  const varNames = collectGlobalVarNames(body, startIdx);
 
   let fnBytes = 0;
   for (const p of fns) fnBytes += p.length;
@@ -257,7 +386,6 @@ function splitBundle(inFile, outDir, chunkCount) {
     }
   }
 
-  const origStmtCount = countRealStatements(body);
   let chunkStmtCount = 0;
   const written = [];
 

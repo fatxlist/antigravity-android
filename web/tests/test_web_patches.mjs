@@ -2120,7 +2120,14 @@ function createMockDom() {
     const patchedMain = fs.readFileSync(mainJsPath, 'utf8');
     assert.ok(patchedMain.includes('"Agent already stopped"'), 'main.js must include Stop already-stopped fix');
     assert.ok(patchedMain.includes('"transient_invalid_auth"'), 'main.js must include resume transient auth guard');
-    assert.ok(patchedMain.includes('_agPrCss'), 'main.js must hoist CustomMarkdown styles');
+    const rawMainPath = path.join(WEB_DIR, 'main.js');
+    const rawMain = fs.existsSync(rawMainPath) ? fs.readFileSync(rawMainPath, 'utf8') : '';
+    const mdDispIdx = rawMain.indexOf('.displayName="CustomMarkdown"');
+    const hasInlineMdStyle =
+      mdDispIdx !== -1 && rawMain.slice(Math.max(0, mdDispIdx - 20000), mdDispIdx).includes('createElement("style",null,');
+    if (hasInlineMdStyle) {
+      assert.ok(patchedMain.includes('_agPrCss'), 'main.js must hoist CustomMarkdown styles');
+    }
     assert.ok(patchedMain.includes('_agLatestTurn'), 'main.js must include scroll distance cache');
     assert.ok(patchedMain.includes('_agRestoreAnchor'), 'main.js must include scroll anchor coordination');
     assert.ok(
