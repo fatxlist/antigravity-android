@@ -60,7 +60,22 @@ public final class CoreServerService extends Service {
             }
         }
     };
+    private final Runnable bgReclaimTask = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || uiForeground || NativeAgentStateObserver.hasActiveAgents()) {
+                return;
+            }
+            com.agy.gateway.SystemGatewayServer gs = gatewayServer;
+            if (gs != null && gs.hasActiveWork()) {
+                return;
+            }
+            CoreProcessSupervisor.setCoreBackgroundPriority(true, false, getFilesDir());
+            CoreProcessSupervisor.reclaimCoreMemoryAsync(getFilesDir(), CoreRuntimeState.corePid, true);
+        }
+    };
     private volatile boolean destroyed;
+    private volatile boolean uiForeground = false;
     private volatile int lastStartId = -1;
     private volatile boolean idleStopping = false;
     private CoreIdleController.Host idleHost;
@@ -113,6 +128,13 @@ public final class CoreServerService extends Service {
             public void onActiveStateChanged(boolean hasActiveAgents) {
                 CoreIpc.broadcastActiveAgentsChanged(CoreServerService.this, hasActiveAgents);
                 CoreIpc.broadcastCoreState(CoreServerService.this);
+                if (!uiForeground) {
+                    CoreProcessSupervisor.setCoreBackgroundPriority(true, hasActiveAgents, getFilesDir());
+                    mainHandler.removeCallbacks(bgReclaimTask);
+                    if (!hasActiveAgents) {
+                        mainHandler.postDelayed(bgReclaimTask, 12_000L);
+                    }
+                }
             }
         });
         registerIpcCommandReceiver();
@@ -716,13 +738,19 @@ public final class CoreServerService extends Service {
                 break;
             case CoreIpc.CMD_UI_FOREGROUND: {
                 boolean fg = intent.getBooleanExtra(CoreIpc.EXTRA_FOREGROUND, false);
+                uiForeground = fg;
                 CoreIdleController.getShared().setUiForeground(fg);
-                CoreProcessSupervisor.setCoreBackgroundPriority(!fg);
+                boolean hasActive = NativeAgentStateObserver.hasActiveAgents();
+                CoreProcessSupervisor.setCoreBackgroundPriority(!fg, hasActive, getFilesDir());
                 AgentNotifications.setForegroundState(fg);
                 mainHandler.removeCallbacks(bgTrimTask);
                 mainHandler.removeCallbacks(postLoadAssetTrimTask);
+                mainHandler.removeCallbacks(bgReclaimTask);
                 if (!fg) {
                     mainHandler.postDelayed(bgTrimTask, 5000L);
+                    if (!hasActive) {
+                        mainHandler.postDelayed(bgReclaimTask, 12_000L);
+                    }
                 } else {
                     mainHandler.postDelayed(postLoadAssetTrimTask, 15000L);
                 }
@@ -845,6 +873,9 @@ public final class CoreServerService extends Service {
                     || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
             gatewayServer.trimMemory(critical);
             com.agy.accessibility.AgyNotificationListenerService.trimMemoryCaches();
+            if (!uiForeground && !NativeAgentStateObserver.hasActiveAgents()) {
+                CoreProcessSupervisor.reclaimCoreMemoryAsync(getFilesDir(), CoreRuntimeState.corePid, true);
+            }
             if (critical && logBuffer != null) {
                 logBuffer.trimTo(100);
             }

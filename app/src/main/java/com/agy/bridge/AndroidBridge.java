@@ -988,6 +988,22 @@ public final class AndroidBridge {
         return themeBridge != null ? themeBridge.setOledBlack(enabled) : enabled;
     }
 
+    @JavascriptInterface
+    public void onWebScrollState(String token, final boolean scrolling) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    act.onWebScrollState(scrolling);
+                }
+            });
+        }
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;

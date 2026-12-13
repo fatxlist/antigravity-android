@@ -18,6 +18,7 @@
   var observingAttrs = false;
   var pendingRecords = [];
   var flushScheduled = false;
+  var flushDeferrals = 0;
 
   function resolveRoot() {
     var doc = global.document;
@@ -64,8 +65,18 @@
     flushScheduled = false;
     if (!pendingRecords.length || !subscribers.length) {
       pendingRecords.length = 0;
+      flushDeferrals = 0;
       return;
     }
+    var isBusy = !!global.__AG_TOUCH_SCROLLING__
+      || (typeof global.__agIsImeAnimating === 'function' && global.__agIsImeAnimating());
+    if (isBusy && flushDeferrals < 2 && typeof global.setTimeout === 'function') {
+      flushDeferrals++;
+      flushScheduled = true;
+      global.setTimeout(flush, 80);
+      return;
+    }
+    flushDeferrals = 0;
     var batch = pendingRecords.slice();
     pendingRecords.length = 0;
     var meta = {
@@ -85,7 +96,9 @@
   function scheduleFlush() {
     if (flushScheduled) return;
     flushScheduled = true;
-    if (typeof global.setTimeout === 'function') {
+    if (typeof global.requestIdleCallback === 'function') {
+      global.requestIdleCallback(flush, { timeout: 180 });
+    } else if (typeof global.setTimeout === 'function') {
       global.setTimeout(flush, 100);
     } else {
       flush();

@@ -140,6 +140,15 @@ public final class CoreEnvironment {
         if (!env.containsKey("GLIBC_TUNABLES") || env.get("GLIBC_TUNABLES").isEmpty()) {
             env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072:glibc.malloc.mmap_threshold=131072:glibc.malloc.tcache_count=32");
         }
+        if (!env.containsKey("TCMALLOC_RELEASE_RATE") || env.get("TCMALLOC_RELEASE_RATE").isEmpty()) {
+            env.put("TCMALLOC_RELEASE_RATE", "10");
+        }
+        if (!env.containsKey("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES") || env.get("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES").isEmpty()) {
+            env.put("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES", "4194304");
+        }
+        if (!env.containsKey("NODE_OPTIONS") || env.get("NODE_OPTIONS").isEmpty()) {
+            env.put("NODE_OPTIONS", "--max-old-space-size=64");
+        }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
         env.put("ANTIGRAVITY_VSCODE_HOST", "1");
@@ -172,27 +181,30 @@ public final class CoreEnvironment {
         env.remove("LD_PRELOAD");
     }
 
-    /** Computes a bounded Go soft memory limit (256..640 MiB, ~6.25% of device RAM, default 384 MiB). */
+    /** Computes a bounded Go soft memory limit (224..384 MiB, ~3.1% of device RAM, default 288 MiB). */
     public static long computeGoMemLimitMiB(long totalMemBytes) {
         if (totalMemBytes <= 0L) {
-            return 384L;
+            return 288L;
         }
-        long sixteenthMiB = (totalMemBytes / (1024L * 1024L)) / 16L;
-        return Math.max(256L, Math.min(640L, sixteenthMiB));
+        long sliceMiB = (totalMemBytes / (1024L * 1024L)) / 32L;
+        return Math.max(224L, Math.min(384L, sliceMiB));
     }
 
-    /** Returns GOGC=60 on >=8 GiB devices, or 40 on tighter RAM devices. */
+    /** Returns GOGC=45 on >=8 GiB devices, or 35 on tighter RAM devices. */
     public static int computeGoGcPercent(long totalMemBytes) {
         if (totalMemBytes <= 0L || totalMemBytes >= 8L * 1024L * 1024L * 1024L) {
-            return 60;
+            return 45;
         }
-        return 40;
+        return 35;
     }
 
-    /** Caps GOMAXPROCS between 2 and 4 cores (default 4) to limit Go thread/cache contention on mobile. */
+    /** Scales GOMAXPROCS between 2 and 5 cores (5 on >=8-core SoCs like Tensor G5, else <=4). */
     public static int computeGoMaxProcs(int availableCpus) {
         if (availableCpus <= 0) {
             return 4;
+        }
+        if (availableCpus >= 8) {
+            return 5;
         }
         return Math.max(2, Math.min(availableCpus, 4));
     }

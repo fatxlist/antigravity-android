@@ -115,7 +115,12 @@ if [ "$TARGET_CPU" = "pixel10" ]; then
     else
         TARGET_CPU="cortex-a520"
     fi
-    TARGET_FEATURES="+aes,+sha2,+sha3,+sm4"
+    EXT_FEATURES="+aes,+sha2,+sha3,+sm4,+sve2,+dotprod,+rcpc,+crc,+lse"
+    if rustc --target "$TARGET" --print cfg -C target-cpu="$TARGET_CPU" -C target-feature="$EXT_FEATURES" >/dev/null 2>&1; then
+        TARGET_FEATURES="$EXT_FEATURES"
+    else
+        TARGET_FEATURES="+aes,+sha2,+sha3,+sm4"
+    fi
 fi
 if [ "$HOST_TRIPLE" != "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ]; then
     if [ -n "$TARGET_CPU" ] && "$NDK_CLANG" -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
@@ -138,6 +143,9 @@ if [ -n "$TARGET_CPU" ]; then
     RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-cpu=$TARGET_CPU"
     if [ -n "$TARGET_FEATURES" ]; then
         RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-feature=$TARGET_FEATURES"
+    fi
+    if [ -n "${AGY_PGO_PROFILE:-}" ] && [ -f "${AGY_PGO_PROFILE:-}" ]; then
+        RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C profile-use=$AGY_PGO_PROFILE"
     fi
     if [ "${GITHUB_ACTIONS:-false}" != "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ]; then
         NATIVE_TARGET_DIR="$PROJECT_ROOT/native/agy/target-native"

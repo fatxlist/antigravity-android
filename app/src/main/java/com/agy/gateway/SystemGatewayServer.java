@@ -26,7 +26,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.StandardSocketOptions;
 import java.net.URLDecoder;
+import java.nio.channels.FileChannel;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -91,6 +95,7 @@ public final class SystemGatewayServer {
     private final AtomicInteger activeRequests = new AtomicInteger(0);
 
     private volatile boolean running = false;
+    private ServerSocketChannel serverChannel;
     private ServerSocket serverSocket;
     private Thread acceptThread;
 
@@ -185,15 +190,20 @@ public final class SystemGatewayServer {
         acceptThread = new Thread(() -> {
             try {
                 try {
-                    serverSocket = new ServerSocket();
-                    serverSocket.setReuseAddress(true);
-                    serverSocket.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverChannel = ServerSocketChannel.open();
+                    serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+                    serverChannel.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverSocket = serverChannel.socket();
                 } catch (IOException e) {
                     Log.w(TAG, "Port " + port + " in use, trying fallback " + (port + 2));
+                    if (serverChannel != null) {
+                        try { serverChannel.close(); } catch (Exception ignored) {}
+                    }
                     port = port + 2;
-                    serverSocket = new ServerSocket();
-                    serverSocket.setReuseAddress(true);
-                    serverSocket.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverChannel = ServerSocketChannel.open();
+                    serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+                    serverChannel.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverSocket = serverChannel.socket();
                 }
                 activePort = port;
                 serverRunning = true;
@@ -204,15 +214,16 @@ public final class SystemGatewayServer {
                     AtomicFileWriter.writeText(pFile, port + "\n");
                 } catch (Throwable ignored) {}
 
-                while (running && !serverSocket.isClosed()) {
+                while (running && serverChannel != null && serverChannel.isOpen()) {
                     try {
-                        Socket client = serverSocket.accept();
+                        SocketChannel clientChannel = serverChannel.accept();
+                        Socket client = clientChannel.socket();
                         client.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS);
                         try {
                             client.setTcpNoDelay(true);
                         } catch (Exception ignored) {}
                         try {
-                            executor.submit(() -> handleClient(client));
+                            executor.submit(() -> handleClient(clientChannel, client));
                         } catch (RejectedExecutionException rej) {
                             closeQuietly(client);
                         }
@@ -232,6 +243,11 @@ public final class SystemGatewayServer {
         running = false;
         serverRunning = false;
         CoreRuntimeState.notifyStateChanged();
+        if (serverChannel != null) {
+            try {
+                serverChannel.close();
+            } catch (Exception ignored) {}
+        }
         if (serverSocket != null) {
             try {
                 serverSocket.close();
@@ -284,7 +300,7 @@ public final class SystemGatewayServer {
         }
     }
 
-    private void handleClient(Socket client) {
+    private void handleClient(SocketChannel clientChannel, Socket client) {
         byte[] lineBuf = new byte[MAX_HEADER_LINE_BYTES];
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
@@ -359,7 +375,7 @@ public final class SystemGatewayServer {
                             && running;
 
                     if ("GET".equals(method) && path.startsWith("/assets/")) {
-                        serveStaticAsset(path, headers, out, keepAlive);
+                        serveStaticAsset(path, headers, out, clientChannel, keepAlive);
                         if (!keepAlive) {
                             return;
                         }
@@ -614,7 +630,8 @@ public final class SystemGatewayServer {
     }
 
     private void serveStaticAsset(String path, Map<String, String> headers,
-                                  OutputStream out, boolean keepAlive) throws IOException {
+                                  OutputStream out, SocketChannel clientChannel,
+                                  boolean keepAlive) throws IOException {
         int q = path.indexOf('?');
         String rawPath = q >= 0 ? path.substring(0, q) : path;
         String query = q >= 0 ? path.substring(q + 1) : "";
@@ -680,6 +697,21 @@ public final class SystemGatewayServer {
         out.write(hdr.getBytes(StandardCharsets.UTF_8));
         if (asset.cachedBytes != null) {
             out.write(asset.cachedBytes);
+            out.flush();
+        } else if (asset.streamFile != null && clientChannel != null && clientChannel.isOpen()) {
+            out.flush();
+            try (FileInputStream fis = new FileInputStream(asset.streamFile);
+                 FileChannel fc = fis.getChannel()) {
+                long pos = 0L;
+                long size = fc.size();
+                while (pos < size) {
+                    long sent = fc.transferTo(pos, size - pos, clientChannel);
+                    if (sent <= 0L) {
+                        break;
+                    }
+                    pos += sent;
+                }
+            }
         } else if (asset.streamFile != null) {
             try (InputStream body = new FileInputStream(asset.streamFile)) {
                 byte[] buf = STREAM_COPY_BUF.get();
@@ -688,6 +720,7 @@ public final class SystemGatewayServer {
                     out.write(buf, 0, n);
                 }
             }
+            out.flush();
         } else {
             try (InputStream body = asset.openStream()) {
                 if (body != null) {
@@ -698,8 +731,8 @@ public final class SystemGatewayServer {
                     }
                 }
             }
+            out.flush();
         }
-        out.flush();
     }
 
     private static String formatHttpDate(long epochMs) {

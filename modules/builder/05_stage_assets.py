@@ -31,7 +31,7 @@ def _web_ignore_names(directory, files, web_src):
             ignored.add(name)
     rel_dir = os.path.relpath(directory, web_src)
     if rel_dir == ".":
-        for name in ("main.js", "src", "tests", "tools", "build.sh", "patch_main.py", "src.manifest"):
+        for name in ("main.js", "compiled_tailwind.css", "src", "tests", "tools", "build.sh", "patch_main.py", "src.manifest"):
             if name in files:
                 ignored.add(name)
     elif rel_dir == "generated":
@@ -140,6 +140,7 @@ def web_generated_needs_rebuild(web_src):
         os.path.join(gen_dir, "vendor", "elk.js"),
         os.path.join(gen_dir, "vendor", "katex.js"),
         os.path.join(gen_dir, "bridge.core.js"),
+        os.path.join(gen_dir, "compiled_tailwind.css"),
         os.path.join(gen_dir, "patches", "web_optimizations.js"),
         os.path.join(gen_dir, "patches", "mobile_bridge.js"),
     )
@@ -149,7 +150,7 @@ def web_generated_needs_rebuild(web_src):
             return True
         mtimes.append(os.path.getmtime(out_path))
     gen_mtime = min(mtimes)
-    for rel in ("main.js", "patch_main.py", "src.manifest", "index.html", "build.sh", "src", "tools"):
+    for rel in ("main.js", "compiled_tailwind.css", "patch_main.py", "src.manifest", "index.html", "build.sh", "src", "tools"):
         if _latest_mtime(os.path.join(web_src, rel)) > gen_mtime:
             return True
     return False

@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod fix_paths;
 pub mod gateway;
 pub mod mcp;
+pub mod mem_reclaim;
 pub mod notify;
 pub mod pkg_core;
 pub mod plugin_env;
@@ -58,6 +59,8 @@ where
                 "mcp-browser" => mcp::browser::run(&collected[2..]),
                 "mcp-github" => mcp::github::run(&collected[2..]),
                 "daemon" => daemon::run(&collected[2..]),
+                "mem-reclaim" => mem_reclaim::run(&collected[2..]),
+                "cpu-tune" => cpu_tune::run(&collected[2..]),
                 "pkg-core" => pkg_core::run(&collected[2..]),
                 "help" | "-h" | "--help" => {
                     print_usage();
@@ -111,6 +114,8 @@ fn print_usage() {
            mcp-browser    Run native chrome-devtools stdio MCP server\n  \
            mcp-github     Run native github stdio MCP server\n  \
            daemon         Manage or run native background micro-daemon\n  \
+           mem-reclaim    Advise cold/pageout on process VMAs via process_madvise\n  \
+           cpu-tune       Tune process thread CPU affinity and nice priority\n  \
            help           Show this help message",
         VERSION
     );

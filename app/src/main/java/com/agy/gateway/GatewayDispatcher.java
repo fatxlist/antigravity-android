@@ -355,7 +355,7 @@ public final class GatewayDispatcher {
 
     public void trimMemory(boolean critical) {
         WebBrowserAutomationHandler wb = webBrowserAutomationHandler;
-        if (critical && wb != null && !wb.isBusy()) {
+        if (wb != null && !wb.isBusy()) {
             wb.close();
         }
     }

@@ -4,14 +4,22 @@ import android.app.Activity;
 import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.SystemClock;
+import android.view.FrameMetrics;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebView;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Dynamically scales the window/WebView frame-rate hint between 20 and 120 Hz
@@ -21,9 +29,11 @@ public final class AdaptiveFrameRateController {
 
     static final long TOUCH_DECAY_MS = 2500L;
     private static final long RESCHEDULE_THROTTLE_MS = 250L;
+    private static final long HEADROOM_SAMPLE_INTERVAL_MS = 12_000L;
     private static final Method SET_REQUESTED_FRAME_RATE = resolveSetRequestedFrameRate();
-    private static final float FRAME_RATE_CATEGORY_DEFAULT = resolveDefaultFrameRateCategory();
-    private static final float FRAME_RATE_CATEGORY_HIGH = resolveHighFrameRateCategory();
+    private static final float FRAME_RATE_CATEGORY_DEFAULT = resolveFrameRateCategory("REQUESTED_FRAME_RATE_CATEGORY_DEFAULT", 0f);
+    private static final float FRAME_RATE_CATEGORY_HIGH = resolveFrameRateCategory("REQUESTED_FRAME_RATE_CATEGORY_HIGH", FRAME_RATE_CATEGORY_DEFAULT);
+    private static final float FRAME_RATE_CATEGORY_LOW = resolveFrameRateCategory("REQUESTED_FRAME_RATE_CATEGORY_LOW", 20f);
 
     private final Activity activity;
     private WebView webView;
@@ -32,13 +42,21 @@ public final class AdaptiveFrameRateController {
 
     private boolean touchingOrFlinging = false;
     private boolean imeAnimating = false;
+    private boolean webScrolling = false;
     private boolean agentStreaming = false;
     private int thermalStatus = 0;
+    private float thermalHeadroom = 0f;
+    private long lastHeadroomSampleMs = 0L;
     private float lastAppliedFps = -1f;
     private long lastTouchScheduleMs = 0L;
     private PowerManager powerManager;
     private PowerManager.OnThermalStatusChangedListener thermalListener;
     private Object perfHintSession;
+    private boolean renderThreadAttached = false;
+    private boolean lastPowerEfficient = false;
+    private HandlerThread frameMetricsThread;
+    private Handler frameMetricsHandler;
+    private Window.OnFrameMetricsAvailableListener frameMetricsListener;
 
     public AdaptiveFrameRateController(Activity activity, WebView webView, Handler handler) {
         this.activity = activity;
@@ -70,11 +88,30 @@ public final class AdaptiveFrameRateController {
 
     public static float computeTargetFrameRate(boolean touchingOrFlinging, boolean imeAnimating,
                                                boolean agentStreaming, int thermalStatus) {
-        if (touchingOrFlinging || imeAnimating) {
-            return computeTargetFrameRate(true, thermalStatus);
+        return computeTargetFrameRate(touchingOrFlinging, imeAnimating, false, agentStreaming, thermalStatus, 0f);
+    }
+
+    /** Predictive LTPO + thermal-headroom frame-rate policy for Pixel 10 OLED. */
+    public static float computeTargetFrameRate(boolean touchingOrFlinging, boolean imeAnimating,
+                                               boolean webScrolling, boolean agentStreaming,
+                                               int thermalStatus, float thermalHeadroom) {
+        if (touchingOrFlinging || imeAnimating || webScrolling) {
+            if (thermalStatus >= 3 || thermalHeadroom >= 0.95f) {
+                return 30f;
+            }
+            if (thermalStatus == 2 || thermalHeadroom >= 0.85f) {
+                return 60f;
+            }
+            return 0f;
         }
         if (agentStreaming) {
-            return thermalStatus >= 3 ? 30f : 60f;
+            if (thermalStatus >= 3 || thermalHeadroom >= 0.92f) {
+                return 30f;
+            }
+            if (thermalStatus == 0 && thermalHeadroom > 0f && thermalHeadroom < 0.78f) {
+                return 0f;
+            }
+            return 60f;
         }
         return 20f;
     }
@@ -97,25 +134,14 @@ public final class AdaptiveFrameRateController {
         }
     }
 
-    private static float resolveDefaultFrameRateCategory() {
+    private static float resolveFrameRateCategory(String fieldName, float fallback) {
         if (Build.VERSION.SDK_INT < 35) {
-            return 0f;
+            return fallback;
         }
         try {
-            return View.class.getField("REQUESTED_FRAME_RATE_CATEGORY_DEFAULT").getFloat(null);
+            return View.class.getField(fieldName).getFloat(null);
         } catch (Throwable ignored) {
-            return 0f;
-        }
-    }
-
-    private static float resolveHighFrameRateCategory() {
-        if (Build.VERSION.SDK_INT < 35) {
-            return 0f;
-        }
-        try {
-            return View.class.getField("REQUESTED_FRAME_RATE_CATEGORY_HIGH").getFloat(null);
-        } catch (Throwable ignored) {
-            return FRAME_RATE_CATEGORY_DEFAULT;
+            return fallback;
         }
     }
 
@@ -147,16 +173,25 @@ public final class AdaptiveFrameRateController {
             }
         }
         if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession == null) {
-            perfHintSession = Api31PerfHintHelper.open(activity, 16_666_667L);
+            int[] tids = discoverUiAndRenderTids();
+            renderThreadAttached = tids.length > 1;
+            perfHintSession = Api31PerfHintHelper.open(activity, tids, 16_666_667L);
+        }
+        if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession != null) {
+            installFrameMetricsListener();
         }
         touchingOrFlinging = false;
+        webScrolling = false;
+        sampleThermalHeadroomIfDue(true);
         applyIfChanged();
     }
 
     public void stop() {
         imeAnimating = false;
+        webScrolling = false;
         agentStreaming = false;
         handler.removeCallbacks(decayRunnable);
+        uninstallFrameMetricsListener();
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 powerManager.removeThermalStatusListener(thermalListener);
@@ -167,7 +202,24 @@ public final class AdaptiveFrameRateController {
         if (perfHintSession != null && Build.VERSION.SDK_INT >= 31) {
             Api31PerfHintHelper.close(perfHintSession);
             perfHintSession = null;
+            renderThreadAttached = false;
         }
+    }
+
+    public void setWebScrolling(boolean active) {
+        if (webScrolling == active) {
+            return;
+        }
+        webScrolling = active;
+        if (active) {
+            Api31PerfHintHelper.sendCpuLoadUp(perfHintSession);
+            handler.removeCallbacks(decayRunnable);
+            applyIfChanged();
+            return;
+        }
+        lastTouchScheduleMs = SystemClock.uptimeMillis();
+        handler.removeCallbacks(decayRunnable);
+        handler.postDelayed(decayRunnable, TOUCH_DECAY_MS);
     }
 
     public void setAgentStreaming(boolean active) {
@@ -202,6 +254,8 @@ public final class AdaptiveFrameRateController {
     public void onUserInteraction(boolean isActionUpOrCancel) {
         if (!touchingOrFlinging) {
             touchingOrFlinging = true;
+            Api31PerfHintHelper.sendCpuLoadUp(perfHintSession);
+            sampleThermalHeadroomIfDue(false);
             applyIfChanged();
         }
         long now = SystemClock.uptimeMillis();
@@ -215,7 +269,14 @@ public final class AdaptiveFrameRateController {
     private void applyFrameRateToView(View view, float target) {
         if (SET_REQUESTED_FRAME_RATE != null && view != null) {
             try {
-                float viewHint = (target == 0f) ? FRAME_RATE_CATEGORY_HIGH : target;
+                float viewHint;
+                if (target == 0f) {
+                    viewHint = FRAME_RATE_CATEGORY_HIGH;
+                } else if (target <= 20f && FRAME_RATE_CATEGORY_LOW < 0f) {
+                    viewHint = FRAME_RATE_CATEGORY_LOW;
+                } else {
+                    viewHint = target;
+                }
                 SET_REQUESTED_FRAME_RATE.invoke(view, viewHint);
             } catch (Throwable ignored) {
             }
@@ -223,7 +284,8 @@ public final class AdaptiveFrameRateController {
     }
 
     private void applyIfChanged() {
-        float target = computeTargetFrameRate(touchingOrFlinging, imeAnimating, agentStreaming, thermalStatus);
+        float target = computeTargetFrameRate(
+                touchingOrFlinging, imeAnimating, webScrolling, agentStreaming, thermalStatus, thermalHeadroom);
         if (target == lastAppliedFps) {
             return;
         }
@@ -235,6 +297,11 @@ public final class AdaptiveFrameRateController {
         if (perfHintSession != null && Build.VERSION.SDK_INT >= 31) {
             long targetNanos = (target == 0f) ? 8_333_333L : (target >= 55f ? 16_666_667L : 33_333_333L);
             Api31PerfHintHelper.updateTarget(perfHintSession, targetNanos);
+            boolean powerEfficient = (target <= 20f) && !touchingOrFlinging && !imeAnimating && !webScrolling;
+            if (powerEfficient != lastPowerEfficient) {
+                lastPowerEfficient = powerEfficient;
+                Api31PerfHintHelper.setPreferPowerEfficiency(perfHintSession, powerEfficient);
+            }
         }
         if ((SET_REQUESTED_FRAME_RATE == null || thermalStatus >= 2)
                 && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -252,13 +319,169 @@ public final class AdaptiveFrameRateController {
         }
     }
 
+    private void sampleThermalHeadroomIfDue(boolean force) {
+        if (powerManager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (!force && (now - lastHeadroomSampleMs) < HEADROOM_SAMPLE_INTERVAL_MS) {
+            return;
+        }
+        lastHeadroomSampleMs = now;
+        try {
+            float hr = powerManager.getThermalHeadroom(10);
+            if (!Float.isNaN(hr) && hr >= 0f) {
+                thermalHeadroom = hr;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void installFrameMetricsListener() {
+        if (frameMetricsListener != null || activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        Window window = activity.getWindow();
+        if (window == null) {
+            return;
+        }
+        frameMetricsThread = new HandlerThread("AgyFrameMetrics", Process.THREAD_PRIORITY_BACKGROUND);
+        frameMetricsThread.start();
+        frameMetricsHandler = new Handler(frameMetricsThread.getLooper());
+        frameMetricsListener = new Window.OnFrameMetricsAvailableListener() {
+            @Override
+            public void onFrameMetricsAvailable(Window win, FrameMetrics fm, int dropCountSinceLastInvocation) {
+                if (fm == null || perfHintSession == null || Build.VERSION.SDK_INT < 31) {
+                    return;
+                }
+                if (!renderThreadAttached) {
+                    int[] tids = discoverUiAndRenderTids();
+                    if (tids.length > 1) {
+                        renderThreadAttached = true;
+                        Api31PerfHintHelper.setThreads(perfHintSession, tids);
+                    }
+                }
+                long totalNs = fm.getMetric(FrameMetrics.TOTAL_DURATION);
+                if (totalNs <= 0L) {
+                    return;
+                }
+                long cpuNs = fm.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)
+                        + fm.getMetric(FrameMetrics.ANIMATION_DURATION)
+                        + fm.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
+                        + fm.getMetric(FrameMetrics.DRAW_DURATION)
+                        + fm.getMetric(FrameMetrics.SYNC_DURATION)
+                        + fm.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION);
+                if (cpuNs <= 0L) {
+                    cpuNs = totalNs;
+                }
+                long gpuNs = fm.getMetric(FrameMetrics.GPU_DURATION);
+                long startNs = fm.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP);
+                Api31PerfHintHelper.reportWorkDuration(perfHintSession, cpuNs, gpuNs, totalNs, startNs);
+            }
+        };
+        try {
+            window.addOnFrameMetricsAvailableListener(frameMetricsListener, frameMetricsHandler);
+        } catch (Throwable ignored) {
+            uninstallFrameMetricsListener();
+        }
+    }
+
+    private void uninstallFrameMetricsListener() {
+        if (frameMetricsListener != null && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                Window window = activity.getWindow();
+                if (window != null) {
+                    window.removeOnFrameMetricsAvailableListener(frameMetricsListener);
+                }
+            } catch (Throwable ignored) {
+            }
+            frameMetricsListener = null;
+        }
+        if (frameMetricsThread != null) {
+            try {
+                frameMetricsThread.quitSafely();
+            } catch (Throwable ignored) {
+            }
+            frameMetricsThread = null;
+            frameMetricsHandler = null;
+        }
+    }
+
+    private static int[] discoverUiAndRenderTids() {
+        List<Integer> tids = new ArrayList<>(2);
+        tids.add(Process.myTid());
+        File taskDir = new File("/proc/self/task");
+        File[] entries = taskDir.listFiles();
+        if (entries != null) {
+            for (File entry : entries) {
+                File comm = new File(entry, "comm");
+                try (BufferedReader br = new BufferedReader(new FileReader(comm))) {
+                    String name = br.readLine();
+                    if (name != null && "RenderThread".equals(name.trim())) {
+                        tids.add(Integer.parseInt(entry.getName()));
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        int[] out = new int[tids.size()];
+        for (int i = 0; i < tids.size(); i++) {
+            out[i] = tids.get(i);
+        }
+        return out;
+    }
+
     private static final class Api31PerfHintHelper {
-        static Object open(Context ctx, long targetNanos) {
+        private static final Class<?> WORK_DURATION_CLASS = resolveWorkDurationClass();
+        private static final Method SET_WORK_START = resolveWdMethod("setWorkPeriodStartTimestampNanos");
+        private static final Method SET_CPU_DUR = resolveWdMethod("setActualCpuDurationNanos");
+        private static final Method SET_GPU_DUR = resolveWdMethod("setActualGpuDurationNanos");
+        private static final Method SET_TOTAL_DUR = resolveWdMethod("setActualTotalDurationNanos");
+        private static final Method REPORT_WD = resolveSessionMethod("reportActualWorkDuration", WORK_DURATION_CLASS);
+        private static final Method SET_THREADS = resolveSessionMethod("setThreads", int[].class);
+        private static final Method SET_POWER_EFF = resolveSessionMethod("setPreferPowerEfficiency", boolean.class);
+        private static final Method SEND_HINT = resolveSessionMethod("sendHint", int.class);
+
+        private static Class<?> resolveWorkDurationClass() {
+            if (Build.VERSION.SDK_INT < 35) {
+                return null;
+            }
+            try {
+                return Class.forName("android.os.WorkDuration");
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static Method resolveWdMethod(String name) {
+            if (WORK_DURATION_CLASS == null) {
+                return null;
+            }
+            try {
+                return WORK_DURATION_CLASS.getMethod(name, long.class);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static Method resolveSessionMethod(String name, Class<?> paramType) {
+            if (paramType == null || Build.VERSION.SDK_INT < 31) {
+                return null;
+            }
+            try {
+                return android.os.PerformanceHintManager.Session.class.getMethod(name, paramType);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        static Object open(Context ctx, int[] tids, long targetNanos) {
             try {
                 android.os.PerformanceHintManager mgr =
                         (android.os.PerformanceHintManager) ctx.getSystemService("performance_hint");
                 if (mgr == null) return null;
-                return mgr.createHintSession(new int[]{android.os.Process.myTid()}, targetNanos);
+                return mgr.createHintSession(tids, targetNanos);
             } catch (Throwable ignored) {
                 return null;
             }
@@ -267,6 +490,51 @@ public final class AdaptiveFrameRateController {
         static void updateTarget(Object session, long targetNanos) {
             try {
                 ((android.os.PerformanceHintManager.Session) session).updateTargetWorkDuration(targetNanos);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static void setThreads(Object session, int[] tids) {
+            if (session == null || SET_THREADS == null) return;
+            try {
+                SET_THREADS.invoke(session, (Object) tids);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static void setPreferPowerEfficiency(Object session, boolean enabled) {
+            if (session == null || SET_POWER_EFF == null) return;
+            try {
+                SET_POWER_EFF.invoke(session, enabled);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static void sendCpuLoadUp(Object session) {
+            if (session == null || SEND_HINT == null) return;
+            try {
+                SEND_HINT.invoke(session, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static void reportWorkDuration(Object session, long cpuNs, long gpuNs, long totalNs, long startNs) {
+            if (session == null) return;
+            try {
+                if (WORK_DURATION_CLASS != null && REPORT_WD != null && SET_CPU_DUR != null && SET_TOTAL_DUR != null) {
+                    Object wd = WORK_DURATION_CLASS.getDeclaredConstructor().newInstance();
+                    if (SET_WORK_START != null && startNs > 0L) {
+                        SET_WORK_START.invoke(wd, startNs);
+                    }
+                    SET_CPU_DUR.invoke(wd, Math.max(1L, cpuNs));
+                    if (SET_GPU_DUR != null && gpuNs > 0L) {
+                        SET_GPU_DUR.invoke(wd, gpuNs);
+                    }
+                    SET_TOTAL_DUR.invoke(wd, Math.max(1L, totalNs));
+                    REPORT_WD.invoke(session, wd);
+                    return;
+                }
+                ((android.os.PerformanceHintManager.Session) session).reportActualWorkDuration(Math.max(1L, totalNs));
             } catch (Throwable ignored) {
             }
         }

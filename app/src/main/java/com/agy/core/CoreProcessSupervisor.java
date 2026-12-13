@@ -23,6 +23,7 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Supervises the core for its whole life. One pass = install, launch, wait for
@@ -34,6 +35,8 @@ public final class CoreProcessSupervisor {
 
     private static final String TAG = "CoreProcessSupervisor";
     public static final String CORE_STATE_REL_PATH = "logs/core.state.json";
+    private static final long RECLAIM_COOLDOWN_MS = 15_000L;
+    private static final AtomicLong LAST_RECLAIM_ELAPSED_MS = new AtomicLong(0L);
 
     private final Context appContext;
     private final RuntimeManager runtime;
@@ -111,6 +114,9 @@ public final class CoreProcessSupervisor {
                 process = proc;
                 long launchedPid = extractPid(proc);
                 CoreRuntimeState.corePid = launchedPid > 0L ? (int) launchedPid : -1;
+                if (CoreRuntimeState.corePid > 1) {
+                    setProcessThreadsNice(CoreRuntimeState.corePid, -2);
+                }
 
                 final CoreLogWriter.RotatingWriter streamWriter = log;
                 Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
@@ -248,6 +254,11 @@ public final class CoreProcessSupervisor {
                 CoreLogWriter.writeLine(log, readyStatus);
                 WakeLockHolder.getShared().endBootLease(appContext);
                 CoreIdleController.getShared().noteActivity("core_ready");
+                if (pid > 1L) {
+                    final int readyPid = (int) pid;
+                    setProcessThreadsNice(readyPid, 0);
+                    scheduleColdReclaim(appContext.getFilesDir(), readyPid);
+                }
                 return true;
             }
         }
@@ -354,31 +365,184 @@ public final class CoreProcessSupervisor {
 
     /** Adjusts Linux nice priority of the core process threads (0 foreground, +10 background). */
     public static void setCoreBackgroundPriority(final boolean background) {
+        setCoreBackgroundPriority(background, false, null);
+    }
+
+    /**
+     * Adjusts core CPU affinity and nice priority:
+     * - background + !activeWork -> efficiency cores + nice +10
+     * - background + activeWork  -> all cores + nice 0 (do not throttle active agents)
+     * - foreground               -> all cores + nice 0
+     */
+    public static void setCoreBackgroundPriority(final boolean background, final boolean activeWork,
+                                                 final File filesDir) {
         final int pid = CoreRuntimeState.corePid;
-        if (pid <= 0) {
+        if (pid <= 1) {
+            return;
+        }
+        final boolean throttle = background && !activeWork;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                File agyBin = resolveNativeAgy(filesDir);
+                if (agyBin != null) {
+                    String profile = throttle ? "efficiency" : "all";
+                    String niceStr = throttle ? "10" : "0";
+                    if (runQuietNativeCommand(agyBin, "cpu-tune", String.valueOf(pid), profile, niceStr)) {
+                        return;
+                    }
+                }
+                setProcessThreadsNice(pid, throttle ? 10 : 0);
+            }
+        }, "CorePriorityAdjust");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Runs `agy mem-reclaim <pid> --mode pageout` on core (and optionally child node MCPs) off-thread. */
+    public static void reclaimCoreMemoryAsync(final File filesDir, final int corePid,
+                                              final boolean includeChildren) {
+        if (filesDir == null || corePid <= 1) {
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        long prev = LAST_RECLAIM_ELAPSED_MS.get();
+        if (prev > 0L && (now - prev) < RECLAIM_COOLDOWN_MS) {
+            return;
+        }
+        if (!LAST_RECLAIM_ELAPSED_MS.compareAndSet(prev, now)) {
+            return;
+        }
+        final File agyBin = resolveNativeAgy(filesDir);
+        if (agyBin == null) {
             return;
         }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                File taskDir = new File("/proc/" + pid + "/task");
-                String[] tids = taskDir.list();
-                if (tids == null) {
-                    return;
-                }
-                int targetNice = background ? 10 : 0;
-                int limit = Math.min(tids.length, 128);
-                for (int i = 0; i < limit; i++) {
-                    try {
-                        int tid = Integer.parseInt(tids[i]);
-                        android.os.Process.setThreadPriority(tid, targetNice);
-                    } catch (Throwable ignored) {
-                    }
+                runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid), "--mode", "pageout");
+                if (includeChildren) {
+                    reclaimNodeChildren(agyBin, corePid);
                 }
             }
-        }, "CorePriorityAdjust");
+        }, "CoreMemReclaim");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static void scheduleColdReclaim(final File filesDir, final int corePid) {
+        final File agyBin = resolveNativeAgy(filesDir);
+        if (agyBin == null || corePid <= 1) {
+            return;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                ProcessUtils.sleep(8_000L);
+                if (CoreRuntimeState.corePid == corePid) {
+                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid), "--mode", "cold");
+                }
+            }
+        }, "CoreColdReclaim");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static File resolveNativeAgy(File filesDir) {
+        if (filesDir == null) {
+            return null;
+        }
+        File rt = new File(filesDir, "runtime/bin/agy");
+        if (rt.isFile() && rt.canExecute()) {
+            return rt;
+        }
+        File usr = new File(filesDir, "usr/bin/agy");
+        if (usr.isFile() && usr.canExecute()) {
+            return usr;
+        }
+        return null;
+    }
+
+    private static boolean runQuietNativeCommand(File agyBin, String... args) {
+        try {
+            String[] cmd = new String[args.length + 1];
+            cmd[0] = agyBin.getAbsolutePath();
+            System.arraycopy(args, 0, cmd, 1, args.length);
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            try (java.io.InputStream in = p.getInputStream()) {
+                byte[] buf = new byte[256];
+                while (in.read(buf) != -1) {
+                }
+            } catch (Throwable ignored) {
+            }
+            if (!p.waitFor(3000L, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            return p.exitValue() == 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void setProcessThreadsNice(int pid, int targetNice) {
+        File taskDir = new File("/proc/" + pid + "/task");
+        String[] tids = taskDir.list();
+        if (tids == null) {
+            return;
+        }
+        int limit = Math.min(tids.length, 128);
+        for (int i = 0; i < limit; i++) {
+            try {
+                int tid = Integer.parseInt(tids[i]);
+                android.os.Process.setThreadPriority(tid, targetNice);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void reclaimNodeChildren(File agyBin, int parentPid) {
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) {
+            return;
+        }
+        byte[] buf = new byte[256];
+        for (File entry : entries) {
+            String name = entry.getName();
+            if (!name.matches("\\d+")) {
+                continue;
+            }
+            try (FileInputStream in = new FileInputStream(new File(entry, "stat"))) {
+                int n = in.read(buf);
+                if (n <= 0) continue;
+                String stat = new String(buf, 0, n, StandardCharsets.US_ASCII);
+                int rparen = stat.lastIndexOf(')');
+                if (rparen <= 0 || rparen + 2 >= stat.length()) continue;
+                String[] rest = stat.substring(rparen + 2).trim().split("\\s+");
+                if (rest.length >= 2 && Long.parseLong(rest[1]) == parentPid) {
+                    int childPid = Integer.parseInt(name);
+                    if (childPid > 1 && isNodeProcess(entry)) {
+                        runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
+                                "--mode", "pageout", "--anon-only");
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean isNodeProcess(File procEntry) {
+        try (FileInputStream in = new FileInputStream(new File(procEntry, "cmdline"))) {
+            byte[] buf = new byte[256];
+            int n = in.read(buf);
+            if (n <= 0) return false;
+            String cmd = new String(buf, 0, n, StandardCharsets.UTF_8);
+            return cmd.contains("/node") || cmd.startsWith("node");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static long extractPid(Process proc) {

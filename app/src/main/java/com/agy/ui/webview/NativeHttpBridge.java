@@ -1,11 +1,17 @@
 package com.agy.ui.webview;
 
+import android.net.Uri;
+import android.os.Build;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebView;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -51,6 +57,7 @@ public final class NativeHttpBridge {
     }
     private final ConcurrentHashMap<String, ActiveRequest> requests = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private volatile WebMessagePort messagePort;
 
     private static final class ActiveRequest {
         final String id;
@@ -120,10 +127,46 @@ public final class NativeHttpBridge {
         }
     }
 
+    /** Installs a zero-eval WebMessagePort receiver on the trusted top-level document. */
+    public void attachWebMessageChannel() {
+        if (closed.get() || webView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        try {
+            webView.evaluateJavascript(
+                    "(function(){if(window.__agNativeMsgWired)return;window.__agNativeMsgWired=1;"
+                            + "window.addEventListener('message',function(e){"
+                            + "if(e&&e.data==='__agy_http_port__'&&e.ports&&e.ports[0]){"
+                            + "var p=e.ports[0];"
+                            + "p.onmessage=function(m){try{var d=JSON.parse(m.data);"
+                            + "window.__agyNativeHttpEvent&&window.__agyNativeHttpEvent(d.id,d.type,d.data);"
+                            + "}catch(_){}};if(p.start)p.start();}});})();",
+                    null);
+            WebMessagePort[] channel = webView.createWebMessageChannel();
+            if (channel != null && channel.length == 2) {
+                WebMessagePort old = messagePort;
+                messagePort = channel[0];
+                if (old != null) {
+                    try { old.close(); } catch (Throwable ignored) {}
+                }
+                webView.postWebMessage(
+                        new WebMessage("__agy_http_port__", new WebMessagePort[]{channel[1]}),
+                        Uri.EMPTY);
+            }
+        } catch (Throwable ignored) {
+            messagePort = null;
+        }
+    }
+
     /** Native lifecycle only: cancel I/O and suppress callbacks before destroy. */
     public void shutdown() {
         if (!closed.compareAndSet(false, true)) {
             return;
+        }
+        WebMessagePort port = messagePort;
+        messagePort = null;
+        if (port != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try { port.close(); } catch (Throwable ignored) {}
         }
         for (ActiveRequest request : requests.values()) {
             request.abort();
@@ -215,11 +258,28 @@ public final class NativeHttpBridge {
                     ? connection.getErrorStream() : connection.getInputStream()) {
                 if (input != null) {
                     byte[] buffer = new byte[16384];
+                    ByteArrayOutputStream batch = new ByteArrayOutputStream(8192);
+                    long lastFlushMs = SystemClock.uptimeMillis();
                     while (!request.aborted.get() && !closed.get()) {
                         int count = input.read(buffer);
-                        if (count == -1) break;
-                        if (count == 0) continue;
-                        String chunk = Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP);
+                        if (count == -1) {
+                            break;
+                        }
+                        if (count == 0) {
+                            continue;
+                        }
+                        batch.write(buffer, 0, count);
+                        long nowMs = SystemClock.uptimeMillis();
+                        if (batch.size() >= 8192 || (nowMs - lastFlushMs) >= 12L) {
+                            byte[] bytes = batch.toByteArray();
+                            batch.reset();
+                            lastFlushMs = nowMs;
+                            String chunk = Base64.encodeToString(bytes, Base64.NO_WRAP);
+                            emit(request, "chunk", JSONObject.quote(chunk), false);
+                        }
+                    }
+                    if (batch.size() > 0 && !request.aborted.get() && !closed.get()) {
+                        String chunk = Base64.encodeToString(batch.toByteArray(), Base64.NO_WRAP);
                         emit(request, "chunk", JSONObject.quote(chunk), false);
                     }
                 }
@@ -240,11 +300,26 @@ public final class NativeHttpBridge {
         }
     }
 
-    private void emit(final ActiveRequest request, String type, String jsonData,
+    private void emit(final ActiveRequest request, final String type, final String jsonData,
                       final boolean terminal) {
         if (request.aborted.get() || closed.get()) {
             if (terminal) requests.remove(request.id, request);
             return;
+        }
+        final WebMessagePort port = messagePort;
+        if (port != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                String msgJson = "{\"id\":" + JSONObject.quote(request.id)
+                        + ",\"type\":" + JSONObject.quote(type)
+                        + ",\"data\":" + jsonData + "}";
+                port.postMessage(new WebMessage(msgJson));
+                if (terminal) {
+                    requests.remove(request.id, request);
+                }
+                return;
+            } catch (Throwable ignored) {
+                messagePort = null;
+            }
         }
         // JSON escaping also covers quotes/backslashes in IDs, headers and errors.
         // Escape JS line separators for older WebView JavaScript parsers as well.

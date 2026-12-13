@@ -166,6 +166,11 @@ public final class WebViewHost {
         AppLoader.load(context, webView, theme, bridge, initialInsets, extraKeysVisible);
     }
 
+    /** Attaches a WebMessagePort fast-path for NativeHttpBridge on the trusted origin. */
+    public void attachNativeHttpMessageChannel() {
+        nativeHttpBridge.attachWebMessageChannel();
+    }
+
     /** Must run before the owning activity destroys the WebView. */
     public void destroy() {
         nativeHttpBridge.shutdown();

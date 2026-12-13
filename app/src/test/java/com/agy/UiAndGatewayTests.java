@@ -98,6 +98,8 @@ final class UiAndGatewayTests {
                 SystemGatewayServer.resolveAllowedAssetOrigin("https://evil.com", 45157) == null);
         check("reject null asset origin",
                 SystemGatewayServer.resolveAllowedAssetOrigin(null, 45157) == null);
+        check("WebBrowserAutomationHandler idle close delay configured",
+                com.agy.gateway.handlers.WebBrowserAutomationHandler.IDLE_CLOSE_DELAY_MS >= 30_000L);
     }
 
     private static void testEdgeToEdge() {

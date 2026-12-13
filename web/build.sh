@@ -171,6 +171,14 @@ emit_bundle
 
 [ "${#bundle_names[@]}" -gt 0 ] || die "no bundles emitted"
 
+if [ -f "$SCRIPT_DIR/compiled_tailwind.css" ] && [ -f "$SCRIPT_DIR/tools/optimize_css.py" ]; then
+    PYTHON_CSS_BIN="python3"
+    command -v python3 >/dev/null 2>&1 || PYTHON_CSS_BIN="python"
+    "$PYTHON_CSS_BIN" -B "$SCRIPT_DIR/tools/optimize_css.py" \
+        "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css" \
+        || cp -f "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css"
+fi
+
 MAIN_CHUNKS=12
 MAIN_SPLIT_DIR="$GEN_DIR/main"
 if [ -n "$REUSED_MAIN_DIR" ] && [ -d "$REUSED_MAIN_DIR/main" ]; then

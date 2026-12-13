@@ -42,7 +42,11 @@ def dostime(dt):
 def _entry_alignment(filename, compress_type, default_alignment):
     if compress_type != zipfile.ZIP_STORED:
         return 1
-    return 16384 if filename.endswith(".so") else default_alignment
+    if filename.endswith(".so"):
+        return 16384
+    if filename.endswith(".dex") or filename == "resources.arsc":
+        return 4096
+    return default_alignment
 
 
 def _pad_extra_for_alignment(local_header_offset, filename_len, extra, entry_align):

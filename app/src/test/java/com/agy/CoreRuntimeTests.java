@@ -228,21 +228,21 @@ final class CoreRuntimeTests {
     }
 
     private static void testCoreEnvironmentMobileGoTuning() {
-        check("mem limit default 0", CoreEnvironment.computeGoMemLimitMiB(0L) == 384L);
-        check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 384L);
-        check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 256L);
-        check("mem limit sixteenth 4GiB", CoreEnvironment.computeGoMemLimitMiB(4L * 1024L * 1024L * 1024L) == 256L);
-        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 512L);
-        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 640L);
-        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 640L);
+        check("mem limit default 0", CoreEnvironment.computeGoMemLimitMiB(0L) == 288L);
+        check("mem limit default negative", CoreEnvironment.computeGoMemLimitMiB(-1024L) == 288L);
+        check("mem limit floor 1GiB", CoreEnvironment.computeGoMemLimitMiB(1024L * 1024L * 1024L) == 224L);
+        check("mem limit slice 4GiB", CoreEnvironment.computeGoMemLimitMiB(4L * 1024L * 1024L * 1024L) == 224L);
+        check("mem limit 8GiB", CoreEnvironment.computeGoMemLimitMiB(8L * 1024L * 1024L * 1024L) == 256L);
+        check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 384L);
+        check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 384L);
 
-        check("gogc 60 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 60);
-        check("gogc 40 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 40);
+        check("gogc 45 on >=8GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 45);
+        check("gogc 35 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 35);
 
         check("gomaxprocs default 0", CoreEnvironment.computeGoMaxProcs(0) == 4);
         check("gomaxprocs floor 1", CoreEnvironment.computeGoMaxProcs(1) == 2);
         check("gomaxprocs mid 4", CoreEnvironment.computeGoMaxProcs(4) == 4);
-        check("gomaxprocs cap 8", CoreEnvironment.computeGoMaxProcs(8) == 4);
+        check("gomaxprocs Tensor G5 8 cores", CoreEnvironment.computeGoMaxProcs(8) == 5);
     }
 
     private static void testRuntimeManagerCpuFeatures() {

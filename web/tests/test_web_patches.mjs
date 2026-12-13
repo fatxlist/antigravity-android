@@ -2874,6 +2874,8 @@ function createMockDom() {
   vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), windowObj);
 
   assert.ok(windowObj.__agLazy && typeof windowObj.__agLazy.load === 'function', '__agLazy.load must exist');
+  assert.ok(typeof windowObj.__agLazy.ensurePrism === 'function', '__agLazy.ensurePrism must exist');
+  assert.ok(fs.existsSync(path.join(GEN_DIR, 'compiled_tailwind.css')), 'generated/compiled_tailwind.css must exist');
   assert.ok(windowObj.__agExternalModels && windowObj.__agExternalModels.__lazy === true, '__agExternalModels lazy stub must exist');
   assert.ok(windowObj.AgyCustomProvider && windowObj.AgyCustomProvider.__lazy === true, 'AgyCustomProvider lazy stub must exist');
 
@@ -2909,7 +2911,7 @@ function createMockDom() {
 
   const indexHtml = fs.readFileSync(path.join(GEN_DIR, '..', 'index.html'), 'utf8');
   const compactLinkIdx = indexHtml.indexOf('./compact_layout.css');
-  const tailwindLinkIdx = indexHtml.indexOf('./compiled_tailwind.css');
+  const tailwindLinkIdx = indexHtml.indexOf('./generated/compiled_tailwind.css');
   assert.ok(compactLinkIdx !== -1 && tailwindLinkIdx !== -1 && compactLinkIdx < tailwindLinkIdx, 'compact_layout.css must precede compiled_tailwind.css in index.html');
   for (const lazyPatch of ['external_models.js', 'github_device_auth.js', 'project_delete_folder.js']) {
     assert.ok(!indexHtml.includes(`./generated/patches/${lazyPatch}`), `index.html must not eagerly load ${lazyPatch}`);

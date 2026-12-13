@@ -178,6 +178,28 @@ function installTerminalTouchScroll(global, doc) {
     }
 
     var touchMoveBound = false;
+    var pendingWheelDelta = 0;
+    var wheelRafId = null;
+
+    function flushWheelDelta() {
+      wheelRafId = null;
+      if (pendingWheelDelta !== 0 && scrollTarget) {
+        var delta = pendingWheelDelta;
+        pendingWheelDelta = 0;
+        dispatchWheel(scrollTarget, delta);
+      }
+    }
+
+    function scheduleWheelDelta(delta) {
+      pendingWheelDelta += delta;
+      if (typeof global.requestAnimationFrame === 'function') {
+        if (wheelRafId === null) {
+          wheelRafId = global.requestAnimationFrame(flushWheelDelta);
+        }
+      } else {
+        flushWheelDelta();
+      }
+    }
 
     function onTermTouchMove(e) {
       if (!activeTerm || !e.touches || e.touches.length !== 1) return;
@@ -194,7 +216,7 @@ function installTerminalTouchScroll(global, doc) {
       if (isScrolling) {
         if (e.cancelable) e.preventDefault();
         if (Math.abs(dy) > 0.5) {
-          dispatchWheel(scrollTarget, dy * 1.4);
+          scheduleWheelDelta(dy * 1.4);
           if (dt > 0 && dt < 120) {
             velocityY = (-(dy) / dt) * 16.0 * VELOCITY_SCALE * 0.5 + velocityY * 0.5;
           }
@@ -250,6 +272,7 @@ function installTerminalTouchScroll(global, doc) {
 
     function onTouchFinish() {
       unbindTouchMove();
+      flushWheelDelta();
       if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
         lastAnimTs = 0;
         animFrameId = global.requestAnimationFrame(runMomentum);

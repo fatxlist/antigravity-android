@@ -587,7 +587,7 @@ function installStyles(documentRef) {
       '  contain: style;',
       '}',
       'pre, .code-block, .md-table-scroll {',
-      '  contain: style;',
+      '  contain: layout paint style;',
       '  overscroll-behavior-x: contain;',
       '}',
       '.transition-\\[height\\], .transition-\\[width\\],',
@@ -866,6 +866,43 @@ installResizeObserverGate(global);
 installFocusGuard(global, doc);
 installStyles(doc);
 installMediaErrorFallback(doc);
+
+(function installScrollLtpoBridge(win, documentRef) {
+  try {
+    if (win.__agScrollLtpoInstalled || !documentRef || typeof documentRef.addEventListener !== 'function') return;
+    win.__agScrollLtpoInstalled = true;
+    var active = false;
+    var timer = 0;
+    function notifyHost(next) {
+      if (active === next) return;
+      active = next;
+      win.__AG_TOUCH_SCROLLING__ = next;
+      try {
+        if (win.Android && typeof win.Android.onWebScrollState === 'function' && win.__AG_NATIVE_BRIDGE_TOKEN__) {
+          win.Android.onWebScrollState(String(win.__AG_NATIVE_BRIDGE_TOKEN__), next);
+        }
+      } catch (_) {}
+    }
+    function armScroll() {
+      notifyHost(true);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(function () {
+        timer = 0;
+        notifyHost(false);
+      }, 180);
+    }
+    documentRef.addEventListener('scroll', function (ev) {
+      var t = ev && ev.target;
+      if (t && t.closest && t.closest('[data-testid="autoscroll-viewport"], .jetski-scrollable-element')) {
+        armScroll();
+      }
+    }, { capture: true, passive: true });
+    documentRef.addEventListener('scrollend', function () {
+      if (timer) { clearTimeout(timer); timer = 0; }
+      notifyHost(false);
+    }, { capture: true, passive: true });
+  } catch (_) {}
+})(global, doc);
 
 global.__agWebOptimizations = {
   installed: true,

@@ -24,6 +24,28 @@
     return url;
   }
 
+  function buildRootAssetUrl(relPath) {
+    var clean = String(relPath || '').replace(/^\.?\//, '');
+    var base = './';
+    try {
+      if (doc && doc.querySelector) {
+        var s = doc.querySelector('script[src*="/assets/generated/"]');
+        if (s && s.src) {
+          var idx = s.src.indexOf('/assets/generated/');
+          if (idx !== -1) base = s.src.slice(0, idx + '/assets/'.length);
+        }
+      }
+    } catch (_) {}
+    var url = base + clean;
+    try {
+      var ver = global.__AG_ASSET_VERSION__;
+      if (ver) {
+        url += (url.indexOf('?') === -1 ? '?' : '&') + 'v=' + encodeURIComponent(String(ver));
+      }
+    } catch (_) {}
+    return url;
+  }
+
   function flushCallbacks(relPath) {
     var list = readyCallbacks[relPath];
     if (!list || !list.length) return;
@@ -85,8 +107,52 @@
     flushCallbacks(relPath);
   }
 
+  function loadAsset(relPath) {
+    var key = 'root:' + relPath;
+    if (loaded[key]) return Promise.resolve();
+    if (inflight[key]) return inflight[key];
+    if (!doc || !doc.createElement) return Promise.resolve();
+
+    var p = new Promise(function (resolve, reject) {
+      var parent = doc.head || doc.body || doc.documentElement;
+      if (!parent) {
+        resolve();
+        return;
+      }
+      var script = doc.createElement('script');
+      script.defer = true;
+      script.async = false;
+      script.src = buildRootAssetUrl(relPath);
+      script.onload = function () {
+        loaded[key] = true;
+        delete inflight[key];
+        resolve();
+      };
+      script.onerror = function (err) {
+        delete inflight[key];
+        reject(err || new Error('Failed to load ' + relPath));
+      };
+      parent.appendChild(script);
+    });
+    inflight[key] = p;
+    return p;
+  }
+
+  function ensurePrism() {
+    if (global.Prism && global.Prism.languages) return Promise.resolve();
+    return loadAsset('prism_bundle.js').then(function () {
+      try {
+        if (typeof global.dispatchEvent === 'function' && typeof global.CustomEvent === 'function') {
+          global.dispatchEvent(new global.CustomEvent('agy:prism-ready'));
+        }
+      } catch (_) {}
+    }, function () {});
+  }
+
   var lazy = {
     load: load,
+    loadAsset: loadAsset,
+    ensurePrism: ensurePrism,
     isLoaded: isLoaded,
     whenReady: whenReady,
     markLoaded: markLoaded
@@ -181,6 +247,19 @@
         lazy.load('patches/custom_provider.js').catch(function () {});
       }
     }
+    if (!global.Prism && doc.querySelector('pre, code[class*="language-"]')) {
+      ensurePrism();
+    }
+  }
+
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('load', function () {
+      if (global.Prism) return;
+      var schedule = typeof global.requestIdleCallback === 'function'
+        ? function (fn) { global.requestIdleCallback(fn, { timeout: 2500 }); }
+        : function (fn) { global.setTimeout(fn, 1500); };
+      schedule(ensurePrism);
+    }, { once: true, passive: true });
   }
 
   var unsub = null;
