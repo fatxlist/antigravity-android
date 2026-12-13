@@ -49,6 +49,7 @@ public final class SeedPackageInstaller {
 
         boolean changed = false;
         boolean updated = false;
+        boolean stateDirty = false;
         for (String packageName : packages) {
             if ("ready".equals(state.getProperty(packageName + ".status"))) {
                 File readyBin = new File(prefix, "bin/" + executableNameForPackage(packageName));
@@ -62,6 +63,7 @@ public final class SeedPackageInstaller {
                     : logFile;
             if (isPackageAvailable(context, prefix, packageName, pkgLogFile)) {
                 state.setProperty(packageName + ".status", "ready");
+                stateDirty = true;
                 continue;
             }
             long lastAttempt = parseLong(state.getProperty(packageName + ".lastAttempt"));
@@ -74,6 +76,7 @@ public final class SeedPackageInstaller {
             if (!hasNetwork(context)) {
                 state.setProperty(packageName + ".status", "pending-network");
                 writeState(stateFile, state);
+                stateDirty = false;
                 Log.i(TAG, packageName + " is a default seed; waiting for a network connection");
                 continue;
             }
@@ -90,6 +93,7 @@ public final class SeedPackageInstaller {
                 if (isPackageAvailable(context, prefix, packageName, pkgLogFile)) {
                     state.setProperty(packageName + ".status", "ready");
                     writeState(stateFile, state);
+                    stateDirty = false;
                     continue;
                 }
                 if (!updated) {
@@ -116,9 +120,13 @@ public final class SeedPackageInstaller {
                             + "; see " + pkgLogFile);
                 }
                 writeState(stateFile, state);
+                stateDirty = false;
             } finally {
                 releaseNodeBootstrapLock(lockDir);
             }
+        }
+        if (stateDirty) {
+            writeState(stateFile, state);
         }
         return changed;
     }

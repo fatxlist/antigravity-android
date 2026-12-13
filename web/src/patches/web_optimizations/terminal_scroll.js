@@ -102,12 +102,12 @@ function installTerminalTouchScroll(global, doc) {
       if (cls.indexOf('xterm') !== -1 || cls.indexOf('terminal') !== -1) return true;
       if (node.getAttribute) {
         var tid = node.getAttribute('data-testid') || '';
-        if (tid.indexOf('terminal') !== -1) return true;
+        if (tid.indexOf('terminal') !== -1 || tid.indexOf('aux') !== -1 || tid.indexOf('panel') !== -1) return true;
       }
-      var hasChildren = typeof node.childElementCount === 'number'
-        ? node.childElementCount > 0
-        : !!(node.children && node.children.length > 0);
-      return hasChildren;
+      if ((tag === 'SECTION' || tag === 'ASIDE') && node.querySelector) {
+        try { return Boolean(node.querySelector(TERM_SELECTOR)); } catch (_) {}
+      }
+      return false;
     }
 
     function flushPendingMarks() {
@@ -168,7 +168,7 @@ function installTerminalTouchScroll(global, doc) {
     }
 
     if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(onTermMutations, { structuralOnly: true });
+      global.__AG_DOM_HUB__.subscribe(onTermMutations, { structuralOnly: true, outsideChatOnly: true });
     } else if (typeof global.MutationObserver === 'function') {
       var observer = new global.MutationObserver(onTermMutations);
       var obsRoot = doc.body || doc.documentElement;
@@ -178,6 +178,28 @@ function installTerminalTouchScroll(global, doc) {
     }
 
     var touchMoveBound = false;
+    var pendingWheelDelta = 0;
+    var wheelRafId = null;
+
+    function flushWheelDelta() {
+      wheelRafId = null;
+      if (pendingWheelDelta !== 0 && scrollTarget) {
+        var delta = pendingWheelDelta;
+        pendingWheelDelta = 0;
+        dispatchWheel(scrollTarget, delta);
+      }
+    }
+
+    function scheduleWheelDelta(delta) {
+      pendingWheelDelta += delta;
+      if (typeof global.requestAnimationFrame === 'function') {
+        if (wheelRafId === null) {
+          wheelRafId = global.requestAnimationFrame(flushWheelDelta);
+        }
+      } else {
+        flushWheelDelta();
+      }
+    }
 
     function onTermTouchMove(e) {
       if (!activeTerm || !e.touches || e.touches.length !== 1) return;
@@ -194,7 +216,7 @@ function installTerminalTouchScroll(global, doc) {
       if (isScrolling) {
         if (e.cancelable) e.preventDefault();
         if (Math.abs(dy) > 0.5) {
-          dispatchWheel(scrollTarget, dy * 1.4);
+          scheduleWheelDelta(dy * 1.4);
           if (dt > 0 && dt < 120) {
             velocityY = (-(dy) / dt) * 16.0 * VELOCITY_SCALE * 0.5 + velocityY * 0.5;
           }
@@ -250,6 +272,7 @@ function installTerminalTouchScroll(global, doc) {
 
     function onTouchFinish() {
       unbindTouchMove();
+      flushWheelDelta();
       if (isScrolling && Math.abs(velocityY) >= MIN_VELOCITY && typeof global.requestAnimationFrame === 'function') {
         lastAnimTs = 0;
         animFrameId = global.requestAnimationFrame(runMomentum);

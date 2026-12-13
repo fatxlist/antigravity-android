@@ -60,8 +60,36 @@ public final class AgyNotificationListenerService extends NotificationListenerSe
     private static final Map<String, Long> recentFingerprints = new HashMap<>();
     private static final Map<String, Long> ruleLastFiredAt = new HashMap<>();
     private static boolean historyHydrated = false;
+    private static final Object VIP_CACHE_LOCK = new Object();
+    private static long cachedVipMtime = -1L;
+    private static long cachedVipLen = -1L;
+    private static String cachedVipRaw = null;
 
-    private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService bgExecutor = newBgExecutor();
+
+    private static ExecutorService newBgExecutor() {
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<Runnable>(), r -> {
+                    Thread t = new Thread(r, "agy-notif-bg");
+                    t.setDaemon(true);
+                    return t;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    public static void trimMemoryCaches() {
+        synchronized (HISTORY_LOCK) {
+            recentFingerprints.clear();
+            ruleLastFiredAt.clear();
+        }
+        synchronized (VIP_CACHE_LOCK) {
+            cachedVipRaw = null;
+            cachedVipMtime = -1L;
+            cachedVipLen = -1L;
+        }
+    }
 
     public static AgyNotificationListenerService getInstance() {
         return instance;
@@ -142,15 +170,20 @@ public final class AgyNotificationListenerService extends NotificationListenerSe
         }
 
         final long now = System.currentTimeMillis();
-        final String fp = pkg + "|" + title + "|" + (bigText.isEmpty() ? text : bigText);
+        String fpRaw = pkg + "|" + title + "|" + (bigText.isEmpty() ? text : bigText);
+        final String fp = fpRaw.length() > 128 ? fpRaw.substring(0, 96) + "#" + fpRaw.hashCode() : fpRaw;
         synchronized (HISTORY_LOCK) {
             Long prev = recentFingerprints.get(fp);
             if (prev != null && (now - prev) < DEDUP_WINDOW_MS) {
                 return;
             }
             recentFingerprints.put(fp, now);
-            if (recentFingerprints.size() > 500) {
-                recentFingerprints.clear();
+            if (recentFingerprints.size() > 256) {
+                java.util.Iterator<Map.Entry<String, Long>> it = recentFingerprints.entrySet().iterator();
+                while (it.hasNext()) {
+                    if (now - it.next().getValue() >= DEDUP_WINDOW_MS) it.remove();
+                }
+                if (recentFingerprints.size() > 500) recentFingerprints.clear();
             }
         }
 
@@ -436,9 +469,36 @@ public final class AgyNotificationListenerService extends NotificationListenerSe
 
     private static JSONObject loadVipConfig(Context appCtx) {
         File f = vipConfigFile(appCtx);
-        if (!f.isFile()) return new JSONObject();
+        if (!f.isFile()) {
+            synchronized (VIP_CACHE_LOCK) {
+                cachedVipRaw = null;
+                cachedVipMtime = -1L;
+                cachedVipLen = -1L;
+            }
+            return new JSONObject();
+        }
+        long mtime = f.lastModified();
+        long len = f.length();
+        String cached = null;
+        synchronized (VIP_CACHE_LOCK) {
+            if (cachedVipRaw != null && cachedVipMtime == mtime && cachedVipLen == len) {
+                cached = cachedVipRaw;
+            }
+        }
+        if (cached != null) {
+            try {
+                return cached.isEmpty() ? new JSONObject() : new JSONObject(cached);
+            } catch (Throwable ignored) {
+                return new JSONObject();
+            }
+        }
         try (FileInputStream in = new FileInputStream(f)) {
             String raw = IoUtil.readAll(in, "UTF-8").trim();
+            synchronized (VIP_CACHE_LOCK) {
+                cachedVipRaw = raw;
+                cachedVipMtime = mtime;
+                cachedVipLen = len;
+            }
             return raw.isEmpty() ? new JSONObject() : new JSONObject(raw);
         } catch (Throwable ignored) {
             return new JSONObject();
@@ -447,7 +507,14 @@ public final class AgyNotificationListenerService extends NotificationListenerSe
 
     private static void saveVipConfig(Context appCtx, JSONObject cfg) {
         try {
-            AtomicFileWriter.writeText(vipConfigFile(appCtx), cfg.toString(2) + "\n");
+            File f = vipConfigFile(appCtx);
+            String text = cfg.toString(2) + "\n";
+            AtomicFileWriter.writeText(f, text);
+            synchronized (VIP_CACHE_LOCK) {
+                cachedVipRaw = text.trim();
+                cachedVipMtime = f.lastModified();
+                cachedVipLen = f.length();
+            }
         } catch (Throwable ignored) {
         }
     }

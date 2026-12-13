@@ -37,11 +37,13 @@ public final class AssetUnpacker {
         final String rel;
         final File target;
         final String expectedSha;
+        final long sizeHint;
 
-        ManifestEntry(String rel, File target, String expectedSha) {
+        ManifestEntry(String rel, File target, String expectedSha, long sizeHint) {
             this.rel = rel;
             this.target = target;
             this.expectedSha = expectedSha;
+            this.sizeHint = sizeHint;
         }
     }
 
@@ -106,7 +108,10 @@ public final class AssetUnpacker {
                 throw new IOException("invalid manifest path: " + rel);
             }
             String expected = verifySha256 ? files.optString(rel, null) : null;
-            entries.add(new ManifestEntry(rel, target, expected));
+            long sizeHint = verifySha256
+                    ? (rel.endsWith("liblanguage_server.so") ? Long.MAX_VALUE : 0L)
+                    : files.optLong(rel, 0L);
+            entries.add(new ManifestEntry(rel, target, expected, sizeHint));
             if ("manifest.json".equals(rel)) {
                 copiedManifest = true;
             }
@@ -114,9 +119,15 @@ public final class AssetUnpacker {
         if (entries.isEmpty()) {
             return false;
         }
+        java.util.Collections.sort(entries, new java.util.Comparator<ManifestEntry>() {
+            @Override
+            public int compare(ManifestEntry a, ManifestEntry b) {
+                return Long.compare(b.sizeHint, a.sizeHint);
+            }
+        });
 
-        int workers = Math.min(4, Math.max(1, Math.min(entries.size(),
-                Runtime.getRuntime().availableProcessors() / 2)));
+        int workers = Math.min(6, Math.max(1, Math.min(entries.size(),
+                Math.max(2, Runtime.getRuntime().availableProcessors() - 2))));
         if (workers <= 1) {
             for (ManifestEntry entry : entries) {
                 copyManifestEntry(assets, assetDir, entry, verifySha256);

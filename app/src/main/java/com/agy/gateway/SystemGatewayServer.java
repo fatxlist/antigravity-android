@@ -16,6 +16,7 @@ import com.agy.util.AtomicFileWriter;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -25,7 +26,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.StandardSocketOptions;
 import java.net.URLDecoder;
+import java.nio.channels.FileChannel;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -58,7 +63,22 @@ public final class SystemGatewayServer {
     public static final String AUTH_HEADER = "authorization";
     private static final int CLIENT_SOCKET_TIMEOUT_MS = 30_000;
     private static final int KEEPALIVE_IDLE_TIMEOUT_MS = 1_500;
+    private static final int KEEPALIVE_BUSY_IDLE_TIMEOUT_MS = 250;
     private static final int MAX_KEEPALIVE_REQS = 32;
+    private static final ThreadLocal<byte[]> STREAM_COPY_BUF = new ThreadLocal<byte[]>() {
+        @Override
+        protected byte[] initialValue() {
+            return new byte[32 * 1024];
+        }
+    };
+    private static final ThreadLocal<SimpleDateFormat> HTTP_DATE_FMT = new ThreadLocal<SimpleDateFormat>() {
+        @Override
+        protected SimpleDateFormat initialValue() {
+            SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+            fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
+            return fmt;
+        }
+    };
     private static volatile int activePort = DEFAULT_PORT;
     private static volatile boolean serverRunning = false;
 
@@ -67,11 +87,15 @@ public final class SystemGatewayServer {
     private final GatewayDispatcher dispatcher;
     private final LogRingBuffer logBuffer;
     private final LocalAssetServer staticAssetServer = new LocalAssetServer();
-    private final ExecutorService executor = createGatewayExecutor();
+    private volatile File cachedWebDir;
+    private volatile String cachedCanonicalWeb;
+    private final ThreadPoolExecutor executorPool = createGatewayExecutor();
+    private final ExecutorService executor = executorPool;
     private final String gatewayToken;
     private final AtomicInteger activeRequests = new AtomicInteger(0);
 
     private volatile boolean running = false;
+    private ServerSocketChannel serverChannel;
     private ServerSocket serverSocket;
     private Thread acceptThread;
 
@@ -166,15 +190,20 @@ public final class SystemGatewayServer {
         acceptThread = new Thread(() -> {
             try {
                 try {
-                    serverSocket = new ServerSocket();
-                    serverSocket.setReuseAddress(true);
-                    serverSocket.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverChannel = ServerSocketChannel.open();
+                    serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+                    serverChannel.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverSocket = serverChannel.socket();
                 } catch (IOException e) {
                     Log.w(TAG, "Port " + port + " in use, trying fallback " + (port + 2));
+                    if (serverChannel != null) {
+                        try { serverChannel.close(); } catch (Exception ignored) {}
+                    }
                     port = port + 2;
-                    serverSocket = new ServerSocket();
-                    serverSocket.setReuseAddress(true);
-                    serverSocket.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverChannel = ServerSocketChannel.open();
+                    serverChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+                    serverChannel.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50);
+                    serverSocket = serverChannel.socket();
                 }
                 activePort = port;
                 serverRunning = true;
@@ -185,15 +214,16 @@ public final class SystemGatewayServer {
                     AtomicFileWriter.writeText(pFile, port + "\n");
                 } catch (Throwable ignored) {}
 
-                while (running && !serverSocket.isClosed()) {
+                while (running && serverChannel != null && serverChannel.isOpen()) {
                     try {
-                        Socket client = serverSocket.accept();
+                        SocketChannel clientChannel = serverChannel.accept();
+                        Socket client = clientChannel.socket();
                         client.setSoTimeout(CLIENT_SOCKET_TIMEOUT_MS);
                         try {
                             client.setTcpNoDelay(true);
                         } catch (Exception ignored) {}
                         try {
-                            executor.submit(() -> handleClient(client));
+                            executor.submit(() -> handleClient(clientChannel, client));
                         } catch (RejectedExecutionException rej) {
                             closeQuietly(client);
                         }
@@ -213,6 +243,11 @@ public final class SystemGatewayServer {
         running = false;
         serverRunning = false;
         CoreRuntimeState.notifyStateChanged();
+        if (serverChannel != null) {
+            try {
+                serverChannel.close();
+            } catch (Exception ignored) {}
+        }
         if (serverSocket != null) {
             try {
                 serverSocket.close();
@@ -226,13 +261,13 @@ public final class SystemGatewayServer {
         Log.i(TAG, "System Gateway stopped.");
     }
 
-    private static ExecutorService createGatewayExecutor() {
+    private static ThreadPoolExecutor createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                12,
-                12,
-                15L,
+                6,
+                16,
+                10L,
                 TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(32),
+                new ArrayBlockingQueue<>(64),
                 new ThreadFactory() {
                     private final AtomicInteger seq = new AtomicInteger(1);
 
@@ -247,6 +282,15 @@ public final class SystemGatewayServer {
         return pool;
     }
 
+    public void clearStaticAssetCache() {
+        staticAssetServer.clearCache();
+    }
+
+    public void trimMemory(boolean critical) {
+        staticAssetServer.clearCache();
+        dispatcher.trimMemory(critical);
+    }
+
     private static void closeQuietly(Socket socket) {
         if (socket != null) {
             try {
@@ -256,17 +300,19 @@ public final class SystemGatewayServer {
         }
     }
 
-    private void handleClient(Socket client) {
+    private void handleClient(SocketChannel clientChannel, Socket client) {
         byte[] lineBuf = new byte[MAX_HEADER_LINE_BYTES];
         try (Socket sock = client;
              InputStream in = new BufferedInputStream(sock.getInputStream(), 8192);
-             OutputStream out = sock.getOutputStream()) {
+             OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 16 * 1024)) {
 
             for (int reqIdx = 0; reqIdx < MAX_KEEPALIVE_REQS && running; reqIdx++) {
                 boolean gatewayRefHeld = false;
                 try {
                     if (reqIdx > 0) {
-                        sock.setSoTimeout(KEEPALIVE_IDLE_TIMEOUT_MS);
+                        boolean busy = !executorPool.getQueue().isEmpty()
+                                || executorPool.getActiveCount() >= 8;
+                        sock.setSoTimeout(busy ? KEEPALIVE_BUSY_IDLE_TIMEOUT_MS : KEEPALIVE_IDLE_TIMEOUT_MS);
                     }
                     String reqLine;
                     try {
@@ -329,7 +375,7 @@ public final class SystemGatewayServer {
                             && running;
 
                     if ("GET".equals(method) && path.startsWith("/assets/")) {
-                        serveStaticAsset(path, headers, out, keepAlive);
+                        serveStaticAsset(path, headers, out, clientChannel, keepAlive);
                         if (!keepAlive) {
                             return;
                         }
@@ -584,18 +630,32 @@ public final class SystemGatewayServer {
     }
 
     private void serveStaticAsset(String path, Map<String, String> headers,
-                                  OutputStream out, boolean keepAlive) throws IOException {
+                                  OutputStream out, SocketChannel clientChannel,
+                                  boolean keepAlive) throws IOException {
         int q = path.indexOf('?');
         String rawPath = q >= 0 ? path.substring(0, q) : path;
         String query = q >= 0 ? path.substring(q + 1) : "";
         String relPath = rawPath.substring("/assets/".length());
-        File webDir = new File(context.getFilesDir(), "web");
+        File webDir = cachedWebDir;
+        String canonicalWeb = cachedCanonicalWeb;
+        if (webDir == null || canonicalWeb == null) {
+            webDir = new File(context.getFilesDir(), "web");
+            try {
+                canonicalWeb = webDir.getCanonicalPath();
+                if (webDir.isDirectory()) {
+                    cachedWebDir = webDir;
+                    cachedCanonicalWeb = canonicalWeb;
+                }
+            } catch (Exception ignored) {
+                canonicalWeb = null;
+            }
+        }
         boolean forbiddenManifest = "manifest.json".equalsIgnoreCase(relPath)
                 || relPath.toLowerCase(Locale.US).endsWith("/manifest.json");
         LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.startsWith("/")
-                || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest)
+                || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest || canonicalWeb == null)
                 ? null
-                : staticAssetServer.resolveAsset(webDir, relPath);
+                : staticAssetServer.resolveAsset(webDir, canonicalWeb, relPath);
         String cors = assetCorsHeaders(headers);
         if (asset == null) {
             byte[] nf = "Not Found".getBytes(StandardCharsets.UTF_8);
@@ -637,24 +697,46 @@ public final class SystemGatewayServer {
         out.write(hdr.getBytes(StandardCharsets.UTF_8));
         if (asset.cachedBytes != null) {
             out.write(asset.cachedBytes);
+            out.flush();
+        } else if (asset.streamFile != null && clientChannel != null && clientChannel.isOpen()) {
+            out.flush();
+            try (FileInputStream fis = new FileInputStream(asset.streamFile);
+                 FileChannel fc = fis.getChannel()) {
+                long pos = 0L;
+                long size = fc.size();
+                while (pos < size) {
+                    long sent = fc.transferTo(pos, size - pos, clientChannel);
+                    if (sent <= 0L) {
+                        break;
+                    }
+                    pos += sent;
+                }
+            }
+        } else if (asset.streamFile != null) {
+            try (InputStream body = new FileInputStream(asset.streamFile)) {
+                byte[] buf = STREAM_COPY_BUF.get();
+                int n;
+                while ((n = body.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            out.flush();
         } else {
             try (InputStream body = asset.openStream()) {
                 if (body != null) {
-                    byte[] buf = new byte[64 * 1024];
+                    byte[] buf = STREAM_COPY_BUF.get();
                     int n;
                     while ((n = body.read(buf)) != -1) {
                         out.write(buf, 0, n);
                     }
                 }
             }
+            out.flush();
         }
-        out.flush();
     }
 
     private static String formatHttpDate(long epochMs) {
-        SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
-        fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
-        return fmt.format(new Date(epochMs));
+        return HTTP_DATE_FMT.get().format(new Date(epochMs));
     }
 
     private static String parseQueryParam(String path, String key) {

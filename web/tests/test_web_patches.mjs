@@ -535,9 +535,9 @@ function createMockDom() {
   document.getElementById('ag-mb-toggle-sidecars').dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   const oledToggle = document.getElementById('ag-mb-toggle-oled-black');
   assert.ok(oledToggle, 'AMOLED Pure Black toggle must exist in Android Tools');
-  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black defaults off on main');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black defaults on on pixel10');
   oledToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
-  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black toggle turns on');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black toggle turns off');
   assert.deepEqual(calls.desktop, [true]);
   assert.deepEqual(calls.extraKeys, [true]);
   assert.deepEqual(calls.sidecars, [{ tok: 'tok-secret-123', v: true }]);
@@ -945,11 +945,12 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes(':not([data-turn-content="latest"])'), 'Non-latest turns must be scoped for content-visibility');
   assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Scoped content-visibility:auto must be enabled');
   assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto'), 'contain-intrinsic-size:auto must be paired with content-visibility');
-  assert.equal(document.documentElement.classList.contains('no-animations'), false, 'no-animations class must be opt-in (off by default)');
+  assert.equal(document.documentElement.classList.contains('no-animations'), true, 'no-animations class must be opt-out (on by default)');
+  winProxy.__agSetReduceAnimations(false);
+  assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
   winProxy.__agSetReduceAnimations(true);
   assert.equal(document.documentElement.classList.contains('no-animations'), true, '__agSetReduceAnimations(true) must enable no-animations');
   winProxy.__agSetReduceAnimations(false);
-  assert.equal(document.documentElement.classList.contains('no-animations'), false, '__agSetReduceAnimations(false) must disable no-animations');
   assert.ok(!injectedStyle.textContent.includes('overflow: visible !important'), 'shimmer text must never force overflow:visible (prevents timer overlap)');
   assert.ok(injectedStyle.textContent.includes('.animate-shimmer-text'), 'shimmer override must be present');
   assert.ok(injectedStyle.textContent.includes('agy-compositor-pulse'), 'compositor low-FPS pulse keyframes must be present');
@@ -998,6 +999,33 @@ function createMockDom() {
   assert.equal(removedResizeCalls, 0, 'Removed resize listener must not fire');
   assert.equal(roActiveCalls, 1, 'Deferred ResizeObserver must flush once with latest entries');
   assert.equal(roDisconnectedCalls, 0, 'Disconnected ResizeObserver must not flush after disconnect()');
+
+  // Verify IME scroll-anchor observer keeps autoscroll-viewport pinned during height changes
+  const viewportEl = document.createElement('div');
+  viewportEl.setAttribute('data-testid', 'autoscroll-viewport');
+  viewportEl.clientHeight = 700;
+  viewportEl.scrollHeight = 1400;
+  viewportEl.scrollTop = 700;
+  document.body.appendChild(viewportEl);
+
+  const roCountBeforeIme = MockResizeObserver.instances.length;
+  winProxy.__agSetImeAnimating(true);
+  assert.equal(document.documentElement.classList.contains('agy-ime-animating'), true);
+  assert.equal(MockResizeObserver.instances.length, roCountBeforeIme + 1);
+  const imeAnchorObs = MockResizeObserver.instances[roCountBeforeIme];
+
+  viewportEl.clientHeight = 420;
+  imeAnchorObs.trigger([{ target: viewportEl }]);
+  assert.equal(viewportEl.scrollTop, 980, 'scrollTop must stay pinned to bottom while shrinking');
+
+  viewportEl.clientHeight = 700;
+  imeAnchorObs.trigger([{ target: viewportEl }]);
+  assert.equal(viewportEl.scrollTop, 700, 'scrollTop must stay pinned to bottom while expanding');
+
+  winProxy.__agSetImeAnimating(false);
+  assert.equal(document.documentElement.classList.contains('agy-ime-animating'), false);
+  assert.equal(imeAnchorObs.disconnected, true, 'IME scroll-anchor observer must disconnect on end');
+  document.body.removeChild(viewportEl);
 
   // Verify 48kHz Live Voice AudioContext loads audioWorklet synchronously when awaited
   const voiceCtx = new winProxy.AudioContext({ sampleRate: 48000 });
@@ -1165,7 +1193,19 @@ function createMockDom() {
   let activeId = 'alice@example.com';
   const accountsDb = [
     { id: 'alice@example.com', email: 'alice@example.com', name: 'Alice', tier: 'Pro', active: true },
-    { id: 'bob@example.com', email: 'bob@example.com', name: 'Bob', tier: 'Free', active: false }
+    {
+      id: 'bob@example.com',
+      email: 'bob@example.com',
+      name: 'Bob',
+      tier: 'Free',
+      active: false,
+      healthy: false,
+      quotaLimitedUntilMs: Date.now() + 3600000,
+      quotaSnapshot: {
+        earliestResetAtMs: Date.now() + 3600000,
+        buckets: [{ label: 'Gemini Models · 5h limit', remainingFraction: 0.4, resetAtMs: Date.now() + 3600000 }]
+      }
+    }
   ];
   const calls = { sync: [], switched: [], removed: [], restarted: 0, authChecks: 0, refreshes: 0 };
 
@@ -1269,17 +1309,22 @@ function createMockDom() {
   });
   assert.equal(screenEl.props.title, 'Accounts');
 
-  // Find Switch & Remove buttons inside virtual tree
+  // Find Switch & Remove buttons and stacked account cards inside virtual tree
   const buttons = [];
+  const accountRows = [];
   (function walk(node) {
     if (!node) return;
     if (Array.isArray(node)) return node.forEach(walk);
     if (typeof node === 'object') {
+      if (node.type === 'div' && node.props && node.props['data-ag-account-row'] === 'true') {
+        accountRows.push(node);
+      }
       if (node.type === 'Button') buttons.push(node);
       if (node.props && node.props.rightElement) walk(node.props.rightElement);
       if (node.children) walk(node.children);
     }
   })(screenEl);
+  assert.equal(accountRows.length, 2, 'Account entries should render as stacked cards');
 
   const switchBtn = buttons.find((b) => b.children.includes('Switch'));
   assert.ok(switchBtn, 'Switch button should render for inactive Bob account');
@@ -2799,6 +2844,16 @@ function createMockDom() {
   assert.equal(wasFinishedCalls, 0, 'status=2 must not invoke sync wasAgentRecentlyFinished JNI');
   assert.equal(agentStateCalls.length, 1, 'duplicate onAgentState payload must be deduplicated');
 
+  const mainGenPath = path.join(GEN_DIR, 'main.js');
+  if (fs.existsSync(mainGenPath)) {
+    const mainGen = fs.readFileSync(mainGenPath, 'utf8');
+    for (const marker of ['__agProtoReg', '_agLoadVendor', '_agNoAnim', '_agTokLru', '_agSkipOverlayScrollbar', '_agSlugs']) {
+      assert.ok(mainGen.includes(marker), `generated/main.js missing optimization marker: ${marker}`);
+    }
+    assert.ok(fs.existsSync(path.join(GEN_DIR, 'vendor', 'elk.js')), 'vendor/elk.js must be extracted');
+    assert.ok(fs.existsSync(path.join(GEN_DIR, 'vendor', 'katex.js')), 'vendor/katex.js must be extracted');
+  }
+
   console.log('test wave 1 web OOM & OLED guards: OK');
 }
 
@@ -2819,6 +2874,8 @@ function createMockDom() {
   vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'bridge.core.js'), 'utf8'), windowObj);
 
   assert.ok(windowObj.__agLazy && typeof windowObj.__agLazy.load === 'function', '__agLazy.load must exist');
+  assert.ok(typeof windowObj.__agLazy.ensurePrism === 'function', '__agLazy.ensurePrism must exist');
+  assert.ok(fs.existsSync(path.join(GEN_DIR, 'compiled_tailwind.css')), 'generated/compiled_tailwind.css must exist');
   assert.ok(windowObj.__agExternalModels && windowObj.__agExternalModels.__lazy === true, '__agExternalModels lazy stub must exist');
   assert.ok(windowObj.AgyCustomProvider && windowObj.AgyCustomProvider.__lazy === true, 'AgyCustomProvider lazy stub must exist');
 
@@ -2854,7 +2911,7 @@ function createMockDom() {
 
   const indexHtml = fs.readFileSync(path.join(GEN_DIR, '..', 'index.html'), 'utf8');
   const compactLinkIdx = indexHtml.indexOf('./compact_layout.css');
-  const tailwindLinkIdx = indexHtml.indexOf('./compiled_tailwind.css');
+  const tailwindLinkIdx = indexHtml.indexOf('./generated/compiled_tailwind.css');
   assert.ok(compactLinkIdx !== -1 && tailwindLinkIdx !== -1 && compactLinkIdx < tailwindLinkIdx, 'compact_layout.css must precede compiled_tailwind.css in index.html');
   for (const lazyPatch of ['external_models.js', 'github_device_auth.js', 'project_delete_folder.js']) {
     assert.ok(!indexHtml.includes(`./generated/patches/${lazyPatch}`), `index.html must not eagerly load ${lazyPatch}`);
@@ -2941,6 +2998,35 @@ function createMockDom() {
   assert.ok(imported.imported >= 1 || imported.providers >= 1 || wCp.windowObj.AgyCustomProvider.listProviders().length >= 1, 'importOpenCode must add provider');
   const exported = JSON.parse(wCp.windowObj.AgyCustomProvider.exportOpenCode(false));
   assert.ok(exported && exported.providers && Object.keys(exported.providers).length >= 1, 'exportOpenCode must output providers');
+
+  let bodyTextReads = 0;
+  let capturedObserverCb = null;
+  const llDoc = {
+    documentElement: {},
+    head: { appendChild() {} },
+    body: Object.defineProperty({}, 'textContent', {
+      get() {
+        bodyTextReads += 1;
+        return '';
+      }
+    }),
+    querySelector() { return null; },
+    addEventListener() {}
+  };
+  const llCtx = {
+    window: null,
+    document: llDoc,
+    __AG_ASSET_VERSION__: 'v42',
+    MutationObserver: function (cb) {
+      capturedObserverCb = cb;
+      return { observe() {}, disconnect() {} };
+    }
+  };
+  llCtx.window = llCtx;
+  vm.runInNewContext(fs.readFileSync(path.resolve(GEN_DIR, '..', 'src', 'core', 'lazy-loader.js'), 'utf8'), llCtx);
+  assert.equal(typeof capturedObserverCb, 'function', 'lazy-loader must register MutationObserver fallback');
+  capturedObserverCb([]);
+  assert.equal(bodyTextReads, 0, 'lazy-loader must not scan doc.body.textContent on DOM mutations');
 
   console.log('test android_settings & custom_provider: OK');
 }

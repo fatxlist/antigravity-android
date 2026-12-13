@@ -1,8 +1,8 @@
-use crate::cloud_proxy::anthropic::{build_anthropic_request, translate_unary, AnthropicStreamTranslator, ANTHROPIC_VERSION};
+use crate::cloud_proxy::anthropic::{build_anthropic_request_with_schemas, translate_unary, AnthropicStreamTranslator, ANTHROPIC_VERSION};
 use crate::cloud_proxy::catalog::{inject_catalogue, inject_orchestrator_roles, SlotTable};
 use crate::cloud_proxy::config::{normalize_endpoint_url, ConfigLoader, ConnectionConfig, ExternalModelsConfig, Protocol};
 use crate::cloud_proxy::http_io::{read_http_request_from_reader, write_json, write_json_conn, write_sse_event, write_sse_headers, HttpRequest};
-use crate::cloud_proxy::translate::{build_openai_request, extract_tool_schemas, floor_char_boundary, StreamTranslator, ToolSchemas};
+use crate::cloud_proxy::translate::{build_openai_request_with_schemas, extract_tool_schemas, floor_char_boundary, StreamTranslator, ToolSchemas};
 use crate::cloud_proxy::ProxyArgs;
 use memchr::memmem;
 use serde_json::{json, Value};
@@ -122,6 +122,15 @@ impl ProxyState {
     }
 }
 
+struct WorkerPoolState {
+    total: usize,
+    idle: usize,
+}
+
+fn should_spawn_worker(total: usize, idle: usize, max_workers: usize) -> bool {
+    idle == 0 && total < max_workers
+}
+
 pub fn serve(args: ProxyArgs) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", args.port))
         .map_err(|e| format!("bind 127.0.0.1:{} failed: {e}", args.port))?;
@@ -145,11 +154,12 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         active_conns: AtomicUsize::new(0),
     });
 
-    const WORKER_THREADS: usize = 16;
-    const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+    const WORKER_THREADS: usize = 24;
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
-    let workers: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
+    let workers: Arc<Mutex<WorkerPoolState>> =
+        Arc::new(Mutex::new(WorkerPoolState { total: 0, idle: 0 }));
 
     for incoming in listener.incoming() {
         let Ok(stream) = incoming else { continue };
@@ -169,8 +179,8 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             continue;
         }
         let should_spawn = if let Ok(mut w) = workers.lock() {
-            if *w < WORKER_THREADS {
-                *w += 1;
+            if should_spawn_worker(w.total, w.idle, WORKER_THREADS) {
+                w.total += 1;
                 true
             } else {
                 false
@@ -189,22 +199,32 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
                         Ok(g) => g,
                         Err(_) => break,
                     };
-                    while guard.is_empty() {
-                        let (ng, res) = match cv.wait_timeout(guard, IDLE_TIMEOUT) {
-                            Ok(pair) => pair,
-                            Err(_) => {
-                                if let Ok(mut wc) = w.lock() {
-                                    *wc = wc.saturating_sub(1);
+                    if guard.is_empty() {
+                        if let Ok(mut wp) = w.lock() {
+                            wp.idle += 1;
+                        }
+                        while guard.is_empty() {
+                            let (ng, res) = match cv.wait_timeout(guard, IDLE_TIMEOUT) {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    if let Ok(mut wp) = w.lock() {
+                                        wp.idle = wp.idle.saturating_sub(1);
+                                        wp.total = wp.total.saturating_sub(1);
+                                    }
+                                    return;
+                                }
+                            };
+                            guard = ng;
+                            if guard.is_empty() && res.timed_out() {
+                                if let Ok(mut wp) = w.lock() {
+                                    wp.idle = wp.idle.saturating_sub(1);
+                                    wp.total = wp.total.saturating_sub(1);
                                 }
                                 return;
                             }
-                        };
-                        guard = ng;
-                        if guard.is_empty() && res.timed_out() {
-                            if let Ok(mut wc) = w.lock() {
-                                *wc = wc.saturating_sub(1);
-                            }
-                            return;
+                        }
+                        if let Ok(mut wp) = w.lock() {
+                            wp.idle = wp.idle.saturating_sub(1);
                         }
                     }
                     guard.pop_front().unwrap()
@@ -244,7 +264,12 @@ fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
 
     for req_idx in 0..MAX_KEEPALIVE_REQS {
         if req_idx > 0 {
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let idle_ms = if state.active_conns.load(Ordering::Relaxed) >= 8 {
+                250
+            } else {
+                1500
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(idle_ms)));
         }
         let mut req = match read_http_request_from_reader(&mut reader) {
             Ok(r) => {
@@ -315,7 +340,9 @@ fn handle_connection(state: &ProxyState, stream: &mut TcpStream) {
             }
         }
 
-        handle_passthrough(state, stream, &req);
+        if handle_passthrough(state, stream, &req, keep_alive) {
+            continue;
+        }
         return;
     }
 }
@@ -373,8 +400,8 @@ fn handle_external_generate(
     let tool_schemas: ToolSchemas = extract_tool_schemas(inner_req);
 
     let payload = match conn.protocol {
-        Protocol::OpenAi => build_openai_request(inner_req, &conn, is_stream),
-        Protocol::Anthropic => build_anthropic_request(inner_req, &conn, is_stream),
+        Protocol::OpenAi => build_openai_request_with_schemas(inner_req, &conn, is_stream, Some(&tool_schemas)),
+        Protocol::Anthropic => build_anthropic_request_with_schemas(inner_req, &conn, is_stream, Some(&tool_schemas)),
     };
     let payload = match payload {
         Ok(p) => p,
@@ -718,36 +745,70 @@ fn handle_metadata_rewrite<F>(
     write_json_conn(stream, 200, &raw, keep_alive);
 }
 
-fn handle_passthrough(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequest) {
+fn handle_passthrough(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequest, keep_alive: bool) -> bool {
     let (resp, _) = match forward_to_cloudcode(state, req, false) {
         Ok(r) => r,
         Err(e) => {
             let err = serde_json::to_vec(&json!({ "error": format!("upstream error: {e}") })).unwrap_or_default();
-            write_json(stream, 502, &err);
-            return;
+            write_json_conn(stream, 502, &err, keep_alive);
+            return keep_alive;
         }
     };
 
     let status = resp.status();
     let status_text = resp.status_text().to_string();
+    let mut content_len: Option<u64> = None;
+    let mut is_chunked = false;
     let mut head = format!("HTTP/1.1 {status} {status_text}\r\n");
     for name in resp.headers_names() {
         let ln = name.to_ascii_lowercase();
         if HOP_BY_HOP.contains(&ln.as_str()) {
+            if ln == "transfer-encoding" {
+                if let Some(val) = resp.header(&name) {
+                    if val.to_ascii_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    }
+                }
+            }
             continue;
         }
         if let Some(val) = resp.header(&name) {
+            if ln == "content-length" {
+                if let Ok(parsed) = val.trim().parse::<u64>() {
+                    content_len = Some(parsed);
+                }
+            }
             head.push_str(&format!("{name}: {val}\r\n"));
         }
     }
-    head.push_str("Connection: close\r\n\r\n");
+    let can_keep_alive = keep_alive && !is_chunked && content_len.is_some();
+    head.push_str(if can_keep_alive { "Connection: keep-alive\r\n\r\n" } else { "Connection: close\r\n\r\n" });
     if stream.write_all(head.as_bytes()).is_err() {
-        return;
+        return false;
     }
     let _ = stream.flush();
 
     let mut reader = resp.into_reader();
     let mut buf = [0u8; 16384];
+    if let Some(expected) = content_len.filter(|_| can_keep_alive) {
+        let mut remaining = expected;
+        while remaining > 0 {
+            let to_read = (remaining as usize).min(buf.len());
+            match reader.read(&mut buf[..to_read]) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    if stream.write_all(&buf[..n]).is_err() {
+                        return false;
+                    }
+                    remaining -= n as u64;
+                }
+                Err(_) => return false,
+            }
+        }
+        let _ = stream.flush();
+        return true;
+    }
+
     loop {
         match reader.read(&mut buf) {
             Ok(0) => break,
@@ -760,6 +821,7 @@ fn handle_passthrough(state: &ProxyState, stream: &mut TcpStream, req: &HttpRequ
             Err(_) => break,
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -844,5 +906,13 @@ mod tests {
         let (id, val) = parse_external_model_envelope(br#"{"model":"agy-ext-ds","request":{"x":1}}"#).unwrap();
         assert_eq!(id, "agy-ext-ds");
         assert_eq!(val["request"]["x"], 1);
+    }
+
+    #[test]
+    fn worker_pool_spawns_only_when_no_idle_and_under_cap() {
+        assert!(should_spawn_worker(0, 0, 8));
+        assert!(should_spawn_worker(3, 0, 8));
+        assert!(!should_spawn_worker(3, 1, 8));
+        assert!(!should_spawn_worker(8, 0, 8));
     }
 }

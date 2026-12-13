@@ -150,6 +150,16 @@ final class SecurityAndStorageTests {
             String activeTokenNow = new String(Files.readAllBytes(tokenFile.toPath()), StandardCharsets.UTF_8);
             check("token file restored to alice", activeTokenNow.contains("ya29.alice") && !activeTokenNow.contains("ya29.bob"));
 
+            // Stale outgoing profile (Bob) while tokenFile already holds Alice must not overwrite Alice or Bob
+            String staleSyncRaw = AccountVaultStore.syncCurrentAccount(
+                    tokenFile, vaultFile, "{\"email\":\"bob@example.com\",\"name\":\"Bob\"}");
+            JSONArray staleArr = new JSONArray(staleSyncRaw);
+            check("vault still has 2 accounts after stale sync", staleArr.length() == 2);
+            checkEquals("alice stays active after stale sync", "alice@example.com", staleArr.getJSONObject(0).optString("email"));
+            checkEquals("alice name preserved after stale sync", "Alice", staleArr.getJSONObject(0).optString("name"));
+            checkEquals("bob remains intact after stale sync", "bob@example.com", staleArr.getJSONObject(1).optString("email"));
+            checkEquals("bob name preserved after stale sync", "Bob", staleArr.getJSONObject(1).optString("name"));
+
             String afterRemoveRaw = AccountVaultStore.removeAccount(tokenFile, vaultFile, "bob@example.com");
             JSONArray arr3 = new JSONArray(afterRemoveRaw);
             check("removeAccount removed bob", arr3.length() == 1);

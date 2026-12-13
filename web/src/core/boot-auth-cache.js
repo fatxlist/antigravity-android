@@ -49,15 +49,20 @@ function clearBootAuthCache() {
 
 global.__agClearBootAuthCache = clearBootAuthCache;
 
+var BOOT_RPC_RE = Object.create(null);
+
 function isBootRpcUrl(url, methodName) {
   if (!url) return false;
-  var s = String(url);
-  var re = new RegExp(
-    '(?:^|/)(?:exa\\.language_server_pb\\.LanguageServerService/|LanguageServerService/)'
-      + methodName + '(?:[?#]|$)',
-    'i'
-  );
-  return re.test(s);
+  var re = BOOT_RPC_RE[methodName];
+  if (!re) {
+    re = new RegExp(
+      '(?:^|/)(?:exa\\.language_server_pb\\.LanguageServerService/|LanguageServerService/)'
+        + methodName + '(?:[?#]|$)',
+      'i'
+    );
+    BOOT_RPC_RE[methodName] = re;
+  }
+  return re.test(String(url));
 }
 
 function isAuthInvalidatingRpcUrl(url) {
@@ -66,10 +71,16 @@ function isAuthInvalidatingRpcUrl(url) {
   return /(?:\/|^)(?:exa\.|jetski\.|[^?#]*Service\/)[^?#]*(?:Logout|SignOut|ClearAuth|RevokeAuth|SwitchAccount|DeleteAllUserData)(?:[?#]|$)/i.test(s);
 }
 
+var sharedTextEncoder = null;
+var sharedTextDecoder = null;
+
 function encodeUtf8(str) {
-  var TE = global.TextEncoder || (typeof TextEncoder === 'function' ? TextEncoder : null);
-  if (TE) {
-    return new TE().encode(str);
+  if (!sharedTextEncoder) {
+    var TE = global.TextEncoder || (typeof TextEncoder === 'function' ? TextEncoder : null);
+    if (TE) sharedTextEncoder = new TE();
+  }
+  if (sharedTextEncoder) {
+    return sharedTextEncoder.encode(str);
   }
   var utf8 = unescape(encodeURIComponent(str));
   var out = new Uint8Array(utf8.length);
@@ -80,9 +91,12 @@ function encodeUtf8(str) {
 }
 
 function decodeUtf8(bytes) {
-  var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
-  if (TD) {
-    return new TD('utf-8').decode(bytes);
+  if (!sharedTextDecoder) {
+    var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
+    if (TD) sharedTextDecoder = new TD('utf-8');
+  }
+  if (sharedTextDecoder) {
+    return sharedTextDecoder.decode(bytes);
   }
   var raw = '';
   var chunk = 0x2000;

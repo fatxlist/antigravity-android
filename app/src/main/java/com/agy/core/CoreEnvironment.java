@@ -21,6 +21,9 @@ public final class CoreEnvironment {
     public static final String KEY_SIDECARS_ENABLED = "enable_sidecars";
     private static final long SIDECAR_MIN_RAM_BYTES = 4200L * 1024L * 1024L;
     private static volatile CpuFeatures cachedCpuFeatures;
+    private static volatile boolean cachedMemResolved = false;
+    private static volatile boolean cachedLowRam = false;
+    private static volatile long cachedTotalMem = 0L;
     private static volatile boolean forceSafeArmGodebug;
 
     public static final class CpuFeatures {
@@ -135,7 +138,16 @@ public final class CoreEnvironment {
             env.put("MALLOC_ARENA_MAX", "2");
         }
         if (!env.containsKey("GLIBC_TUNABLES") || env.get("GLIBC_TUNABLES").isEmpty()) {
-            env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072");
+            env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072:glibc.malloc.mmap_threshold=131072:glibc.malloc.tcache_count=32");
+        }
+        if (!env.containsKey("TCMALLOC_RELEASE_RATE") || env.get("TCMALLOC_RELEASE_RATE").isEmpty()) {
+            env.put("TCMALLOC_RELEASE_RATE", "10");
+        }
+        if (!env.containsKey("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES") || env.get("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES").isEmpty()) {
+            env.put("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES", "4194304");
+        }
+        if (!env.containsKey("NODE_OPTIONS") || env.get("NODE_OPTIONS").isEmpty()) {
+            env.put("NODE_OPTIONS", "--max-old-space-size=64");
         }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
@@ -169,29 +181,32 @@ public final class CoreEnvironment {
         env.remove("LD_PRELOAD");
     }
 
-    /** Computes a bounded Go soft memory limit (256..1536 MiB, ~12.5% of device RAM, default 384 MiB). */
+    /** Computes a bounded Go soft memory limit (224..384 MiB, ~3.1% of device RAM, default 288 MiB). */
     public static long computeGoMemLimitMiB(long totalMemBytes) {
         if (totalMemBytes <= 0L) {
-            return 384L;
+            return 288L;
         }
-        long eighthMiB = (totalMemBytes / (1024L * 1024L)) / 8L;
-        return Math.max(256L, Math.min(1536L, eighthMiB));
+        long sliceMiB = (totalMemBytes / (1024L * 1024L)) / 32L;
+        return Math.max(224L, Math.min(384L, sliceMiB));
     }
 
-    /** Returns GOGC=100 on >=8 GiB devices (12-16 GB Pixel 10), or 50 on tighter RAM devices. */
+    /** Returns GOGC=45 on >=8 GiB devices, or 35 on tighter RAM devices. */
     public static int computeGoGcPercent(long totalMemBytes) {
         if (totalMemBytes <= 0L || totalMemBytes >= 8L * 1024L * 1024L * 1024L) {
-            return 100;
+            return 45;
         }
-        return 50;
+        return 35;
     }
 
-    /** Caps GOMAXPROCS between 2 and 6 cores (default 4) to match big+mid cores on Tensor G5. */
+    /** Scales GOMAXPROCS between 2 and 5 cores (5 on >=8-core SoCs like Tensor G5, else <=4). */
     public static int computeGoMaxProcs(int availableCpus) {
         if (availableCpus <= 0) {
             return 4;
         }
-        return Math.max(2, Math.min(availableCpus, 6));
+        if (availableCpus >= 8) {
+            return 5;
+        }
+        return Math.max(2, Math.min(availableCpus, 4));
     }
 
     private static long queryTotalDeviceMemoryBytes(Context context) {
@@ -301,9 +316,10 @@ public final class CoreEnvironment {
         boolean userEnabled = false;
         if (context != null) {
             try {
-                if (CorePrefsStore.hasKey(context, CorePrefsStore.KEY_SIDECARS_ENABLED)) {
-                    userEnabled = CorePrefsStore.getBoolean(
-                            context, CorePrefsStore.KEY_SIDECARS_ENABLED, false);
+                Boolean stored = CorePrefsStore.getOptionalBoolean(
+                        context, CorePrefsStore.KEY_SIDECARS_ENABLED);
+                if (stored != null) {
+                    userEnabled = stored.booleanValue();
                 } else {
                     userEnabled = context.getApplicationContext()
                             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -333,9 +349,9 @@ public final class CoreEnvironment {
     /** Returns whether the current device can safely run background sidecars without LMKD pressure. */
     public static boolean isSidecarsSupported(Context context) {
         CpuFeatures cpu = getCpuFeatures();
-        boolean lowRam = false;
-        long totalMem = 0L;
-        if (context != null) {
+        boolean lowRam = cachedLowRam;
+        long totalMem = cachedTotalMem;
+        if (!cachedMemResolved && context != null) {
             try {
                 ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
                 if (am != null) {
@@ -343,6 +359,9 @@ public final class CoreEnvironment {
                     ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                     am.getMemoryInfo(mi);
                     totalMem = mi.totalMem;
+                    cachedLowRam = lowRam;
+                    cachedTotalMem = totalMem;
+                    cachedMemResolved = true;
                 }
             } catch (Throwable ignored) {
             }

@@ -131,7 +131,7 @@ public final class CloudProxySupervisor {
                     Log.i(TAG, "cloud-proxy ready on 127.0.0.1:" + PORT);
                     return true;
                 }
-                Thread.sleep(50);
+                Thread.sleep(10);
             }
             Log.w(TAG, "cloud-proxy failed readiness check; falling back to direct CloudCode");
             stop();

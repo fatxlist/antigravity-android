@@ -15,16 +15,16 @@ function fromClassList() {
 function resolveTheme() {
   var cl = fromClassList();
   if (cl) return cl;
+  if (initialHostTheme === 'light') return 'light';
+  if (initialHostTheme === 'dark') return 'dark';
+  if (typeof window !== 'undefined' && (window.__AG_RESOLVED_THEME__ === 'light' || window.__AG_RESOLVED_THEME__ === 'dark')) {
+    return window.__AG_RESOLVED_THEME__;
+  }
   if (typeof window !== 'undefined' && window.Android && typeof window.Android.getTheme === 'function') {
     try {
       var t = window.Android.getTheme();
       if (t === 'dark' || t === 'light') return t;
     } catch (e) {}
-  }
-  if (initialHostTheme === 'light') return 'light';
-  if (initialHostTheme === 'dark') return 'dark';
-  if (typeof window !== 'undefined' && window.__AG_RESOLVED_THEME__) {
-    return window.__AG_RESOLVED_THEME__;
   }
   if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
     return 'dark';

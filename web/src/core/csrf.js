@@ -51,8 +51,7 @@ function syncCsrf() {
   CONFIG.csrf_token = token;
   try {
     if (typeof document !== 'undefined' && document.cookie !== undefined) {
-      if (token !== lastSyncedCookieToken
-          || document.cookie.indexOf('csrfToken=' + token) === -1) {
+      if (token !== lastSyncedCookieToken) {
         document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
         document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
         lastSyncedCookieToken = token;

@@ -17,33 +17,150 @@ import org.json.JSONObject;
 public final class GatewayDispatcher {
 
     private final Context appContext;
-    private final NotificationHandler notificationHandler;
-    private final BrowserHandler browserHandler;
-    private final WebBrowserAutomationHandler webBrowserAutomationHandler;
-    private final PowerHandler powerHandler;
-    private final ClipboardHandler clipboardHandler;
-    private final DeviceHandler deviceHandler;
-    private final DoctorHandler doctorHandler;
-    private final PhoneAgentHandler phoneAgentHandler;
-    private final PersonalAssistantHandler personalAssistantHandler;
+    private volatile NotificationHandler notificationHandler;
+    private volatile BrowserHandler browserHandler;
+    private volatile WebBrowserAutomationHandler webBrowserAutomationHandler;
+    private volatile PowerHandler powerHandler;
+    private volatile ClipboardHandler clipboardHandler;
+    private volatile DeviceHandler deviceHandler;
+    private volatile DoctorHandler doctorHandler;
+    private volatile PhoneAgentHandler phoneAgentHandler;
+    private volatile PersonalAssistantHandler personalAssistantHandler;
     private final LogRingBuffer logBuffer;
     private final com.agy.log.CommandHistory commandHistory;
     private final ExecHandler execHandler;
 
     public GatewayDispatcher(Context context, LogRingBuffer logBuffer) {
         this.appContext = context.getApplicationContext();
-        this.notificationHandler = new NotificationHandler(context);
-        this.browserHandler = new BrowserHandler(context);
-        this.webBrowserAutomationHandler = new WebBrowserAutomationHandler(context);
-        this.powerHandler = new PowerHandler(context);
-        this.clipboardHandler = new ClipboardHandler(context);
-        this.deviceHandler = new DeviceHandler(context);
-        this.doctorHandler = new DoctorHandler(context);
-        this.phoneAgentHandler = new PhoneAgentHandler(context);
-        this.personalAssistantHandler = new PersonalAssistantHandler(context);
         this.logBuffer = logBuffer;
         this.commandHistory = new com.agy.log.CommandHistory();
         this.execHandler = new ExecHandler(context, this.commandHistory, logBuffer);
+    }
+
+    private NotificationHandler getNotificationHandler() {
+        NotificationHandler h = notificationHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = notificationHandler;
+                if (h == null) {
+                    h = new NotificationHandler(appContext);
+                    notificationHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private BrowserHandler getBrowserHandler() {
+        BrowserHandler h = browserHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = browserHandler;
+                if (h == null) {
+                    h = new BrowserHandler(appContext);
+                    browserHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private WebBrowserAutomationHandler getWebBrowserAutomationHandler() {
+        WebBrowserAutomationHandler h = webBrowserAutomationHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = webBrowserAutomationHandler;
+                if (h == null) {
+                    h = new WebBrowserAutomationHandler(appContext);
+                    webBrowserAutomationHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private PowerHandler getPowerHandler() {
+        PowerHandler h = powerHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = powerHandler;
+                if (h == null) {
+                    h = new PowerHandler(appContext);
+                    powerHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private ClipboardHandler getClipboardHandler() {
+        ClipboardHandler h = clipboardHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = clipboardHandler;
+                if (h == null) {
+                    h = new ClipboardHandler(appContext);
+                    clipboardHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private DeviceHandler getDeviceHandler() {
+        DeviceHandler h = deviceHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = deviceHandler;
+                if (h == null) {
+                    h = new DeviceHandler(appContext);
+                    deviceHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private DoctorHandler getDoctorHandler() {
+        DoctorHandler h = doctorHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = doctorHandler;
+                if (h == null) {
+                    h = new DoctorHandler(appContext);
+                    doctorHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private PhoneAgentHandler getPhoneAgentHandler() {
+        PhoneAgentHandler h = phoneAgentHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = phoneAgentHandler;
+                if (h == null) {
+                    h = new PhoneAgentHandler(appContext);
+                    phoneAgentHandler = h;
+                }
+            }
+        }
+        return h;
+    }
+
+    private PersonalAssistantHandler getPersonalAssistantHandler() {
+        PersonalAssistantHandler h = personalAssistantHandler;
+        if (h == null) {
+            synchronized (this) {
+                h = personalAssistantHandler;
+                if (h == null) {
+                    h = new PersonalAssistantHandler(appContext);
+                    personalAssistantHandler = h;
+                }
+            }
+        }
+        return h;
     }
 
     public JSONObject dispatch(String command, JSONObject payload) {
@@ -53,72 +170,72 @@ public final class GatewayDispatcher {
 
         switch (command) {
             case "notify":
-                return notificationHandler.handle(payload);
+                return getNotificationHandler().handle(payload);
             case "subagent_notify":
-                return notificationHandler.handleSubagent(payload);
+                return getNotificationHandler().handleSubagent(payload);
             case "approval_poll":
                 return ApprovalActionReceiver.handlePoll(appContext, payload);
             case "voice_service":
                 return VoiceForegroundService.handleCommand(appContext, payload);
             case "open_url":
-                return browserHandler.handle(payload);
+                return getBrowserHandler().handle(payload);
             case "browser_auto":
-                return webBrowserAutomationHandler.handle(payload);
+                return getWebBrowserAutomationHandler().handle(payload);
             case "wakelock":
-                return powerHandler.handle(payload);
+                return getPowerHandler().handle(payload);
             case "clipboard":
             case "clipboard_set":
-                return clipboardHandler.handle(payload);
+                return getClipboardHandler().handle(payload);
             case "system_info":
-                return deviceHandler.handleSystemInfo();
+                return getDeviceHandler().handleSystemInfo();
             case "vibrate":
-                return deviceHandler.handleVibrate(payload);
+                return getDeviceHandler().handleVibrate(payload);
             case "toast":
-                return deviceHandler.handleToast(payload);
+                return getDeviceHandler().handleToast(payload);
             case "torch":
-                return deviceHandler.handleTorch(payload);
+                return getDeviceHandler().handleTorch(payload);
             case "ui_status":
-                return phoneAgentHandler.handleStatus(payload);
+                return getPhoneAgentHandler().handleStatus(payload);
             case "ui_tree":
-                return phoneAgentHandler.handleUiTree(payload);
+                return getPhoneAgentHandler().handleUiTree(payload);
             case "ui_action":
-                return phoneAgentHandler.handleUiAction(payload);
+                return getPhoneAgentHandler().handleUiAction(payload);
             case "ui_screenshot":
-                return phoneAgentHandler.handleUiScreenshot(payload);
+                return getPhoneAgentHandler().handleUiScreenshot(payload);
             case "notifications_list":
-                return phoneAgentHandler.handleNotificationsList(payload);
+                return getPhoneAgentHandler().handleNotificationsList(payload);
             case "notification_action":
-                return phoneAgentHandler.handleNotificationAction(payload);
+                return getPhoneAgentHandler().handleNotificationAction(payload);
             case "apps_list":
-                return phoneAgentHandler.handleAppsList(payload);
+                return getPhoneAgentHandler().handleAppsList(payload);
             case "app_launch":
-                return phoneAgentHandler.handleAppLaunch(payload);
+                return getPhoneAgentHandler().handleAppLaunch(payload);
             case "send_intent":
-                return phoneAgentHandler.handleSendIntent(payload);
+                return getPhoneAgentHandler().handleSendIntent(payload);
             case "open_settings":
-                return phoneAgentHandler.handleOpenSettings(payload);
+                return getPhoneAgentHandler().handleOpenSettings(payload);
             case "notification_history":
                 try {
                     payload.put("history", true);
                 } catch (Exception ignored) {}
-                return phoneAgentHandler.handleNotificationsList(payload);
+                return getPhoneAgentHandler().handleNotificationsList(payload);
             case "vip_rules":
                 try {
                     payload.put("action", "vip_rules");
                 } catch (Exception ignored) {}
-                return phoneAgentHandler.handleNotificationAction(payload);
+                return getPhoneAgentHandler().handleNotificationAction(payload);
             case "contacts":
-                return personalAssistantHandler.handleContacts(payload);
+                return getPersonalAssistantHandler().handleContacts(payload);
             case "device_calendar":
-                return personalAssistantHandler.handleCalendar(payload);
+                return getPersonalAssistantHandler().handleCalendar(payload);
             case "alarms":
-                return personalAssistantHandler.handleAlarms(payload);
+                return getPersonalAssistantHandler().handleAlarms(payload);
             case "location":
-                return personalAssistantHandler.handleLocation(payload);
+                return getPersonalAssistantHandler().handleLocation(payload);
             case "comms_history":
-                return personalAssistantHandler.handleCommsHistory(payload);
+                return getPersonalAssistantHandler().handleCommsHistory(payload);
             case "assistant_permissions":
-                return personalAssistantHandler.handlePermissions(payload);
+                return getPersonalAssistantHandler().handlePermissions(payload);
             case "logs":
                 JSONObject logsResp = new JSONObject();
                 try {
@@ -211,9 +328,9 @@ public final class GatewayDispatcher {
                 } catch (Exception ignored) {}
                 return st;
             case "doctor":
-                return doctorHandler.doctor();
+                return getDoctorHandler().doctor();
             case "repair":
-                return doctorHandler.repair(payload);
+                return getDoctorHandler().repair(payload);
             default:
                 JSONObject err = new JSONObject();
                 try {
@@ -229,15 +346,30 @@ public final class GatewayDispatcher {
     }
 
     public boolean hasActiveWork() {
+        PowerHandler ph = powerHandler;
+        WebBrowserAutomationHandler wb = webBrowserAutomationHandler;
         return execHandler.hasRunningTasks()
-                || powerHandler.hasActiveLocks()
-                || webBrowserAutomationHandler.isBusy();
+                || (ph != null && ph.hasActiveLocks())
+                || (wb != null && wb.isBusy());
+    }
+
+    public void trimMemory(boolean critical) {
+        WebBrowserAutomationHandler wb = webBrowserAutomationHandler;
+        if (wb != null && !wb.isBusy()) {
+            wb.close();
+        }
     }
 
     public void releaseResources() {
         execHandler.shutdown();
-        webBrowserAutomationHandler.close();
-        powerHandler.releaseAll();
+        WebBrowserAutomationHandler wb = webBrowserAutomationHandler;
+        if (wb != null) {
+            wb.close();
+        }
+        PowerHandler ph = powerHandler;
+        if (ph != null) {
+            ph.releaseAll();
+        }
         if (VoiceForegroundService.isActive()) {
             VoiceForegroundService.stop(appContext);
         }

@@ -5,8 +5,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -162,6 +164,8 @@ public class MainActivity extends Activity
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
+    private long lastQuotaCheckElapsedMs = 0L;
+    private Boolean lastScheduledLauncherDark = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -363,6 +367,10 @@ public class MainActivity extends Activity
         logStartup("onCreate");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().setFormat(PixelFormat.OPAQUE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getWindow().setColorMode(ActivityInfo.COLOR_MODE_DEFAULT);
+        }
 
         themeManager = new ThemeManager(this);
         themeManager.applyToActivity(this);
@@ -442,8 +450,11 @@ public class MainActivity extends Activity
 
             @Override
             public void onImeAnimatingChanged(boolean active) {
+                if (frameRateController != null) {
+                    frameRateController.setImeAnimating(active);
+                }
                 if (bridgeDispatcher != null) {
-                    bridgeDispatcher.setImeAnimating(active, uiReady);
+                    bridgeDispatcher.setImeAnimating(active, uiReady || pageFinished);
                 }
             }
         });
@@ -471,6 +482,9 @@ public class MainActivity extends Activity
             @Override
             public void onNativeAgentState(String conversationId, boolean finished) {
                 dispatchNativeAgentState(conversationId, finished);
+                if (frameRateController != null) {
+                    frameRateController.setAgentStreaming(!finished);
+                }
             }
 
             @Override
@@ -523,23 +537,33 @@ public class MainActivity extends Activity
         rootLayout.requestApplyInsets();
         requestStoragePermissions();
 
-        ensureWebViewInitialized();
-        if (earlyCoreStartError == null
-                && !appLoaded
-                && CoreRuntimeState.serverUrl == null
-                && webViewHost != null
-                && CoreInstaller.isWebExtracted(runtimeManager)) {
-            CoreRuntimeState.getOrCreateCsrfToken();
-            appLoaded = true;
-            pageFinished = false;
-            uiReady = false;
-            loadedGeneration = 0;
-            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-            webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
-            logStartup("webview_preload_start");
-            handler.removeCallbacks(splashWatchdog);
-            handler.postDelayed(splashWatchdog, 10000);
-        }
+        rootLayout.post(new Runnable() {
+            @Override
+            public void run() {
+                if (destroying || isFinishing()) {
+                    return;
+                }
+                ensureWebViewInitialized();
+                if (earlyCoreStartError != null || appLoaded || CoreRuntimeState.serverUrl != null
+                        || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
+                    return;
+                }
+                if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
+                        || webViewHost == null) {
+                    return;
+                }
+                CoreRuntimeState.getOrCreateCsrfToken();
+                appLoaded = true;
+                pageFinished = false;
+                uiReady = false;
+                loadedGeneration = 0;
+                boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+                webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
+                logStartup("webview_preload_start");
+                handler.removeCallbacks(splashWatchdog);
+                handler.postDelayed(splashWatchdog, 10000);
+            }
+        });
 
         if (earlyCoreStartError != null) {
             showFatalError(earlyCoreStartError);
@@ -555,11 +579,23 @@ public class MainActivity extends Activity
         if (frameRateController != null) {
             frameRateController.setWebView(webViewHost.getWebView());
         }
+        if (webViewHost.getWebView() instanceof com.agy.ui.webview.AgyWebView) {
+            ((com.agy.ui.webview.AgyWebView) webViewHost.getWebView()).setScrollActivityListener(
+                    new com.agy.ui.webview.AgyWebView.ScrollActivityListener() {
+                        @Override
+                        public void onWebViewScroll() {
+                            if (frameRateController != null) {
+                                frameRateController.onScrollActivity();
+                            }
+                        }
+                    });
+        }
         logStartup("webViewCreated");
 
         contentColumn = new LinearLayout(this);
         contentColumn.setOrientation(LinearLayout.VERTICAL);
         contentColumn.setFitsSystemWindows(false);
+        contentColumn.setBackground(null);
         WebView mainWebView = webViewHost.getWebView();
         mainWebView.setFitsSystemWindows(false);
         contentColumn.addView(mainWebView,
@@ -691,12 +727,27 @@ public class MainActivity extends Activity
      * app bundle is large), so the splash is NOT dismissed here. Dismissal is
      * driven by web/patches/startup_ready.js -> AndroidBridge.onUiReady().
      */
+    public void onWebScrollState(boolean scrolling) {
+        if (frameRateController != null) {
+            frameRateController.setWebScrolling(scrolling);
+        }
+    }
+
     @Override
     public void onPageFinished(String url) {
         String safe = SensitiveDataRedactor.safeUrl(url);
         Log.i(TAG, "onPageFinished " + safe);
         logStartup("pageFinished " + safe);
         pageFinished = true;
+        if (webViewHost != null && url != null) {
+            try {
+                int port = runtimeManager != null ? runtimeManager.getHttpsPort() : com.agy.BuildConfig.PORT;
+                if (com.agy.util.TrustedCoreOrigin.matches(Uri.parse(url), port)) {
+                    webViewHost.attachNativeHttpMessageChannel();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         if (insetsCoordinator != null) {
             insetsCoordinator.pushToJs(this, true);
         }
@@ -734,6 +785,17 @@ public class MainActivity extends Activity
                 newWebView.setFitsSystemWindows(false);
                 if (frameRateController != null) {
                     frameRateController.setWebView(newWebView);
+                }
+                if (newWebView instanceof com.agy.ui.webview.AgyWebView) {
+                    ((com.agy.ui.webview.AgyWebView) newWebView).setScrollActivityListener(
+                            new com.agy.ui.webview.AgyWebView.ScrollActivityListener() {
+                                @Override
+                                public void onWebViewScroll() {
+                                    if (frameRateController != null) {
+                                        frameRateController.onScrollActivity();
+                                    }
+                                }
+                            });
                 }
                 if (contentColumn != null) {
                     contentColumn.addView(newWebView, 0,
@@ -1121,7 +1183,6 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
-            webViewHost.clearAssetCache();
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);
@@ -1166,8 +1227,14 @@ public class MainActivity extends Activity
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();
         requestNotificationPermissionIfNeeded();
-        CoreIpc.sendCheckQuotaResets(this);
-        CoreIpc.verifyCoreAliveOrResync(this);
+        long nowElapsed = SystemClock.elapsedRealtime();
+        if (lastQuotaCheckElapsedMs == 0L || (nowElapsed - lastQuotaCheckElapsedMs) >= 60_000L) {
+            lastQuotaCheckElapsedMs = nowElapsed;
+            CoreIpc.sendCheckQuotaResets(this);
+        }
+        if (!CoreRuntimeState.serviceActive || CoreRuntimeState.serverUrl == null) {
+            CoreIpc.verifyCoreAliveOrResync(this);
+        }
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
         com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
@@ -1220,14 +1287,16 @@ public class MainActivity extends Activity
         ThemeRefresher.refresh(this, themeManager, rootLayout, splash, webViewHost);
         if (liveSurfaceColor != null) {
             applySurfaceColor(liveSurfaceColor.intValue());
-        } else {
-            EdgeToEdge.enable(getWindow(), isCurrentSurfaceDark());
         }
         if (extraKeysBar != null && themeManager != null) {
             extraKeysBar.applyTheme(isCurrentSurfaceDark());
         }
         if (themeManager != null) {
-            com.agy.theme.LauncherIconSwitcher.scheduleSwitch(themeManager.isDark());
+            boolean dark = themeManager.isDark();
+            if (lastScheduledLauncherDark == null || lastScheduledLauncherDark.booleanValue() != dark) {
+                lastScheduledLauncherDark = Boolean.valueOf(dark);
+                com.agy.theme.LauncherIconSwitcher.scheduleSwitch(dark);
+            }
         }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";

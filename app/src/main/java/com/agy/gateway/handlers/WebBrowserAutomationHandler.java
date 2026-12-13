@@ -60,12 +60,24 @@ public final class WebBrowserAutomationHandler {
     private static final long MAX_TIMEOUT_MS = 25_000L;
     private static final int DEFAULT_MAX_TEXT_CHARS = 16_000;
     private static final int MAX_CONSOLE_LOGS = 200;
+    public static final long IDLE_CLOSE_DELAY_MS = 90_000L;
 
     private final Context appContext;
     private final Handler mainHandler;
     private final Object opLock = new Object();
     private final Object consoleLock = new Object();
     private final Deque<JSONObject> consoleBuffer = new ArrayDeque<>();
+    private final Runnable idleCloseRunnable = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (opLock) {
+                if (webView != null && !isBusy()) {
+                    Log.i(TAG, "Closing idle offscreen browser WebView after " + IDLE_CLOSE_DELAY_MS + "ms");
+                    destroyWebViewInline();
+                }
+            }
+        }
+    };
 
     // Owned and touched strictly on the Android main thread
     private WebView webView;
@@ -89,26 +101,33 @@ public final class WebBrowserAutomationHandler {
             payload = new JSONObject();
         }
         String action = payload.optString("action", "").trim().toLowerCase();
+        mainHandler.removeCallbacks(idleCloseRunnable);
         synchronized (opLock) {
-            switch (action) {
-                case "navigate":
-                    return handleNavigate(payload);
-                case "eval":
-                    return handleEval(payload);
-                case "click":
-                    return handleClick(payload);
-                case "type":
-                    return handleType(payload);
-                case "get_text":
-                    return handleGetText(payload);
-                case "screenshot":
-                    return handleScreenshot(payload);
-                case "console_logs":
-                    return handleConsoleLogs(payload);
-                case "close":
-                    return handleClose();
-                default:
-                    return errorResponse("unknown browser_auto action: " + action);
+            try {
+                switch (action) {
+                    case "navigate":
+                        return handleNavigate(payload);
+                    case "eval":
+                        return handleEval(payload);
+                    case "click":
+                        return handleClick(payload);
+                    case "type":
+                        return handleType(payload);
+                    case "get_text":
+                        return handleGetText(payload);
+                    case "screenshot":
+                        return handleScreenshot(payload);
+                    case "console_logs":
+                        return handleConsoleLogs(payload);
+                    case "close":
+                        return handleClose();
+                    default:
+                        return errorResponse("unknown browser_auto action: " + action);
+                }
+            } finally {
+                if (!"close".equals(action) && webView != null) {
+                    mainHandler.postDelayed(idleCloseRunnable, IDLE_CLOSE_DELAY_MS);
+                }
             }
         }
     }
@@ -120,6 +139,7 @@ public final class WebBrowserAutomationHandler {
 
     /** Releases the offscreen WebView if initialized. Safe to call from any thread. */
     public void close() {
+        mainHandler.removeCallbacks(idleCloseRunnable);
         synchronized (opLock) {
             destroyWebViewOnMainThread();
         }

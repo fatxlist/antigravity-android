@@ -63,12 +63,16 @@ function installFetchRewrite() {
   var origFetch = global.fetch.bind(global);
   var schedule = typeof origSetTimeout === 'function' ? origSetTimeout : setTimeout;
 
+  var sharedQuotaTextDecoder = null;
+
   function parseGrpcWebQuotaTrailer(bytes) {
     try {
       if (!bytes || bytes.length < 5) return null;
-      var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
-      if (!TD) return null;
-      var td = new TD('utf-8');
+      if (!sharedQuotaTextDecoder) {
+        var TD = global.TextDecoder || (typeof TextDecoder === 'function' ? TextDecoder : null);
+        if (!TD) return null;
+        sharedQuotaTextDecoder = new TD('utf-8');
+      }
       var pos = 0;
       while (pos + 5 <= bytes.length) {
         var flags = bytes[pos];
@@ -77,7 +81,10 @@ function installFetchRewrite() {
         pos += 5;
         if (pos + len > bytes.length) return null;
         if ((flags & 0x80) !== 0) {
-          var trailerText = td.decode(bytes.subarray(pos, pos + len));
+          var trailerText = sharedQuotaTextDecoder.decode(bytes.subarray(pos, pos + len));
+          if (/grpc-status:\s*0(?:\r|\n|$)/i.test(trailerText)) {
+            return { ok: true };
+          }
           if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText)) {
             var m = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
             var msg = m ? m[1].trim() : 'Quota exceeded';
@@ -176,6 +183,7 @@ function installFetchRewrite() {
           if (!bytes || typeof global.__agQuotaDetected !== 'function') return;
           var trailerQuota = parseGrpcWebQuotaTrailer(bytes);
           if (trailerQuota) {
+            if (trailerQuota.ok) return;
             global.__agQuotaDetected({
               code: trailerQuota.code,
               message: trailerQuota.message,

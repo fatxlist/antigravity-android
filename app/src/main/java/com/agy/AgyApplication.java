@@ -31,6 +31,18 @@ public final class AgyApplication extends Application {
             } catch (Throwable t) {
                 Log.w(TAG, "setDataDirectorySuffix skipped: " + t.getMessage());
             }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isCoreProcess(this)) {
+            Thread prewarm = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        WebView.getCurrentWebViewPackage();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "AgyWebViewPrewarm");
+            prewarm.setDaemon(true);
+            prewarm.start();
         }
     }
 

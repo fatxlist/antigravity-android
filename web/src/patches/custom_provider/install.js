@@ -90,7 +90,7 @@ function cpInstallModelMenu() {
       if (!candidates.some(function (other) { return other !== menu && menu.contains(other); })) render(menu, usageRow(menu));
     });
   }
-  function schedule() { if (timer === null) timer = cpGlobal.setTimeout(scan, 150); }
+  function schedule() { if (timer === null) timer = cpGlobal.setTimeout(scan, 200); }
   cpStore.subscribe(function () { revision++; schedule(); });
   if (cpGlobal.MutationObserver) {
     var observer = new cpGlobal.MutationObserver(function (changes) {
@@ -102,7 +102,7 @@ function cpInstallModelMenu() {
         });
       })) schedule();
     });
-    observer.observe(cpDoc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'data-state'] });
+    observer.observe(cpDoc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'data-state'] });
   }
   scan();
 }

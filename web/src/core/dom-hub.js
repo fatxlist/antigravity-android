@@ -18,6 +18,7 @@
   var observingAttrs = false;
   var pendingRecords = [];
   var flushScheduled = false;
+  var flushDeferrals = 0;
 
   function resolveRoot() {
     var doc = global.document;
@@ -39,18 +40,53 @@
     return false;
   }
 
+  function isInsideChatTarget(target, cache) {
+    if (!target || target.nodeType !== 1 || !target.closest) return false;
+    if (cache && cache.has(target)) return cache.get(target);
+    var inside = false;
+    try {
+      inside = Boolean(target.closest('[data-testid="autoscroll-viewport"], [role="article"]'));
+    } catch (_) {}
+    if (cache) cache.set(target, inside);
+    return inside;
+  }
+
+  function hasOutsideChatAddition(records) {
+    var cache = typeof Map === 'function' ? new Map() : null;
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      if (!r || r.type !== 'childList' || !r.addedNodes || !r.addedNodes.length) continue;
+      if (!isInsideChatTarget(r.target, cache)) return true;
+    }
+    return false;
+  }
+
   function flush() {
     flushScheduled = false;
     if (!pendingRecords.length || !subscribers.length) {
       pendingRecords.length = 0;
+      flushDeferrals = 0;
       return;
     }
+    var isBusy = !!global.__AG_TOUCH_SCROLLING__
+      || (typeof global.__agIsImeAnimating === 'function' && global.__agIsImeAnimating());
+    if (isBusy && flushDeferrals < 2 && typeof global.setTimeout === 'function') {
+      flushDeferrals++;
+      flushScheduled = true;
+      global.setTimeout(flush, 80);
+      return;
+    }
+    flushDeferrals = 0;
     var batch = pendingRecords.slice();
     pendingRecords.length = 0;
-    var meta = { hasStructuralChange: hasStructuralAddition(batch) };
+    var meta = {
+      hasStructuralChange: hasStructuralAddition(batch),
+      hasOutsideChatChange: hasOutsideChatAddition(batch)
+    };
     var list = subscribers.slice();
     for (var i = 0; i < list.length; i++) {
       if (list[i].structuralOnly && !meta.hasStructuralChange) continue;
+      if (list[i].outsideChatOnly && !meta.hasOutsideChatChange) continue;
       try {
         list[i].cb(batch, meta);
       } catch (_) {}
@@ -60,7 +96,9 @@
   function scheduleFlush() {
     if (flushScheduled) return;
     flushScheduled = true;
-    if (typeof global.setTimeout === 'function') {
+    if (typeof global.requestIdleCallback === 'function') {
+      global.requestIdleCallback(flush, { timeout: 180 });
+    } else if (typeof global.setTimeout === 'function') {
       global.setTimeout(flush, 100);
     } else {
       flush();
@@ -119,7 +157,8 @@
     var entry = {
       cb: cb,
       attributes: !!(opts && opts.attributes),
-      structuralOnly: !!(opts && opts.structuralOnly)
+      structuralOnly: !!(opts && opts.structuralOnly),
+      outsideChatOnly: !!(opts && opts.outsideChatOnly)
     };
     subscribers.push(entry);
     syncObserver();

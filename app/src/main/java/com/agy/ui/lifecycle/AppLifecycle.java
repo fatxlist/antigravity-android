@@ -59,11 +59,8 @@ public final class AppLifecycle {
             @Override
             public void run() {
                 host.clearAssetCache();
-                if (webViewPaused) {
-                    return;
-                }
                 WebView wv = host.getWebView();
-                if (wv != null) {
+                if (!webViewPaused && wv != null) {
                     try {
                         wv.evaluateJavascript(
                                 "window.dispatchEvent(new CustomEvent('agy:memory-trim',{detail:{reason:'trim'}}));",
@@ -71,7 +68,7 @@ public final class AppLifecycle {
                     } catch (Throwable ignored) {
                     }
                 }
-                if (criticalTrim) {
+                if (criticalTrim || webViewPaused) {
                     host.freeMemory();
                 }
             }

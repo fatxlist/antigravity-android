@@ -1,6 +1,8 @@
 package com.agy.core;
 
 import android.content.Context;
+import android.system.Os;
+import android.system.StructStat;
 
 import com.agy.util.AtomicFileWriter;
 
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.AbstractMap;
@@ -35,7 +38,33 @@ public final class CorePrefsStore {
     private static final String REL_PREFS_PATH = "logs/core_prefs.json";
     private static final String FIELD_NATIVE_FINISHED = "native_finished";
     private static final int MAX_PREFS_BYTES = 512 * 1024;
+    private static final int MAX_CACHE_ENTRIES = 8;
     private static final Object LOCK = new Object();
+    private static final Object CACHE_LOCK = new Object();
+
+    private static final class CachedSnapshot {
+        final long inode;
+        final long mtimeMs;
+        final long mtimeNsec;
+        final long size;
+        final JSONObject root;
+
+        CachedSnapshot(long inode, long mtimeMs, long mtimeNsec, long size, JSONObject root) {
+            this.inode = inode;
+            this.mtimeMs = mtimeMs;
+            this.mtimeNsec = mtimeNsec;
+            this.size = size;
+            this.root = root;
+        }
+    }
+
+    private static final Map<String, CachedSnapshot> SNAPSHOT_CACHE =
+            new LinkedHashMap<String, CachedSnapshot>(MAX_CACHE_ENTRIES, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedSnapshot> eldest) {
+                    return size() > MAX_CACHE_ENTRIES;
+                }
+            };
 
     private interface LockedAction<T> {
         T run();
@@ -61,13 +90,30 @@ public final class CorePrefsStore {
         if (prefsFile == null || key == null || key.isEmpty()) {
             return false;
         }
-        return withFileLock(prefsFile, new LockedAction<Boolean>() {
-            @Override
-            public Boolean run() {
-                JSONObject root = readJson(prefsFile);
-                return root.has(key);
-            }
-        });
+        return readSnapshotCached(prefsFile).has(key);
+    }
+
+    public static Long getOptionalLong(Context context, String key) {
+        return getOptionalLong(prefsFile(context), key);
+    }
+
+    public static Long getOptionalLong(final File prefsFile, final String key) {
+        if (prefsFile == null || key == null || key.isEmpty()) {
+            return null;
+        }
+        JSONObject root = readSnapshotCached(prefsFile);
+        if (!root.has(key)) {
+            return null;
+        }
+        Object raw = root.opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        try {
+            return Long.parseLong(String.valueOf(raw).trim());
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     public static long getLong(Context context, String key, long defaultValue) {
@@ -75,27 +121,8 @@ public final class CorePrefsStore {
     }
 
     public static long getLong(final File prefsFile, final String key, final long defaultValue) {
-        if (prefsFile == null || key == null || key.isEmpty()) {
-            return defaultValue;
-        }
-        return withFileLock(prefsFile, new LockedAction<Long>() {
-            @Override
-            public Long run() {
-                JSONObject root = readJson(prefsFile);
-                if (!root.has(key)) {
-                    return defaultValue;
-                }
-                Object raw = root.opt(key);
-                if (raw instanceof Number) {
-                    return ((Number) raw).longValue();
-                }
-                try {
-                    return Long.parseLong(String.valueOf(raw).trim());
-                } catch (Throwable ignored) {
-                    return defaultValue;
-                }
-            }
-        });
+        Long val = getOptionalLong(prefsFile, key);
+        return val != null ? val.longValue() : defaultValue;
     }
 
     public static void putLong(Context context, String key, long value) {
@@ -128,17 +155,12 @@ public final class CorePrefsStore {
         if (prefsFile == null || key == null || key.isEmpty()) {
             return defaultValue;
         }
-        return withFileLock(prefsFile, new LockedAction<String>() {
-            @Override
-            public String run() {
-                JSONObject root = readJson(prefsFile);
-                if (!root.has(key) || root.isNull(key)) {
-                    return defaultValue;
-                }
-                String val = root.optString(key, defaultValue);
-                return val != null ? val : defaultValue;
-            }
-        });
+        JSONObject root = readSnapshotCached(prefsFile);
+        if (!root.has(key) || root.isNull(key)) {
+            return defaultValue;
+        }
+        String val = root.optString(key, defaultValue);
+        return val != null ? val : defaultValue;
     }
 
     public static void putString(Context context, String key, String value) {
@@ -163,6 +185,21 @@ public final class CorePrefsStore {
         });
     }
 
+    public static Boolean getOptionalBoolean(Context context, String key) {
+        return getOptionalBoolean(prefsFile(context), key);
+    }
+
+    public static Boolean getOptionalBoolean(final File prefsFile, final String key) {
+        if (prefsFile == null || key == null || key.isEmpty()) {
+            return null;
+        }
+        JSONObject root = readSnapshotCached(prefsFile);
+        if (!root.has(key) || root.isNull(key)) {
+            return null;
+        }
+        return root.optBoolean(key);
+    }
+
     public static boolean getBoolean(Context context, String key, boolean defaultValue) {
         return getBoolean(prefsFile(context), key, defaultValue);
     }
@@ -171,16 +208,11 @@ public final class CorePrefsStore {
         if (prefsFile == null || key == null || key.isEmpty()) {
             return defaultValue;
         }
-        return withFileLock(prefsFile, new LockedAction<Boolean>() {
-            @Override
-            public Boolean run() {
-                JSONObject root = readJson(prefsFile);
-                if (!root.has(key)) {
-                    return defaultValue;
-                }
-                return root.optBoolean(key, defaultValue);
-            }
-        });
+        JSONObject root = readSnapshotCached(prefsFile);
+        if (!root.has(key)) {
+            return defaultValue;
+        }
+        return root.optBoolean(key, defaultValue);
     }
 
     public static void putBoolean(Context context, String key, boolean value) {
@@ -276,17 +308,12 @@ public final class CorePrefsStore {
         if (prefsFile == null || conversationId == null || conversationId.isEmpty()) {
             return 0L;
         }
-        return withFileLock(prefsFile, new LockedAction<Long>() {
-            @Override
-            public Long run() {
-                JSONObject root = readJson(prefsFile);
-                JSONObject map = root.optJSONObject(FIELD_NATIVE_FINISHED);
-                if (map == null) {
-                    return 0L;
-                }
-                return map.optLong(conversationId, 0L);
-            }
-        });
+        JSONObject root = readSnapshotCached(prefsFile);
+        JSONObject map = root.optJSONObject(FIELD_NATIVE_FINISHED);
+        if (map == null) {
+            return 0L;
+        }
+        return map.optLong(conversationId, 0L);
     }
 
     private static JSONObject pruneFinishedObject(JSONObject map, long nowMs, long validMs, int maxRetained)
@@ -381,9 +408,68 @@ public final class CorePrefsStore {
         }
     }
 
+    private static long[] statFile(File prefsFile) {
+        try {
+            StructStat st = Os.stat(prefsFile.getPath());
+            if (st != null) {
+                long mtimeNsec = 0L;
+                try {
+                    mtimeNsec = st.st_mtim.tv_nsec;
+                } catch (Throwable ignored) {
+                }
+                return new long[]{st.st_ino, st.st_mtime, mtimeNsec, st.st_size};
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!prefsFile.isFile()) {
+            return null;
+        }
+        return new long[]{-1L, prefsFile.lastModified(), 0L, prefsFile.length()};
+    }
+
+    private static JSONObject readSnapshotCached(File prefsFile) {
+        if (prefsFile == null) {
+            return new JSONObject();
+        }
+        String key = prefsFile.getAbsolutePath();
+        long[] sig = statFile(prefsFile);
+        if (sig == null || sig[3] <= 0L || sig[3] > MAX_PREFS_BYTES) {
+            synchronized (CACHE_LOCK) {
+                SNAPSHOT_CACHE.remove(key);
+            }
+            return new JSONObject();
+        }
+        synchronized (CACHE_LOCK) {
+            CachedSnapshot cached = SNAPSHOT_CACHE.get(key);
+            if (cached != null
+                    && cached.inode == sig[0]
+                    && cached.mtimeMs == sig[1]
+                    && cached.mtimeNsec == sig[2]
+                    && cached.size == sig[3]) {
+                return cached.root;
+            }
+        }
+        JSONObject fresh = readJson(prefsFile);
+        long[] afterSig = statFile(prefsFile);
+        if (afterSig != null && afterSig[3] > 0L && afterSig[3] <= MAX_PREFS_BYTES) {
+            synchronized (CACHE_LOCK) {
+                SNAPSHOT_CACHE.put(key, new CachedSnapshot(
+                        afterSig[0], afterSig[1], afterSig[2], afterSig[3], fresh));
+            }
+        }
+        return fresh;
+    }
+
     private static void writeJson(File prefsFile, JSONObject root) {
         try {
             AtomicFileWriter.writePrivateText(prefsFile, root.toString(2) + "\n");
+            long[] sig = statFile(prefsFile);
+            if (sig != null) {
+                synchronized (CACHE_LOCK) {
+                    SNAPSHOT_CACHE.put(prefsFile.getAbsolutePath(),
+                            new CachedSnapshot(sig[0], sig[1], sig[2], sig[3], root));
+                }
+            }
         } catch (Throwable ignored) {
         }
     }

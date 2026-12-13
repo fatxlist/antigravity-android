@@ -71,13 +71,12 @@ fn sanitize_anthropic_messages(mut raw: Vec<Value>) -> Vec<Value> {
     let mut pending_set: HashSet<String> = HashSet::new();
     let mut out: Vec<Value> = Vec::new();
 
-    for msg in raw.drain(..) {
+    for mut msg in raw.drain(..) {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("").to_string();
-        let mut blocks = msg
-            .get("content")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let mut blocks = match msg.as_object_mut().and_then(|o| o.remove("content")) {
+            Some(Value::Array(arr)) => arr,
+            _ => Vec::new(),
+        };
 
         if role == "user" {
             blocks.retain(|b| {
@@ -191,6 +190,15 @@ pub fn build_anthropic_request(
     gemini_req: &Value,
     conn: &ConnectionConfig,
     stream: bool,
+) -> Result<Value, String> {
+    build_anthropic_request_with_schemas(gemini_req, conn, stream, None)
+}
+
+pub fn build_anthropic_request_with_schemas(
+    gemini_req: &Value,
+    conn: &ConnectionConfig,
+    stream: bool,
+    precomputed_schemas: Option<&crate::cloud_proxy::translate::ToolSchemas>,
 ) -> Result<Value, String> {
     let mut raw_messages: Vec<Value> = Vec::new();
     let mut pending_calls: Vec<(String, String)> = Vec::new();
@@ -475,7 +483,11 @@ pub fn build_anthropic_request(
                             t_obj.insert("description".to_string(), Value::String(desc.to_string()));
                         }
                     }
-                    t_obj.insert("input_schema".to_string(), normalize_tool_parameters(decl));
+                    let input_schema = precomputed_schemas
+                        .and_then(|s| s.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| normalize_tool_parameters(decl));
+                    t_obj.insert("input_schema".to_string(), input_schema);
                     tools_out.push(Value::Object(t_obj));
                 }
             }
@@ -779,7 +791,7 @@ impl AnthropicStreamTranslator {
     }
 
     fn attach_usage(&self, mut events: Vec<Value>) -> Vec<Value> {
-        if events.is_empty() {
+        if events.is_empty() || (self.input_tokens == 0 && self.output_tokens == 0 && self.cache_read_tokens == 0) {
             return events;
         }
         let usage = self.usage_metadata();

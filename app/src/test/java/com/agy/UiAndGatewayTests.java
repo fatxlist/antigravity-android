@@ -98,6 +98,8 @@ final class UiAndGatewayTests {
                 SystemGatewayServer.resolveAllowedAssetOrigin("https://evil.com", 45157) == null);
         check("reject null asset origin",
                 SystemGatewayServer.resolveAllowedAssetOrigin(null, 45157) == null);
+        check("WebBrowserAutomationHandler idle close delay configured",
+                com.agy.gateway.handlers.WebBrowserAutomationHandler.IDLE_CLOSE_DELAY_MS >= 30_000L);
     }
 
     private static void testEdgeToEdge() {
@@ -594,6 +596,9 @@ final class UiAndGatewayTests {
         check("frame rate severe=30/20",
                 com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(true, 3) == 30f
                         && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, 4) == 20f);
+        check("frame rate imeAnimating=0/20",
+                com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, true, 0) == 0f
+                        && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, 0) == 20f);
         check("UiReclaimPolicy.BG_TRIM_DELAY_MS == 5000",
                 com.agy.ui.lifecycle.UiReclaimPolicy.BG_TRIM_DELAY_MS == 5_000L);
 
@@ -685,5 +690,18 @@ final class UiAndGatewayTests {
         } finally {
             deleteRecursively(w3Tmp);
         }
+
+        com.agy.log.LogRingBuffer trimBuf = new com.agy.log.LogRingBuffer(64);
+        for (int i = 0; i < 15; i++) {
+            trimBuf.append("core", "INFO", "l" + i);
+        }
+        trimBuf.trimTo(5);
+        java.util.List<com.agy.log.LogRingBuffer.LogEntry> kept = trimBuf.getRecent(20);
+        check("LogRingBuffer.trimTo keeps newest 5", kept.size() == 5 && "l14".equals(kept.get(4).text));
+        trimBuf.trimTo(0);
+        check("LogRingBuffer.trimTo(0) clears", trimBuf.getRecent(10).isEmpty());
+        check("LocalAssetServer bounded cache constants",
+                LocalAssetServer.MAX_CACHED_FILE_BYTES == 256 * 1024
+                        && LocalAssetServer.MAX_CACHE_TOTAL_BYTES == 3L * 1024L * 1024L);
     }
 }

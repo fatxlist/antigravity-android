@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrefixHome {
@@ -227,10 +227,13 @@ pub fn post_gateway_json(
     }
 }
 
+const CLIENT_KEEPALIVE_MAX_IDLE: Duration = Duration::from_millis(3500);
+
 /// Persistent HTTP/1.1 keep-alive client for loopback SystemGatewayServer.
 pub struct GatewayClient {
     home: PathBuf,
     conn: Option<BufReader<TcpStream>>,
+    last_used: Option<Instant>,
     port: u16,
     token: Option<String>,
 }
@@ -240,6 +243,7 @@ impl GatewayClient {
         Self {
             home,
             conn: None,
+            last_used: None,
             port: 0,
             token: None,
         }
@@ -281,6 +285,15 @@ impl GatewayClient {
             }
             let port = self.port;
             let token = self.token.as_deref().unwrap_or("");
+            if self.conn.is_some()
+                && self
+                    .last_used
+                    .map(|t| t.elapsed() >= CLIENT_KEEPALIVE_MAX_IDLE)
+                    .unwrap_or(true)
+            {
+                self.conn = None;
+                self.last_used = None;
+            }
             let reused = self.conn.is_some();
 
             if self.conn.is_none() {
@@ -329,6 +342,7 @@ impl GatewayClient {
 
             if reader.get_mut().write_all(&req_buf).is_err() || reader.get_mut().flush().is_err() {
                 self.conn = None;
+                self.last_used = None;
                 self.port = 0;
                 self.token = None;
                 if reused && attempt == 0 {
@@ -344,9 +358,13 @@ impl GatewayClient {
                 Ok((status, reason, raw_body, keep_alive)) => {
                     if !keep_alive {
                         self.conn = None;
+                        self.last_used = None;
+                    } else {
+                        self.last_used = Some(Instant::now());
                     }
                     if status == 401 && attempt == 0 {
                         self.conn = None;
+                        self.last_used = None;
                         self.port = 0;
                         self.token = None;
                         continue;
@@ -367,6 +385,7 @@ impl GatewayClient {
                 }
                 Err(e) => {
                     self.conn = None;
+                    self.last_used = None;
                     self.port = 0;
                     self.token = None;
                     if reused && attempt == 0 {
