@@ -781,7 +781,10 @@ function installStyles(documentRef) {
       'html.dark.agy-oled-black body,',
       'html.dark.agy-oled-black #root {',
       '  background-color: #000000 !important;',
-      '}'
+      '}',
+      'html.no-animations * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
+      '[data-testid="agent-input-box"], [role="navigation"] { contain: layout style; }',
+      '[role="navigation"] [role="listitem"], [role="navigation"] li { content-visibility: auto; contain-intrinsic-size: auto 44px; }'
     ].join('\n');
 
     (documentRef.head || documentRef.documentElement).appendChild(style);

@@ -138,7 +138,7 @@ public final class CoreEnvironment {
             env.put("MALLOC_ARENA_MAX", "2");
         }
         if (!env.containsKey("GLIBC_TUNABLES") || env.get("GLIBC_TUNABLES").isEmpty()) {
-            env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072");
+            env.put("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=131072:glibc.malloc.mmap_threshold=131072:glibc.malloc.tcache_count=32");
         }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.

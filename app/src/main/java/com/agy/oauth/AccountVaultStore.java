@@ -553,18 +553,44 @@ public final class AccountVaultStore {
 
             long now = System.currentTimeMillis();
             String tokenSignature = tokenFingerprint(tokenObj, rawToken);
-            JSONObject match = null;
+            JSONObject byToken = null;
+            JSONObject byId = null;
             for (int i = 0; i < accounts.length(); i++) {
                 JSONObject item = accounts.optJSONObject(i);
                 if (item == null) {
                     continue;
                 }
-                if (id.equals(item.optString("id", ""))
-                        || (!tokenSignature.isEmpty() && tokenSignature.equals(item.optString("token_fp", "")))) {
-                    match = item;
-                    break;
+                if (byToken == null && !tokenSignature.isEmpty()
+                        && tokenSignature.equals(item.optString("token_fp", ""))) {
+                    byToken = item;
+                }
+                if (byId == null && id.equals(item.optString("id", ""))) {
+                    byId = item;
                 }
             }
+
+            if (byToken != null) {
+                String existingEmail = byToken.optString("email", "");
+                if (!email.isEmpty() && ((byId != null && byId != byToken)
+                        || (!existingEmail.isEmpty() && !email.equalsIgnoreCase(existingEmail)))) {
+                    String activeByTokenId = byToken.optString("id", id);
+                    boolean vaultDirty = false;
+                    if (vault.optInt("version", 0) != VAULT_VERSION) {
+                        vault.put("version", VAULT_VERSION);
+                        vaultDirty = true;
+                    }
+                    if (!activeByTokenId.equals(vault.optString("active_account_id", ""))) {
+                        vault.put("active_account_id", activeByTokenId);
+                        vaultDirty = true;
+                    }
+                    if (vaultDirty) {
+                        writePrivateAtomic(vaultFile, vault.toString(2));
+                    }
+                    return new SyncOutcome(vault, activeByTokenId);
+                }
+            }
+
+            JSONObject match = byToken != null ? byToken : byId;
             if (match == null && !email.isEmpty()) {
                 for (int i = 0; i < accounts.length(); i++) {
                     JSONObject item = accounts.optJSONObject(i);
@@ -583,7 +609,7 @@ public final class AccountVaultStore {
                 match.put("added_at_ms", now);
                 accounts.put(match);
                 dirty = true;
-            } else if (!email.isEmpty() && match.optString("id", "").startsWith("tok|")) {
+            } else if (!email.isEmpty() && match.optString("id", "").startsWith("tok|") && byId == null) {
                 match.put("id", id);
                 dirty = true;
             }

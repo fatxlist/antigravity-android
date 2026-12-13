@@ -126,6 +126,14 @@ if [ "$HOST_TRIPLE" != "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ]
         export CFLAGS_aarch64_linux_android="-march=armv8-a"
     fi
 fi
+if [ "$HOST_TRIPLE" = "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ] && [ -n "$TARGET_CPU" ]; then
+    HOST_CC="${CC:-clang}"
+    if "$HOST_CC" -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="-mcpu=${TARGET_CPU}+crypto -O3"
+    elif "$HOST_CC" -march=armv8.2-a+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="-march=armv8.2-a+crypto -O3"
+    fi
+fi
 if [ -n "$TARGET_CPU" ]; then
     RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-cpu=$TARGET_CPU"
     if [ -n "$TARGET_FEATURES" ]; then

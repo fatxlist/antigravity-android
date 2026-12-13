@@ -688,5 +688,18 @@ final class UiAndGatewayTests {
         } finally {
             deleteRecursively(w3Tmp);
         }
+
+        com.agy.log.LogRingBuffer trimBuf = new com.agy.log.LogRingBuffer(64);
+        for (int i = 0; i < 15; i++) {
+            trimBuf.append("core", "INFO", "l" + i);
+        }
+        trimBuf.trimTo(5);
+        java.util.List<com.agy.log.LogRingBuffer.LogEntry> kept = trimBuf.getRecent(20);
+        check("LogRingBuffer.trimTo keeps newest 5", kept.size() == 5 && "l14".equals(kept.get(4).text));
+        trimBuf.trimTo(0);
+        check("LogRingBuffer.trimTo(0) clears", trimBuf.getRecent(10).isEmpty());
+        check("LocalAssetServer bounded cache constants",
+                LocalAssetServer.MAX_CACHED_FILE_BYTES == 256 * 1024
+                        && LocalAssetServer.MAX_CACHE_TOTAL_BYTES == 3L * 1024L * 1024L);
     }
 }

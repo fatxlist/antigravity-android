@@ -57,7 +57,7 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
   }
 
   function isVisible(el) {
-    if (!el || !el.isConnected) return false;
+    if (!el || !el.isConnected || el.hidden || (el.style && el.style.display === 'none')) return false;
     try {
       var st = global.getComputedStyle ? global.getComputedStyle(el) : null;
       if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
@@ -197,10 +197,11 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
     return btn;
   }
 
-  function findChipMount(doc) {
-    var toggle =
+  function findChipMount(doc, knownToggle) {
+    var toggle = knownToggle !== undefined ? knownToggle : (
       doc.querySelector('[data-testid="mobile-toggle-aux-sidebar"]') ||
-      doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+      doc.querySelector('[data-testid="toggle-aux-sidebar"]')
+    );
     if (toggle && isVisible(toggle) && toggle.parentElement) {
       return { container: toggle.parentElement, before: toggle };
     }
@@ -225,18 +226,17 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
       return;
     }
 
-    var inConvo = Boolean(
-      doc.querySelector('[data-agent-composer-root]') ||
+    var toggle =
       doc.querySelector('[data-testid="mobile-toggle-aux-sidebar"]') ||
-      doc.querySelector('[data-testid="toggle-aux-sidebar"]')
-    );
+      doc.querySelector('[data-testid="toggle-aux-sidebar"]');
+    var inConvo = Boolean(toggle || doc.querySelector('[data-agent-composer-root]'));
     if (!inConvo) {
       if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
       mountedChip = null;
       return;
     }
 
-    var mount = findChipMount(doc);
+    var mount = findChipMount(doc, toggle);
     if (!mount) return;
     if (existing && existing.parentElement === mount.container) {
       mountedChip = existing;

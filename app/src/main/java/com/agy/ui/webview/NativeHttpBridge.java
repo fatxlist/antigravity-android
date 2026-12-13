@@ -19,7 +19,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -34,7 +37,18 @@ public final class NativeHttpBridge {
     private static final int DEFAULT_TIMEOUT_MS = 60000;
     private final WebView webView;
     private final byte[] nativeBridgeToken;
-    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final ExecutorService executor = newBoundedPool();
+
+    private static ExecutorService newBoundedPool() {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 4, 20L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), r -> {
+                    Thread t = new Thread(r, "agy-native-http");
+                    t.setDaemon(true);
+                    return t;
+                });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private final ConcurrentHashMap<String, ActiveRequest> requests = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -200,7 +214,7 @@ public final class NativeHttpBridge {
             try (InputStream input = status >= 400
                     ? connection.getErrorStream() : connection.getInputStream()) {
                 if (input != null) {
-                    byte[] buffer = new byte[4096];
+                    byte[] buffer = new byte[16384];
                     while (!request.aborted.get() && !closed.get()) {
                         int count = input.read(buffer);
                         if (count == -1) break;

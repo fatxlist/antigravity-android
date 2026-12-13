@@ -126,8 +126,8 @@ public final class AssetUnpacker {
             }
         });
 
-        int workers = Math.min(4, Math.max(1, Math.min(entries.size(),
-                Runtime.getRuntime().availableProcessors() / 2)));
+        int workers = Math.min(6, Math.max(1, Math.min(entries.size(),
+                Math.max(2, Runtime.getRuntime().availableProcessors() - 2))));
         if (workers <= 1) {
             for (ManifestEntry entry : entries) {
                 copyManifestEntry(assets, assetDir, entry, verifySha256);

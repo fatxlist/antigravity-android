@@ -38,6 +38,7 @@ public final class AdaptiveFrameRateController {
     private long lastTouchScheduleMs = 0L;
     private PowerManager powerManager;
     private PowerManager.OnThermalStatusChangedListener thermalListener;
+    private Object perfHintSession;
 
     public AdaptiveFrameRateController(Activity activity, WebView webView, Handler handler) {
         this.activity = activity;
@@ -145,6 +146,9 @@ public final class AdaptiveFrameRateController {
             } catch (Throwable ignored) {
             }
         }
+        if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession == null) {
+            perfHintSession = Api31PerfHintHelper.open(activity, 16_666_667L);
+        }
         touchingOrFlinging = false;
         applyIfChanged();
     }
@@ -159,6 +163,10 @@ public final class AdaptiveFrameRateController {
             } catch (Throwable ignored) {
             }
             thermalListener = null;
+        }
+        if (perfHintSession != null && Build.VERSION.SDK_INT >= 31) {
+            Api31PerfHintHelper.close(perfHintSession);
+            perfHintSession = null;
         }
     }
 
@@ -221,6 +229,13 @@ public final class AdaptiveFrameRateController {
         }
         lastAppliedFps = target;
         applyFrameRateToView(webView, target);
+        if (activity != null && activity.getWindow() != null) {
+            applyFrameRateToView(activity.getWindow().getDecorView(), target);
+        }
+        if (perfHintSession != null && Build.VERSION.SDK_INT >= 31) {
+            long targetNanos = (target == 0f) ? 8_333_333L : (target >= 55f ? 16_666_667L : 33_333_333L);
+            Api31PerfHintHelper.updateTarget(perfHintSession, targetNanos);
+        }
         if ((SET_REQUESTED_FRAME_RATE == null || thermalStatus >= 2)
                 && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
@@ -232,6 +247,33 @@ public final class AdaptiveFrameRateController {
                         window.setAttributes(lp);
                     }
                 }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static final class Api31PerfHintHelper {
+        static Object open(Context ctx, long targetNanos) {
+            try {
+                android.os.PerformanceHintManager mgr =
+                        (android.os.PerformanceHintManager) ctx.getSystemService("performance_hint");
+                if (mgr == null) return null;
+                return mgr.createHintSession(new int[]{android.os.Process.myTid()}, targetNanos);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        static void updateTarget(Object session, long targetNanos) {
+            try {
+                ((android.os.PerformanceHintManager.Session) session).updateTargetWorkDuration(targetNanos);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        static void close(Object session) {
+            try {
+                ((android.os.PerformanceHintManager.Session) session).close();
             } catch (Throwable ignored) {
             }
         }

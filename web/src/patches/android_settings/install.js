@@ -384,8 +384,15 @@ global.__agInstallAndroidSettings = mountAndroidSettingsTab;
 if (doc) {
   mountAndroidSettingsTab();
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+    var settingsTimer = null;
     global.__AG_DOM_HUB__.subscribe(function () {
-      mountAndroidSettingsTab();
+      var existing = doc.getElementById && doc.getElementById('agy-settings-nav-btn');
+      if (existing && existing.isConnected) return;
+      if (settingsTimer !== null) return;
+      settingsTimer = global.setTimeout(function () {
+        settingsTimer = null;
+        mountAndroidSettingsTab();
+      }, 150);
     }, { structuralOnly: true, outsideChatOnly: true });
   }
 }

@@ -158,8 +158,7 @@
   function scanNodeForTriggers() {
     if (!doc.querySelector) return;
     if (pendingTriggers.androidSettings) {
-      if (doc.querySelector('[data-settings-search], [data-testid="settings-dialog"], [aria-label="Settings"]') ||
-          (doc.body && doc.body.textContent && doc.body.textContent.indexOf('Provide Feedback') !== -1)) {
+      if (doc.querySelector('[data-settings-search], [data-testid="settings-dialog"], [aria-label="Settings"], .settings-modal-container')) {
         pendingTriggers.androidSettings = false;
         lazy.load('patches/android_settings.js').catch(function () {});
       }
@@ -177,8 +176,7 @@
       }
     }
     if (pendingTriggers.customProvider) {
-      var bodyText = doc.body && doc.body.textContent;
-      if (doc.querySelector('[data-testid="model-selector-panel"]') || (bodyText && bodyText.indexOf('View Usage') !== -1)) {
+      if (doc.querySelector('[data-testid="model-selector-panel"]')) {
         pendingTriggers.customProvider = false;
         lazy.load('patches/custom_provider.js').catch(function () {});
       }
@@ -214,6 +212,18 @@
           pendingTriggers.github = false;
           lazy.load('patches/github_device_auth.js').catch(function () {});
         }
+      }
+      if (pendingTriggers.androidSettings && t.closest('button, [role="button"], [role="menuitem"]')) {
+        var tb = t.closest('button, [role="button"], [role="menuitem"]');
+        var lbl = ((tb.getAttribute && tb.getAttribute('aria-label')) || tb.textContent || '').toLowerCase();
+        if (lbl.indexOf('settings') !== -1) {
+          pendingTriggers.androidSettings = false;
+          lazy.load('patches/android_settings.js').catch(function () {});
+        }
+      }
+      if (pendingTriggers.customProvider && t.closest('[data-testid="model-selector-trigger"]')) {
+        pendingTriggers.customProvider = false;
+        lazy.load('patches/custom_provider.js').catch(function () {});
       }
       if (pendingTriggers.deleteFolder && t.closest('[role="menu"], [role="menuitem"]')) {
         pendingTriggers.deleteFolder = false;

@@ -29,6 +29,8 @@ if (!global.__agAccountSwitcher) {
   var memHandledErrors = [];
   var activeTrajectories = typeof Map === 'function' ? new Map() : null;
   var lastUserTurnAtMs = 0;
+  var pendingSwitchSkipEmail = '';
+  var pendingSwitchSkipUntilMs = 0;
 
   try {
     if (global.document && typeof global.document.addEventListener === 'function') {
@@ -364,6 +366,21 @@ if (!global.__agAccountSwitcher) {
     var bridge = getBridge();
     if (!bridge || typeof bridge.syncCurrentAccount !== 'function') return [];
     var payload = buildProfilePayload(userStatus, authContext);
+    if (pendingSwitchSkipEmail) {
+      if (Date.now() < pendingSwitchSkipUntilMs) {
+        var incomingLower = payload.email ? payload.email.toLowerCase() : '';
+        if (incomingLower === pendingSwitchSkipEmail) {
+          return readSavedAccounts();
+        }
+        if (incomingLower) {
+          pendingSwitchSkipEmail = '';
+          pendingSwitchSkipUntilMs = 0;
+        }
+      } else {
+        pendingSwitchSkipEmail = '';
+        pendingSwitchSkipUntilMs = 0;
+      }
+    }
     lastOutgoingProfile = payload;
     var sig = JSON.stringify(payload);
     if (sig === lastSyncedSignature) {
@@ -384,7 +401,9 @@ if (!global.__agAccountSwitcher) {
 
   function renderAvatar(React, Dgb, acc) {
     if (Dgb && acc && acc.avatarUrl) {
-      return React.createElement(Dgb, { src: acc.avatarUrl, name: acc.name || acc.email, email: acc.email, size: 28 });
+      return React.createElement('div', { style: { flexShrink: 0, display: 'flex' } },
+        React.createElement(Dgb, { src: acc.avatarUrl, name: acc.name || acc.email, email: acc.email, size: 28 })
+      );
     }
     return React.createElement('div', {
       style: {
@@ -420,6 +439,12 @@ if (!global.__agAccountSwitcher) {
       }
     } catch (_) {}
     var outgoing = buildProfilePayload(deps.userStatus, authContext);
+    var prevEmail = outgoing.email ? outgoing.email.toLowerCase() : '';
+    var targetEmail = acc && acc.email ? String(acc.email).trim().toLowerCase() : '';
+    if (prevEmail && targetEmail && prevEmail !== targetEmail) {
+      pendingSwitchSkipEmail = prevEmail;
+      pendingSwitchSkipUntilMs = Date.now() + 15000;
+    }
 
     if (typeof window.__agClearBootAuthCache === 'function') {
       try { window.__agClearBootAuthCache(); } catch (_) {}
@@ -432,6 +457,8 @@ if (!global.__agAccountSwitcher) {
       res = { ok: false, error: 'switch_parse_error' };
     }
     if (!res || !res.ok) {
+      pendingSwitchSkipEmail = '';
+      pendingSwitchSkipUntilMs = 0;
       if (setBusyId) setBusyId('');
       if (setErrMsg) setErrMsg('Failed to switch account: ' + (res && res.error ? res.error : 'unknown error'));
       return;
@@ -552,9 +579,10 @@ if (!global.__agAccountSwitcher) {
       if (acc.projectId) descParts.push('Project: ' + acc.projectId);
       var descText = descParts.join(' · ') || 'Saved standalone session';
 
+      var badges = [];
       var actions = [];
       if (acc.active) {
-        actions.push(React.createElement('span', {
+        badges.push(React.createElement('span', {
           key: 'active-badge',
           style: {
             fontSize: '11px',
@@ -562,12 +590,14 @@ if (!global.__agAccountSwitcher) {
             padding: '2px 8px',
             borderRadius: '9999px',
             background: 'rgba(34,197,94,0.16)',
-            color: '#4ade80'
+            color: '#4ade80',
+            whiteSpace: 'nowrap',
+            lineHeight: 1.2
           }
         }, 'Active'));
       } else {
         if (acc.bestAvailable) {
-          actions.push(React.createElement('span', {
+          badges.push(React.createElement('span', {
             key: 'best-badge',
             style: {
               fontSize: '11px',
@@ -575,13 +605,15 @@ if (!global.__agAccountSwitcher) {
               padding: '2px 8px',
               borderRadius: '9999px',
               background: 'rgba(59,130,246,0.18)',
-              color: '#60a5fa'
+              color: '#60a5fa',
+              whiteSpace: 'nowrap',
+              lineHeight: 1.2
             }
           }, 'Best available'));
         }
         if (acc.healthy === false) {
           var cdTxt = formatResetCountdown(acc.quotaLimitedUntilMs || (acc.quotaSnapshot && acc.quotaSnapshot.earliestResetAtMs) || 0);
-          actions.push(React.createElement('span', {
+          badges.push(React.createElement('span', {
             key: 'quota-badge',
             style: {
               fontSize: '11px',
@@ -589,7 +621,9 @@ if (!global.__agAccountSwitcher) {
               padding: '2px 8px',
               borderRadius: '9999px',
               background: 'rgba(245,158,11,0.18)',
-              color: '#fbbf24'
+              color: '#fbbf24',
+              whiteSpace: 'nowrap',
+              lineHeight: 1.2
             }
           }, cdTxt ? ('Cooldown · ' + cdTxt) : 'Cooldown'));
         }
@@ -615,29 +649,39 @@ if (!global.__agAccountSwitcher) {
         }
       }, 'Remove'));
 
-      var descNode = descText;
+      var barNodes = null;
       var qSnap = acc.quotaSnapshot;
       if (qSnap && ((Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0) ||
           (typeof qSnap.effectiveRemaining === 'number' && qSnap.effectiveRemaining >= 0))) {
         var bucketList = (Array.isArray(qSnap.buckets) && qSnap.buckets.length > 0)
           ? qSnap.buckets.slice(0, 4)
           : [{ label: 'Quota', remainingFraction: qSnap.effectiveRemaining, resetAtMs: qSnap.earliestResetAtMs || 0 }];
-        var barNodes = bucketList.map(function (b, idx) {
+        barNodes = bucketList.map(function (b, idx) {
           var pct = Math.round(Math.max(0, Math.min(1, b.remainingFraction || 0)) * 100);
           var resetTxt = formatResetCountdown(b.resetAtMs || qSnap.earliestResetAtMs || 0);
           var barColor = quotaBarColor(b.remainingFraction || 0);
           return React.createElement('div', {
             key: 'qbar-' + idx,
-            style: { display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '4px' }
+            style: { display: 'flex', flexDirection: 'column', gap: '3px', width: '100%' }
           },
             React.createElement('div', {
-              style: { display: 'flex', justifyContent: 'space-between', fontSize: '11px', opacity: 0.85, gap: '8px' }
+              style: {
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'baseline',
+                gap: '8px',
+                fontSize: '11px',
+                lineHeight: 1.35,
+                opacity: 0.85,
+                width: '100%'
+              }
             },
-              React.createElement('span', null, (b.label || 'Quota') + ' (' + pct + '%)'),
-              resetTxt ? React.createElement('span', { style: { opacity: 0.75 } }, resetTxt) : null
+              React.createElement('span', { style: { minWidth: 0, flex: '1 1 auto', overflowWrap: 'break-word' } }, (b.label || 'Quota') + ' (' + pct + '%)'),
+              resetTxt ? React.createElement('span', { style: { opacity: 0.75, whiteSpace: 'nowrap', flexShrink: 0 } }, resetTxt) : null
             ),
             React.createElement('div', {
               style: {
+                width: '100%',
                 height: '4px',
                 borderRadius: '9999px',
                 background: 'rgba(148,163,184,0.22)',
@@ -653,21 +697,99 @@ if (!global.__agAccountSwitcher) {
             }))
           );
         });
-        descNode = React.createElement('div', { style: { display: 'flex', flexDirection: 'column', width: '100%' } },
-          React.createElement('span', null, descText),
-          barNodes
-        );
       }
 
-      return React.createElement(OU, {
+      return React.createElement('div', {
         key: acc.id,
-        label: React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '10px' } },
-          renderAvatar(React, Dgb, acc),
-          React.createElement('div', { style: { fontWeight: 500, wordBreak: 'break-word' } }, titleText)
+        'data-ag-account-row': 'true',
+        style: {
+          padding: '12px',
+          width: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px',
+          boxSizing: 'border-box'
+        }
+      },
+        React.createElement('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexWrap: 'wrap',
+            width: '100%',
+            minWidth: 0
+          }
+        },
+          React.createElement('div', {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              minWidth: '150px',
+              flex: '1 1 160px'
+            }
+          },
+            renderAvatar(React, Dgb, acc),
+            React.createElement('div', {
+              style: {
+                display: 'flex',
+                flexDirection: 'column',
+                minWidth: 0,
+                flex: '1 1 auto',
+                gap: '2px'
+              }
+            },
+              React.createElement('div', {
+                style: {
+                  fontWeight: 500,
+                  fontSize: '14px',
+                  lineHeight: 1.3,
+                  overflowWrap: 'anywhere',
+                  minWidth: 0
+                }
+              }, titleText),
+              React.createElement('div', {
+                style: {
+                  fontSize: '12px',
+                  lineHeight: 1.35,
+                  opacity: 0.72,
+                  overflowWrap: 'anywhere',
+                  minWidth: 0
+                }
+              }, descText)
+            )
+          ),
+          React.createElement('div', {
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              flexShrink: 0,
+              marginLeft: 'auto'
+            }
+          }, actions)
         ),
-        description: descNode,
-        rightElement: React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } }, actions)
-      });
+        badges.length > 0 ? React.createElement('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            flexWrap: 'wrap',
+            width: '100%'
+          }
+        }, badges) : null,
+        barNodes && barNodes.length > 0 ? React.createElement('div', {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            width: '100%',
+            marginTop: '2px'
+          }
+        }, barNodes) : null
+      );
     });
 
     if (rows.length === 0) {

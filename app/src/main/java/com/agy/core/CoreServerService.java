@@ -42,6 +42,24 @@ public final class CoreServerService extends Service {
     private com.agy.log.LogRingBuffer logBuffer;
     private com.agy.gateway.SystemGatewayServer gatewayServer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable bgTrimTask = new Runnable() {
+        @Override
+        public void run() {
+            com.agy.gateway.SystemGatewayServer gs = gatewayServer;
+            if (gs != null) {
+                gs.trimMemory(false);
+            }
+        }
+    };
+    private final Runnable postLoadAssetTrimTask = new Runnable() {
+        @Override
+        public void run() {
+            com.agy.gateway.SystemGatewayServer gs = gatewayServer;
+            if (gs != null) {
+                gs.clearStaticAssetCache();
+            }
+        }
+    };
     private volatile boolean destroyed;
     private volatile int lastStartId = -1;
     private volatile boolean idleStopping = false;
@@ -540,6 +558,8 @@ public final class CoreServerService extends Service {
     @Override
     public void onDestroy() {
         destroyed = true;
+        mainHandler.removeCallbacks(bgTrimTask);
+        mainHandler.removeCallbacks(postLoadAssetTrimTask);
         idleStopping = false;
         CoreRuntimeState.idleStopping = false;
         CoreRuntimeState.removeStateListener(ipcStateBroadcaster);
@@ -699,6 +719,13 @@ public final class CoreServerService extends Service {
                 CoreIdleController.getShared().setUiForeground(fg);
                 CoreProcessSupervisor.setCoreBackgroundPriority(!fg);
                 AgentNotifications.setForegroundState(fg);
+                mainHandler.removeCallbacks(bgTrimTask);
+                mainHandler.removeCallbacks(postLoadAssetTrimTask);
+                if (!fg) {
+                    mainHandler.postDelayed(bgTrimTask, 5000L);
+                } else {
+                    mainHandler.postDelayed(postLoadAssetTrimTask, 15000L);
+                }
                 if (!fg && wakeLock != null) {
                     wakeLock.renewLease(this, WakeLockHolder.PAUSE_GRACE_LEASE_MS);
                 }
@@ -814,7 +841,13 @@ public final class CoreServerService extends Service {
         if (gatewayServer != null && (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
                 || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
                 || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)) {
-            gatewayServer.clearStaticAssetCache();
+            boolean critical = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+                    || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL;
+            gatewayServer.trimMemory(critical);
+            com.agy.accessibility.AgyNotificationListenerService.trimMemoryCaches();
+            if (critical && logBuffer != null) {
+                logBuffer.trimTo(100);
+            }
         }
     }
 

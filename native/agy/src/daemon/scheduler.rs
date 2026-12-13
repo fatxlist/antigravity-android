@@ -293,6 +293,13 @@ fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64
             st.watched_dirs.remove(&dir);
         }
     }
+    if st.transcript_sigs.len() > 256 || st.user_convo_cache.len() > 256 {
+        let live: HashSet<&PathBuf> = candidates.iter().chain(st.working_convos.iter()).collect();
+        let live: HashSet<PathBuf> = live.into_iter().cloned().collect();
+        st.user_convo_cache.retain(|k, _| live.contains(k));
+        st.transcript_sigs.retain(|k, _| live.contains(k));
+        st.notified_steps.retain(|k, _| live.contains(k));
+    }
     for path in candidates {
         if st.user_convo_cache.get(&path) == Some(&false) {
             continue;

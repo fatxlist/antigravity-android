@@ -3,6 +3,7 @@ use crate::mcp::{make_text_result, serve_stdio, truncate_utf8_bytes, McpServer};
 use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,6 +102,12 @@ fn drain_nonblocking<R: Read>(reader: &mut R, buf: &mut Vec<u8>, eof: &mut bool,
 
 fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<(i32, String, String), String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| {
+            crate::cpu_tune::reset_child_priority();
+            Ok(())
+        });
+    }
     let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
@@ -553,6 +560,7 @@ impl McpServer for AndroidMcp {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    crate::cpu_tune::apply_background_priority(6, true);
     if let Some(first) = args.first().map(String::as_str) {
         if first == "--version" || first == "-v" {
             println!("{SERVER_NAME} {SERVER_VERSION}");

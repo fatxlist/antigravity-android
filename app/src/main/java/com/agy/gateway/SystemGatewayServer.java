@@ -64,7 +64,7 @@ public final class SystemGatewayServer {
     private static final ThreadLocal<byte[]> STREAM_COPY_BUF = new ThreadLocal<byte[]>() {
         @Override
         protected byte[] initialValue() {
-            return new byte[64 * 1024];
+            return new byte[32 * 1024];
         }
     };
     private static final ThreadLocal<SimpleDateFormat> HTTP_DATE_FMT = new ThreadLocal<SimpleDateFormat>() {
@@ -247,9 +247,9 @@ public final class SystemGatewayServer {
 
     private static ThreadPoolExecutor createGatewayExecutor() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                12,
+                6,
                 16,
-                15L,
+                10L,
                 TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(64),
                 new ThreadFactory() {
@@ -268,6 +268,11 @@ public final class SystemGatewayServer {
 
     public void clearStaticAssetCache() {
         staticAssetServer.clearCache();
+    }
+
+    public void trimMemory(boolean critical) {
+        staticAssetServer.clearCache();
+        dispatcher.trimMemory(critical);
     }
 
     private static void closeQuietly(Socket socket) {

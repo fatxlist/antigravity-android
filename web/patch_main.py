@@ -1576,7 +1576,7 @@ def _inject_store_lru_caches(content):
         lm = lma_matches[0]
         decl, lma, mid, d, body, c = lm.group("decl"), lm.group("lma"), lm.group("mid"), lm.group("d"), lm.group("body"), lm.group("c")
         lma_repl = (
-            f'{decl}{lma}=new Map;{mid}'
+            f'{decl}{lma}=new Map;typeof window!=="undefined"&&window.addEventListener("agy:memory-trim",()=>{{{lma}.clear()}});{mid}'
             f'if({d})return {lma}.delete({c}),{lma}.set({c},{d}),{d};{body}'
             f'if({lma}.size>=256){{var _ok={lma}.keys().next().value;_ok!==void 0&&{lma}.delete(_ok)}}'
             f'{lma}.set({c},{d});return {d}'
@@ -1865,6 +1865,7 @@ def _optimize_code_highlighting(content):
             f'var res=_agTokRaw(a,b);'
             f'if(_agTokLru.size>=64){{var ok=_agTokLru.keys().next().value;ok!==void 0&&_agTokLru.delete(ok)}}'
             f'_agTokLru.set(k,res);return res}};'
+            f'typeof window!=="undefined"&&window.addEventListener("agy:memory-trim",()=>{{_agTokLru.clear()}});'
         )
         patched = patched[: dm.start()] + dye_repl + patched[dm.end() :]
         changed = True

@@ -664,6 +664,7 @@ impl McpServer for GitHubMcp {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    crate::cpu_tune::apply_background_priority(6, true);
     if let Some(first) = args.first().map(String::as_str) {
         if first == "--version" || first == "-v" {
             println!("{SERVER_NAME} {SERVER_VERSION}");

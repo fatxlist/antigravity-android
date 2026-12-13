@@ -85,11 +85,14 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     return collectNodeText(el, true).trim();
   }
 
-  function isErrorTurn(el) {
+  function isErrorTurn(el, precomputedText) {
     if (!el) return false;
     try {
       if (el.querySelector && el.querySelector('[role="alert"], [data-testid*="error"], .text-destructive')) {
         return true;
+      }
+      if (typeof precomputedText === 'string' && (!el.querySelector || !el.querySelector('pre, code'))) {
+        return ERROR_TEXT_RE.test(precomputedText);
       }
     } catch (_) {}
     return ERROR_TEXT_RE.test(extractNonCodeText(el));
@@ -273,7 +276,7 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     var text = extractTurnText(turnEl);
     if (!text) return;
     turnEl.setAttribute(ATTACHED_ATTR, '1');
-    var errored = isErrorTurn(turnEl);
+    var errored = isErrorTurn(turnEl, text);
 
     var bar = doc.createElement('div');
     bar.className = 'agy-ergo-bar';
@@ -295,6 +298,8 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     turnEl.appendChild(bar);
   }
 
+  var inspectedNonAgent = typeof WeakSet === 'function' ? new WeakSet() : null;
+
   function scanNow() {
     var doc = global.document;
     if (!doc || !doc.body || !doc.querySelectorAll) return;
@@ -302,8 +307,10 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     var turns = doc.querySelectorAll('[data-testid="agent-response"], [role="article"]');
     for (var i = 0; i < turns.length; i++) {
       var t = turns[i];
+      if (inspectedNonAgent && inspectedNonAgent.has(t)) continue;
       if (t.getAttribute && t.getAttribute(ATTACHED_ATTR) === '1') continue;
       if (t.getAttribute && t.getAttribute('data-testid') !== 'agent-response' && t.getAttribute('aria-label') !== 'Agent response') {
+        if (inspectedNonAgent) inspectedNonAgent.add(t);
         continue;
       }
       attachBar(t);

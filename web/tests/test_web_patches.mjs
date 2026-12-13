@@ -1193,7 +1193,19 @@ function createMockDom() {
   let activeId = 'alice@example.com';
   const accountsDb = [
     { id: 'alice@example.com', email: 'alice@example.com', name: 'Alice', tier: 'Pro', active: true },
-    { id: 'bob@example.com', email: 'bob@example.com', name: 'Bob', tier: 'Free', active: false }
+    {
+      id: 'bob@example.com',
+      email: 'bob@example.com',
+      name: 'Bob',
+      tier: 'Free',
+      active: false,
+      healthy: false,
+      quotaLimitedUntilMs: Date.now() + 3600000,
+      quotaSnapshot: {
+        earliestResetAtMs: Date.now() + 3600000,
+        buckets: [{ label: 'Gemini Models · 5h limit', remainingFraction: 0.4, resetAtMs: Date.now() + 3600000 }]
+      }
+    }
   ];
   const calls = { sync: [], switched: [], removed: [], restarted: 0, authChecks: 0, refreshes: 0 };
 
@@ -1297,17 +1309,22 @@ function createMockDom() {
   });
   assert.equal(screenEl.props.title, 'Accounts');
 
-  // Find Switch & Remove buttons inside virtual tree
+  // Find Switch & Remove buttons and stacked account cards inside virtual tree
   const buttons = [];
+  const accountRows = [];
   (function walk(node) {
     if (!node) return;
     if (Array.isArray(node)) return node.forEach(walk);
     if (typeof node === 'object') {
+      if (node.type === 'div' && node.props && node.props['data-ag-account-row'] === 'true') {
+        accountRows.push(node);
+      }
       if (node.type === 'Button') buttons.push(node);
       if (node.props && node.props.rightElement) walk(node.props.rightElement);
       if (node.children) walk(node.children);
     }
   })(screenEl);
+  assert.equal(accountRows.length, 2, 'Account entries should render as stacked cards');
 
   const switchBtn = buttons.find((b) => b.children.includes('Switch'));
   assert.ok(switchBtn, 'Switch button should render for inactive Bob account');
@@ -2979,6 +2996,35 @@ function createMockDom() {
   assert.ok(imported.imported >= 1 || imported.providers >= 1 || wCp.windowObj.AgyCustomProvider.listProviders().length >= 1, 'importOpenCode must add provider');
   const exported = JSON.parse(wCp.windowObj.AgyCustomProvider.exportOpenCode(false));
   assert.ok(exported && exported.providers && Object.keys(exported.providers).length >= 1, 'exportOpenCode must output providers');
+
+  let bodyTextReads = 0;
+  let capturedObserverCb = null;
+  const llDoc = {
+    documentElement: {},
+    head: { appendChild() {} },
+    body: Object.defineProperty({}, 'textContent', {
+      get() {
+        bodyTextReads += 1;
+        return '';
+      }
+    }),
+    querySelector() { return null; },
+    addEventListener() {}
+  };
+  const llCtx = {
+    window: null,
+    document: llDoc,
+    __AG_ASSET_VERSION__: 'v42',
+    MutationObserver: function (cb) {
+      capturedObserverCb = cb;
+      return { observe() {}, disconnect() {} };
+    }
+  };
+  llCtx.window = llCtx;
+  vm.runInNewContext(fs.readFileSync(path.resolve(GEN_DIR, '..', 'src', 'core', 'lazy-loader.js'), 'utf8'), llCtx);
+  assert.equal(typeof capturedObserverCb, 'function', 'lazy-loader must register MutationObserver fallback');
+  capturedObserverCb([]);
+  assert.equal(bodyTextReads, 0, 'lazy-loader must not scan doc.body.textContent on DOM mutations');
 
   console.log('test android_settings & custom_provider: OK');
 }

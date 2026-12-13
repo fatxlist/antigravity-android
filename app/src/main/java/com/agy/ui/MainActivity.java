@@ -542,25 +542,20 @@ public class MainActivity extends Activity
                         || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
                     return;
                 }
-                handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
-                                || webViewHost == null) {
-                            return;
-                        }
-                        CoreRuntimeState.getOrCreateCsrfToken();
-                        appLoaded = true;
-                        pageFinished = false;
-                        uiReady = false;
-                        loadedGeneration = 0;
-                        boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-                        webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
-                        logStartup("webview_preload_start");
-                        handler.removeCallbacks(splashWatchdog);
-                        handler.postDelayed(splashWatchdog, 10000);
-                    }
-                });
+                if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
+                        || webViewHost == null) {
+                    return;
+                }
+                CoreRuntimeState.getOrCreateCsrfToken();
+                appLoaded = true;
+                pageFinished = false;
+                uiReady = false;
+                loadedGeneration = 0;
+                boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+                webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
+                logStartup("webview_preload_start");
+                handler.removeCallbacks(splashWatchdog);
+                handler.postDelayed(splashWatchdog, 10000);
             }
         });
 

@@ -156,7 +156,8 @@ function testIifeFixtureEquivalence() {
     assert.equal(res.written.length, 4, 'expected 4 IIFE fixture chunks');
 
     const ctxSingle = vm.createContext({});
-    new vm.Script(wrappedSrc, { filename: 'fixture_iife.js' }).runInContext(ctxSingle);
+    const refSrc = `function _agHelper(){return 1}\n(function(){${innerSrc}\nglobalThis.__out = __out;}).call(this);\n`;
+    new vm.Script(refSrc, { filename: 'fixture_iife.js' }).runInContext(ctxSingle);
 
     const ctxSplit = vm.createContext({});
     for (let i = 0; i < 4; i++) {

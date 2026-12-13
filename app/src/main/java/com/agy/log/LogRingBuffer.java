@@ -93,6 +93,13 @@ public final class LogRingBuffer {
         return result;
     }
 
+    public synchronized void trimTo(int maxRetained) {
+        int keep = Math.max(0, maxRetained);
+        while (buffer.size() > keep) {
+            buffer.removeFirst();
+        }
+    }
+
     public static JSONArray toJsonArray(List<LogEntry> entries) {
         JSONArray arr = new JSONArray();
         if (entries != null) {
