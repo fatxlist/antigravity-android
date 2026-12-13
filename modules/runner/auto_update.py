@@ -36,6 +36,8 @@ CUSTOM_WEB_FILES = {
     "README.md",
     "antigravity-icon.png",
     "build.sh",
+    "compact_layout.css",
+    "custom_provider.css",
     "patch_main.py",
     "src.manifest",
     "test_harness.html",
