@@ -103,3 +103,14 @@ src/patches/startup_ready/console-hook.js
 src/patches/startup_ready/detect-ui.js
 src/patches/startup_ready/arm.js
 src/patches/startup_ready/public-api.js
+
+bundle iife patches/android_settings.js
+src/patches/android_settings/install.js
+
+bundle iife patches/custom_provider.js
+src/patches/custom_provider/store.js
+src/patches/custom_provider/client.js
+src/patches/custom_provider/markdown.js
+src/patches/custom_provider/ui.js
+src/patches/custom_provider/public-api.js
+src/patches/custom_provider/install.js

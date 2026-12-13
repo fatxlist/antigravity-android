@@ -607,6 +607,34 @@ public final class AndroidBridge {
         return UriDispatcher.installApk(appContext, target);
     }
 
+    @JavascriptInterface
+    public void importChatsFromFolder(String token) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.importChatsFromFolder();
+        }
+    }
+
+    @JavascriptInterface
+    public void importChatsFromFile(String token) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.importChatsFromFile();
+        }
+    }
+
+    @JavascriptInterface
+    public void exportChatsBackup(String token) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.exportChatsBackup();
+        }
+    }
+
+    @JavascriptInterface
+    public void syncFromTermux(String token) {
+        if (matchesNativeBridgeToken(token)) {
+            ui.syncFromTermux();
+        }
+    }
+
     /** Reports WebView agent state transitions and seeds native ConnectRPC observation. */
     @JavascriptInterface
     public void onAgentState(String token, String conversationId, int status, boolean fullyIdle, String stage) {

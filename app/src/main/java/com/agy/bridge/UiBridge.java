@@ -85,4 +85,56 @@ public final class UiBridge {
             }
         });
     }
+
+    public void importChatsFromFolder() {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        if (host == null) {
+            return;
+        }
+        host.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                host.importChatsFromFolder();
+            }
+        });
+    }
+
+    public void importChatsFromFile() {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        if (host == null) {
+            return;
+        }
+        host.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                host.importChatsFromFile();
+            }
+        });
+    }
+
+    public void exportChatsBackup() {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        if (host == null) {
+            return;
+        }
+        host.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                host.exportChatsBackup();
+            }
+        });
+    }
+
+    public void syncFromTermux() {
+        final MainActivity host = this.activityRef != null ? this.activityRef.get() : null;
+        if (host == null) {
+            return;
+        }
+        host.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                host.syncFromTermuxShared();
+            }
+        });
+    }
 }
