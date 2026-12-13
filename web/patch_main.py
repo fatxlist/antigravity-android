@@ -1604,6 +1604,226 @@ def _inject_store_lru_caches(content):
     return patched, changed
 
 
+def _find_call_end(text, open_paren_idx):
+    """Return index after the matching ')' for text[open_paren_idx] == '(', or -1."""
+    if open_paren_idx < 0 or open_paren_idx >= len(text) or text[open_paren_idx] != "(":
+        return -1
+    depth = 0
+    quote = None
+    escaped = False
+    i = open_paren_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch in ("'", '"', "`"):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return -1
+
+
+def _expose_android_features(content):
+    """Enable standalone-compatible features gated away from Web / Web.Mobile."""
+    changed = False
+
+    content, n_gated = re.subn(
+        r'(geminiApiKeys:\{feature:\{enabled:!1\},\s*applyAll:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Electron)\]\}(,feature:\{enabled:!0\}\}\])',
+        r'\1,\2.Web,\2.Web.Mobile]}\3',
+        content,
+    )
+    content, n_plain = re.subn(
+        r'geminiApiKeys:\{feature:\{enabled:!1\}\}',
+        'geminiApiKeys:{feature:{enabled:!0}}',
+        content,
+    )
+    if n_gated or n_plain:
+        print(f"[web-patch] Exposed geminiApiKeys feature for Web/Mobile (gated={n_gated}, plain={n_plain})")
+        changed = True
+
+    if "window.Android.relaunchApp" not in content:
+        content, n = re.subn(
+            r'(function [A-Za-z0-9_$]+\(\{isActive:[A-Za-z0-9_$]+,flushDraftRef:[A-Za-z0-9_$]+\}\)\{[^;]{0,200}?=)([A-Za-z0-9_$]+)\(\)\.get\("electronNativeFeature"\)\?\.relaunchApp',
+            r'\1\2().get("electronNativeFeature")?.relaunchApp??(typeof window!=="undefined"&&window.Android&&typeof window.Android.relaunchApp==="function"?()=>window.Android.relaunchApp(window.__AG_NATIVE_BRIDGE_TOKEN__||""):void 0)',
+            content,
+            count=1,
+        )
+        if n:
+            print("[web-patch] Bridged Android relaunchApp for Gemini API Key Relaunch button")
+            changed = True
+
+    content, n = re.subn(
+        r'(holidayFrost:\{feature:\{enabled:!1,ignoreDate:!1\},\s*applyAll:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost"\},feature:\{enabled:!0\}\},\{runtimeGating:\{host:\[\2\.Web\.Desktop),(\2\.Electron\],customFlag:"enable-holiday-frost-ignore-date"\})',
+        r'\1,\2.Web.Mobile,\3,\2.Web.Mobile,\4',
+        content,
+        count=1,
+    )
+    if n:
+        print("[web-patch] Exposed holidayFrost (Seasonal touches) for Web.Mobile")
+        changed = True
+
+    content, n = re.subn(
+        r'settingsSearch:\{feature:\{enabled:!(?:1|0)\},\s*applyAll:\[\{runtimeGating:\{customFlag:"enable-settings-search"\},feature:\{enabled:!0\}\}\],\s*important:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Extension\]\},feature:null\},\s*\{runtimeGating:\{host:\[\1\.Web\.Mobile\],viewportWidthCohort:\["narrow"\]\},feature:null\}\s*\]\}',
+        r'settingsSearch:{feature:{enabled:!0},applyAll:[{runtimeGating:{customFlag:"enable-settings-search"},feature:{enabled:!0}}],important:[{runtimeGating:{host:[\1.Extension]},feature:null}]}',
+        content,
+        count=1,
+    )
+    if n:
+        print("[web-patch] Enabled settingsSearch for mobile and web")
+        changed = True
+
+    content, n = re.subn(
+        r'(diffComputation:\{feature:[A-Za-z0-9_$]+,\s*applyFirst:\[\{runtimeGating:\{host:\[([A-Za-z0-9_$]+)\.Web\.Desktop),(\2\.Electron\]\},\s*get feature\(\))',
+        r'\1,\2.Web.Mobile,\3',
+        content,
+        count=1,
+    )
+    if n:
+        print("[web-patch] Exposed diffComputation worker for Web.Mobile")
+        changed = True
+
+    content, n = re.subn(
+        r'(fileTokenization:\{feature:null,\s*applyAll:\[\{runtimeGating:\{customFlag:"enable-enhanced-file-viewer",\s*host:\[([A-Za-z0-9_$]+)\.Web\.Desktop),(\2\.Electron\]\},\s*get feature\(\))',
+        r'\1,\2.Web.Mobile,\3',
+        content,
+        count=1,
+    )
+    if n:
+        print("[web-patch] Exposed fileTokenization for Web.Mobile")
+        changed = True
+
+    return content, changed
+
+
+def _inject_mobile_settings_search(content):
+    """Render the settings search combobox at the top of the mobile Settings root view."""
+    if "_agSs" in content:
+        print("[web-patch] Mobile settings search already present")
+        return content, False
+
+    ss_idx = content.find('"data-settings-search"')
+    if ss_idx == -1:
+        print("[web-patch] WARNING: settings search input anchor not found; skipping mobile settings search", file=sys.stderr)
+        return content, False
+    pec_win = content[max(0, ss_idx - 2500):ss_idx]
+    pec_matches = re.findall(
+        r'function ([A-Za-z0-9_$]+)\(\{screens:[A-Za-z0-9_$]+,query:[A-Za-z0-9_$]+,onQueryChange:[A-Za-z0-9_$]+\}\)\{',
+        pec_win,
+    )
+    if not pec_matches:
+        print("[web-patch] WARNING: settings search component not found; skipping mobile settings search", file=sys.stderr)
+        return content, False
+    pec_fn = pec_matches[-1]
+
+    content, n_pec_sig = re.subn(
+        rf'(function {re.escape(pec_fn)}\(\{{screens:[A-Za-z0-9_$]+,query:[A-Za-z0-9_$]+,onQueryChange:[A-Za-z0-9_$]+)(\}}\)\{{)',
+        r'\1,mobile:_agMob\2',
+        content,
+        count=1,
+    )
+    if n_pec_sig:
+        content = content.replace(
+            'className:"sticky top-0 bg-sidebar px-2 pt-3 pb-1"',
+            'className:_agMob?"sticky top-0 z-10 bg-background px-4 pt-2 pb-2":"sticky top-0 bg-sidebar px-2 pt-3 pb-1"',
+            1,
+        )
+        content = content.replace(
+            'className:"agy-field focus-within-ring relative flex items-center h-8 rounded-lg bg-sidebar-muted border border-border"',
+            'className:_agMob?"agy-field focus-within-ring relative flex items-center h-9 rounded-lg bg-muted border border-border":"agy-field focus-within-ring relative flex items-center h-8 rounded-lg bg-sidebar-muted border border-border"',
+            1,
+        )
+        _row_cls = '"mx-2 px-2 py-1 rounded-lg cursor-pointer flex flex-col scroll-mt-14",'
+        _row_idx = content.find(_row_cls)
+        if _row_idx != -1:
+            _row_win = content[max(0, _row_idx - 32):_row_idx + len(_row_cls)]
+            _row_new, _rn = re.subn(
+                r'([A-Za-z0-9_$]+)\("mx-2 px-2 py-1 rounded-lg cursor-pointer flex flex-col scroll-mt-14",',
+                r'\1(_agMob?"mx-4 px-3 py-2 rounded-lg cursor-pointer flex flex-col scroll-mt-14":"mx-2 px-2 py-1 rounded-lg cursor-pointer flex flex-col scroll-mt-14",',
+                _row_win,
+                count=1,
+            )
+            if _rn:
+                content = content[:max(0, _row_idx - 32)] + _row_new + content[_row_idx + len(_row_cls):]
+
+    uac_idx = content.find('text:"Settings"')
+    if uac_idx == -1:
+        print("[web-patch] WARNING: mobile Settings root anchor not found", file=sys.stderr)
+        return content, False
+    win_start = max(0, uac_idx - 1200)
+    win_end = min(len(content), uac_idx + 1200)
+    win = content[win_start:win_end]
+
+    m1 = re.search(
+        r'([A-Za-z0-9_$]+)\(\)\.settings\.isScreenVisible\("Provide Feedback"\),'
+        r'\{sharedNavItems:([A-Za-z0-9_$]+),globalScreens:[A-Za-z0-9_$]+,workspaces:[A-Za-z0-9_$]+,showWorkspacesSection:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\(\);'
+        r'([A-Za-z0-9_$]+)=\[\.\.\.\2\.filter\([^\n;]+\];',
+        win,
+    )
+    m2 = re.search(
+        r'return ([A-Za-z0-9_$]+)\.createElement\("div",\{ref:([A-Za-z0-9_$]+)\.setHost,className:"relative h-full w-full overflow-hidden"\},'
+        r'\1\.createElement\(([A-Za-z0-9_$]+),\{offset:-[A-Za-z0-9_$]+,active:[A-Za-z0-9_$]+,depth:0,footer:(.*?)\},'
+        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:"Settings"\}\))',
+        win,
+        re.DOTALL,
+    )
+    if not m1 or not m2:
+        print("[web-patch] WARNING: mobile Settings component pattern not matched", file=sys.stderr)
+        return content, False
+
+    xk_fn, shared_var, screens_var = m1.groups()
+    react_id, _, fgb_comp, footer_expr, settings_hdr = m2.groups()
+
+    fgb_call_start = m2.start() + m2.group(0).find(f'{react_id}.createElement({fgb_comp},')
+    open_paren = fgb_call_start + len(f'{react_id}.createElement')
+    close_paren = _find_call_end(win, open_paren)
+    if close_paren == -1:
+        print("[web-patch] WARNING: mobile Settings depth-0 panel closing paren not found", file=sys.stderr)
+        return content, False
+
+    hdr_rel = m2.start(5)
+    body_children = win[hdr_rel:close_paren]
+
+    hooks = (
+        f'var _agSs={xk_fn}().get("settingsSearch")?.enabled??!1,'
+        f'[_agSq,_agSetSq]=(0,{react_id}.useState)(""),'
+        f'_agSb=_agSq.trim()!=="";'
+    )
+    rest_children = body_children[len(settings_hdr):].lstrip(",")
+    search_ui = (
+        f'{settings_hdr},'
+        f'_agSs&&{react_id}.createElement({pec_fn},'
+        f'{{screens:[...({shared_var}.includes("Account")?["Account"]:[]),...{screens_var}],'
+        f'query:_agSq,onQueryChange:_agSetSq,mobile:!0}}),'
+        f'!_agSb&&{react_id}.createElement({react_id}.Fragment,null,{rest_children})'
+    )
+
+    footer_start = m2.start(4)
+    new_win = (
+        win[:m2.start()]
+        + hooks
+        + win[m2.start():footer_start]
+        + f'_agSb?void 0:({footer_expr})'
+        + win[m2.end(4):hdr_rel]
+        + search_ui
+        + win[close_paren:]
+    )
+    content = content[:win_start] + new_win + content[win_end:]
+    print("[web-patch] Injected Settings Search (PEc) into mobile Settings root view")
+    return content, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -1637,6 +1857,8 @@ def patch_main(file_path):
         _patch_voice_abort_error_message,
         _patch_voice_left_home_race,
         _inject_quota_telemetry,
+        _expose_android_features,
+        _inject_mobile_settings_search,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did

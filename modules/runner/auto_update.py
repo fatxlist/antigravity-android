@@ -182,6 +182,9 @@ def update_metadata_files(
     """Update core specs, checksums, test expectations, and Core badges."""
     app_env = os.path.join(root, "config", "app.env")
     replace_regex_once(app_env, r"^CORE_VERSION=.*$", f"CORE_VERSION={core_ver}", re.M)
+    with open(app_env, "r", encoding="utf-8") as f:
+        if re.search(r"^IDE_VERSION=", f.read(), re.M):
+            replace_regex_once(app_env, r"^IDE_VERSION=.*$", f"IDE_VERSION={core_ver}", re.M)
 
     ver_env = os.path.join(root, "modules", "core", "spec", "version.env")
     replace_regex_once(ver_env, r"^CORE_VERSION=.*$", f"CORE_VERSION={core_ver}", re.M)

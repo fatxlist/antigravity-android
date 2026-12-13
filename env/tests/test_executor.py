@@ -61,7 +61,25 @@ class _MockConnectRpcHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
-        if self.path.endswith("/StartCascade"):
+        if self.path.endswith("/GetCascadeModelConfigData"):
+            payload = {
+                "defaultOverrideModelConfig": {
+                    "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M532"},
+                },
+                "clientModelConfigs": [
+                    {
+                        "label": "Gemini 4 Neon (High)",
+                        "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M532"},
+                        "quotaInfo": {"remainingFraction": 0.8},
+                    },
+                    {
+                        "label": "Zero Quota Model",
+                        "modelOrAlias": {"model": "MODEL_ZERO_Q"},
+                        "quotaInfo": {"remainingFraction": 0.0},
+                    },
+                ],
+            }
+        elif self.path.endswith("/StartCascade"):
             payload = {"cascadeId": self.__class__.start_cascade_id}
         elif self.path.endswith("/SendUserCascadeMessage"):
             payload = {}
@@ -179,24 +197,32 @@ class TestDaemonExecutor(unittest.TestCase):
             executor._run_task_worker(task)
 
         reqs = _MockConnectRpcHandler.recorded_requests
-        self.assertEqual(len(reqs), 2)
+        self.assertEqual(len(reqs), 3)
+
+        # 0. GetCascadeModelConfigData
+        self.assertEqual(reqs[0]["path"], "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData")
 
         # 1. StartCascade
-        self.assertEqual(reqs[0]["path"], "/exa.language_server_pb.LanguageServerService/StartCascade")
-        self.assertEqual(reqs[0]["csrf"], "csrf-xyz-123")
-        self.assertEqual(reqs[0]["connect_version"], "1")
-        self.assertEqual(reqs[0]["body"].get("source"), 1)
-        uris = reqs[0]["body"].get("workspaceUris", [])
+        self.assertEqual(reqs[1]["path"], "/exa.language_server_pb.LanguageServerService/StartCascade")
+        self.assertEqual(reqs[1]["csrf"], "csrf-xyz-123")
+        self.assertEqual(reqs[1]["connect_version"], "1")
+        self.assertEqual(reqs[1]["body"].get("source"), 1)
+        self.assertEqual(reqs[1]["body"].get("requestedModel"), "MODEL_PLACEHOLDER_M532")
+        uris = reqs[1]["body"].get("workspaceUris", [])
         self.assertEqual(len(uris), 1)
         self.assertTrue(uris[0].startswith("file://"))
 
         # 2. SendUserCascadeMessage
-        self.assertEqual(reqs[1]["path"], "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage")
-        self.assertEqual(reqs[1]["csrf"], "csrf-xyz-123")
-        self.assertEqual(reqs[1]["body"].get("cascadeId"), "cascade-test-999")
+        self.assertEqual(reqs[2]["path"], "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage")
+        self.assertEqual(reqs[2]["csrf"], "csrf-xyz-123")
+        self.assertEqual(reqs[2]["body"].get("cascadeId"), "cascade-test-999")
         self.assertEqual(
-            reqs[1]["body"].get("items"),
+            reqs[2]["body"].get("items"),
             [{"text": "Check 'single' and \"double\" quotes + `backticks`"}],
+        )
+        self.assertEqual(
+            reqs[2]["body"].get("cascadeConfig"),
+            {"plannerConfig": {"planModel": "MODEL_PLACEHOLDER_M532", "requestedModel": {"model": "MODEL_PLACEHOLDER_M532"}}},
         )
 
         # Verify persisted task state (successful ConnectRPC dispatch skips redundant daemon start/done notifications)
@@ -220,10 +246,24 @@ class TestDaemonExecutor(unittest.TestCase):
             executor._run_task_worker(task)
 
         reqs = _MockConnectRpcHandler.recorded_requests
-        self.assertEqual(len(reqs), 1)
-        self.assertEqual(reqs[0]["path"], "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage")
-        self.assertEqual(reqs[0]["body"]["cascadeId"], "existing-cascade-42")
-        self.assertEqual(reqs[0]["body"]["items"], [{"text": "Continue analysis"}])
+        self.assertEqual(len(reqs), 2)
+        self.assertEqual(reqs[0]["path"], "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData")
+        self.assertEqual(reqs[1]["path"], "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage")
+        self.assertEqual(reqs[1]["body"]["cascadeId"], "existing-cascade-42")
+        self.assertEqual(reqs[1]["body"]["items"], [{"text": "Continue analysis"}])
+
+    def test_resolve_model_config_and_quiet_mode(self):
+        self._write_core_state(ready=True, csrf="csrf-model")
+        base_url = f"http://127.0.0.1:{self.port}"
+        self.assertEqual(executor.resolve_model_config(base_url, model="MODEL_EXPLICIT_1"), ("MODEL_EXPLICIT_1", {"model": "MODEL_EXPLICIT_1"}))
+        self.assertEqual(executor.resolve_model_config(base_url, model="neon"), ("MODEL_PLACEHOLDER_M532", {"model": "MODEL_PLACEHOLDER_M532"}))
+        task_ok = {"id": "t_q1", "name": "QuietOk", "command": "true", "quiet": True}
+        task_fail = {"id": "t_q2", "name": "QuietFail", "command": "false", "quiet": True}
+        with mock.patch.object(executor, "notify", return_value=True) as m_notify:
+            executor._run_task_worker(task_ok)
+            self.assertEqual(m_notify.call_count, 0)
+            executor._run_task_worker(task_fail)
+            self.assertEqual(m_notify.call_count, 1)
 
     def test_prompt_quote_injection_safe_fallback_when_core_missing(self):
         # No core.state.json written -> ConnectRPC must fail and fall back to safe argv notify()

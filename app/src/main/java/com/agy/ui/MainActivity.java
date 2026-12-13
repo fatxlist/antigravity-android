@@ -647,6 +647,11 @@ public class MainActivity extends Activity
         scheduleCoreRestart(false, 300L);
     }
 
+    /** Restarts CoreServerService in place without clearing runtime extraction marker. */
+    public void relaunchCore() {
+        scheduleCoreRestart(false, 400L);
+    }
+
     private void scheduleCoreRestart(boolean deleteRuntimeMarker, long delayMs) {
         handler.removeCallbacks(splashWatchdog);
         handler.removeCallbacks(splashDeadlineTask);

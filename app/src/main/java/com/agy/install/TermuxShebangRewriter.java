@@ -86,6 +86,7 @@ public final class TermuxShebangRewriter {
 
         boolean isTermux = false;
         boolean isEnv = false;
+        boolean isBinSh = false;
         boolean hasHeadCr = false;
         for (int i = 0; i < headLen; i++) {
             if (head[i] == '\r') {
@@ -112,9 +113,10 @@ public final class TermuxShebangRewriter {
             }
             isTermux = EnvPaths.TERMUX_SHEBANG.matcher(firstLine).matches();
             isEnv = EnvPaths.ENV_SHEBANG.matcher(firstLine).matches();
+            isBinSh = EnvPaths.BIN_SH_SHEBANG.matcher(firstLine).matches();
         }
         // Fast skip for clean LF files that don't need shebang rewriting
-        if (!isTermux && !isEnv && !hasHeadCr && !isNamedTextScript) {
+        if (!isTermux && !isEnv && !isBinSh && !hasHeadCr && !isNamedTextScript) {
             return false;
         }
 
@@ -141,6 +143,10 @@ public final class TermuxShebangRewriter {
         if (isEnv || EnvPaths.ENV_SHEBANG_LINES.matcher(replaced).find()) {
             replaced = EnvPaths.ENV_SHEBANG_LINES.matcher(replaced)
                     .replaceAll("#!" + Matcher.quoteReplacement(newPrefix) + "/bin/$1$2");
+        }
+        if (isBinSh) {
+            replaced = EnvPaths.BIN_SH_SHEBANG_LINES.matcher(replaced)
+                    .replaceAll("#!/system/bin/sh");
         }
         if (replaced.equals(content)) {
             return false;

@@ -6,6 +6,7 @@ import com.agy.install.EnvBundleManifest;
 import com.agy.install.EnvInstaller;
 import com.agy.install.SeedPackageInstaller;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -53,6 +54,8 @@ public final class EnvInstallScheduler {
                     // The core is glibc and must not inherit bionic's LD_* vars,
                     // so bridges set the bionic env for each child only. Seeded
                     // packages can add commands, so refresh the bridge inventory after them.
+                    File prefix = EnvInstaller.prefix(rm.appContext());
+                    ShellBridgeInstaller.repairPluginLaunchers(prefix, rm.appContext().getFilesDir());
                     if (fresh || seeded) {
                         ShellBridgeInstaller.install(rm, true);
                     } else {
