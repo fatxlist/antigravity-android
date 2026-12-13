@@ -47,9 +47,11 @@ from daemon.triggers import (
 )
 from daemon.executor import (
     log,
+    set_daemonized,
     notify,
     wake_antigravity_app,
     execute_action_async,
+    execute_ai_prompt,
     load_tasks,
     save_tasks,
     CONFIG_DIR,
@@ -182,6 +184,7 @@ def daemonize():
     os.dup2(log_fd, sys.stderr.fileno())
     if log_fd > 2:
         os.close(log_fd)
+    set_daemonized(True)
 
     def sig_handler(signum, frame):
         log(f"Daemon received signal {signum}. Shutting down...")
@@ -353,9 +356,11 @@ def cmd_task_add(args):
         "name": args.name or task_id,
         "command": args.command or "",
         "prompt": args.prompt or "",
+        "model": getattr(args, "model", "") or "",
         "project": args.project or "",
         "conversation_id": args.conversation_id or os.environ.get("AGY_CONVERSATION_ID", ""),
         "wake_app": args.wake_app or False,
+        "quiet": bool(getattr(args, "quiet", False)),
         "trigger": trigger,
         "enabled": True,
         "created_at": time.time()
@@ -384,7 +389,8 @@ def cmd_task_list(args):
     for t in tasks:
         status = "Active" if t.get("enabled") else "Disabled"
         last_st = t.get("last_run_status", "never")
-        print(f"- [{t['id']}] {t.get('name')} | Status: {status} | Last: {last_st}")
+        quiet_str = " | Quiet: yes" if t.get("quiet") else ""
+        print(f"- [{t['id']}] {t.get('name')} | Status: {status}{quiet_str} | Last: {last_st}")
         trig_display = dict(t.get("trigger", {}) or {})
         if "token" in trig_display and trig_display["token"]:
             trig_display["token"] = "***"
@@ -463,6 +469,30 @@ def cmd_task_resume(args):
             print(f"[agy-daemon] {msg}")
 
 
+def cmd_task_set_quiet(args, quiet_value):
+    tasks = load_tasks()
+    found = False
+    for t in tasks:
+        if t.get("id") == args.id or t.get("name") == args.id:
+            t["quiet"] = bool(quiet_value)
+            found = True
+            break
+    if found:
+        save_tasks(tasks)
+        state = "enabled" if quiet_value else "disabled"
+        msg = f"Task quiet mode {state}: {args.id}"
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "success", "message": msg, "quiet": bool(quiet_value)}))
+        else:
+            print(f"[agy-daemon] {msg}")
+    else:
+        msg = f"Task not found: {args.id}"
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "error", "message": msg}))
+        else:
+            print(f"[agy-daemon] {msg}")
+
+
 def cmd_task_run_now(args):
     tasks = load_tasks()
     target_task = None
@@ -528,6 +558,7 @@ def main():
     p_add.add_argument("--name", help="Task name")
     p_add.add_argument("--command", help="Shell command to execute")
     p_add.add_argument("--prompt", help="AI prompt to execute when triggered")
+    p_add.add_argument("--model", default="", help="Optional model label or enum ID (defaults to language_server default)")
     p_add.add_argument("--project", help="Workspace project directory path")
     p_add.add_argument("--conversation-id", help="Conversation ID context")
     p_add.add_argument("--delay", help="Execute after duration, e.g. 4h, 30m, 60s")
@@ -540,6 +571,7 @@ def main():
     p_add.add_argument("--webhook-port", help="Start HTTP webhook receiver on port")
     p_add.add_argument("--webhook-token", help="Optional webhook token (generated when omitted)")
     p_add.add_argument("--wake-app", action="store_true", help="Bring Antigravity UI to front when task finishes")
+    p_add.add_argument("--quiet", action="store_true", help="Suppress routine start/success notifications (still notifies on failure)")
     p_add.add_argument("--json", action="store_true", help="Output result as JSON")
 
     p_list = subparsers.add_parser("list", help="List scheduled tasks (shortcut)")
@@ -561,6 +593,7 @@ def main():
     pt_add.add_argument("--name", help="Task name")
     pt_add.add_argument("--command", help="Shell command to execute")
     pt_add.add_argument("--prompt", help="AI prompt to execute when triggered")
+    pt_add.add_argument("--model", default="", help="Optional model label or enum ID (defaults to language_server default)")
     pt_add.add_argument("--project", help="Workspace project directory path")
     pt_add.add_argument("--conversation-id", help="Conversation ID context")
     pt_add.add_argument("--delay", help="Execute after duration, e.g. 4h, 30m, 60s")
@@ -573,6 +606,7 @@ def main():
     pt_add.add_argument("--webhook-port", help="Start HTTP webhook receiver on port")
     pt_add.add_argument("--webhook-token", help="Optional webhook token (generated when omitted)")
     pt_add.add_argument("--wake-app", action="store_true", help="Bring Antigravity UI to front when task finishes")
+    pt_add.add_argument("--quiet", action="store_true", help="Suppress routine start/success notifications (still notifies on failure)")
     pt_add.add_argument("--json", action="store_true", help="Output result as JSON")
 
     pt_list = task_subs.add_parser("list", help="List tasks")
@@ -591,6 +625,14 @@ def main():
     pt_resume.add_argument("id", help="Task ID or name")
     pt_resume.add_argument("--json", action="store_true", help="Output as JSON")
 
+    pt_quiet = task_subs.add_parser("quiet", help="Suppress routine start/success notifications for task (still notifies on failure)")
+    pt_quiet.add_argument("id", help="Task ID or name")
+    pt_quiet.add_argument("--json", action="store_true", help="Output as JSON")
+
+    pt_unquiet = task_subs.add_parser("unquiet", help="Re-enable routine start/success notifications for task")
+    pt_unquiet.add_argument("id", help="Task ID or name")
+    pt_unquiet.add_argument("--json", action="store_true", help="Output as JSON")
+
     pt_run = task_subs.add_parser("run-now", help="Run task immediately")
     pt_run.add_argument("id", help="Task ID or name")
     pt_run.add_argument("--json", action="store_true", help="Output as JSON")
@@ -599,6 +641,8 @@ def main():
     pt_logs.add_argument("id", help="Task ID or name")
 
     args = parser.parse_args()
+    if getattr(args, "json", False):
+        set_daemonized(True)
 
     if args.subcommand == "start":
         cmd_start(args)
@@ -629,6 +673,10 @@ def main():
             cmd_task_pause(args)
         elif args.task_cmd == "resume":
             cmd_task_resume(args)
+        elif args.task_cmd == "quiet":
+            cmd_task_set_quiet(args, True)
+        elif args.task_cmd == "unquiet":
+            cmd_task_set_quiet(args, False)
         elif args.task_cmd == "run-now":
             cmd_task_run_now(args)
         elif args.task_cmd == "logs":

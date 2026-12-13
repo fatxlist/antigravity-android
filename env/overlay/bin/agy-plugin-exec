@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+"""
+agy-plugin-exec - Universal Android runtime wrapper & auto-repair tool for
+Antigravity Marketplace CLI plugins (gdrive, gdocs, gslides, gsheets, gmail, gcalendar).
+
+Solves four Android-specific incompatibilities without ever modifying pinned
+plugin binaries (preserving plugin_trusted_clis.go SHA-256 verification):
+  1. Bridges bare CLI calls through libloader.so + liblanguage_server.so plugin-cli
+     from cwd=$HOME (resolving relative path args first so etc//resolv.conf works
+     from any directory and OAuth/policy gates stay intact).
+  2. Inspects ELF PT_INTERP to launch dynamic glibc plugin CLIs (gdocs/gslides/etc.)
+     via libloader.so --library-path runtime/lib and static Linux Go CLIs (gdrive/gmail)
+     directly.
+  3. Preserves an existing readable SSL_CERT_FILE (never clobbering plugin-cli's
+     ephemeral agy-plugin-cli-ca-*.pem CA bundle).
+  4. When HTTPS_PROXY is unset (e.g. @drive context-provider UI probe), provides an
+     authenticated ephemeral loopback 127.0.0.1:0 HTTP/HTTPS CONNECT proxy backed by
+     Android Bionic DNS with full end-to-end TLS verification and loopback SSRF blocking.
+
+Works identically on Galaxy Z Fold 8 (aarch64, User 0, liblse_compat.so) and
+Lenovo Googlebook 15 (x86_64, User 10, libseccomp_compat.so).
+"""
+
+import base64
+import hmac
+import ipaddress
+import json
+import os
+import platform
+import re
+import secrets
+import selectors
+import shlex
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+
+ELF_MAGIC = b"\x7fELF"
+PT_INTERP = 3
+LAUNCHER_MARKER = "# Launcher: installs the pinned CLI build"
+SHIM_MARKER = "# AGY Android plugin CLI shim"
+TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+TOOL_DECL_RE = re.compile(r'^TOOL=["\']?([A-Za-z0-9_.-]+)["\']?\s*$', re.MULTILINE)
+VALID_HTTP_PROTOS = frozenset({"HTTP/1.0", "HTTP/1.1"})
+PATH_TAKING_FLAGS = frozenset(
+    {
+        "-o",
+        "--out",
+        "--output",
+        "-f",
+        "--file",
+        "--input",
+        "--in",
+        "--config",
+        "--path",
+    }
+)
+NON_PATH_VALUE_FLAGS = frozenset(
+    {
+        "-e",
+        "--expr",
+        "--expression",
+        "--mime-type",
+        "--name",
+        "--title",
+        "--text",
+        "--body",
+        "--subject",
+        "--to",
+        "--cc",
+        "--bcc",
+        "--from",
+        "-q",
+        "--query",
+        "--parent",
+        "--folder",
+        "--format",
+        "--tab",
+        "--range",
+        "--sheet",
+        "--color",
+        "--font",
+        "--description",
+        "--comment",
+        "--label",
+        "--email",
+        "--role",
+        "--type",
+        "--max",
+        "--limit",
+        "--page-size",
+        "--fields",
+        "--order-by",
+        "--start",
+        "--end",
+        "--summary",
+        "--location",
+        "--replace",
+        "--find",
+        "--pattern",
+    }
+)
+OUTPUT_PATH_SUBCOMMANDS = frozenset({"export", "export-thumbnail", "download"})
+
+
+def resolve_home_and_prefix(
+    home_override: str | None = None, prefix_override: str | None = None
+) -> tuple[str, str]:
+    home = home_override or os.environ.get("HOME") or os.path.expanduser("~")
+    prefix = prefix_override or os.environ.get("PREFIX") or os.path.join(home, "usr")
+    return home, prefix
+
+
+def read_elf_interp(binary_path: str) -> tuple[bool, str | None]:
+    """Return (is_elf64_le, pt_interp_str_or_none) for a valid 64-bit little-endian ELF."""
+    try:
+        with open(binary_path, "rb") as f:
+            head = f.read(64)
+            if len(head) < 64 or head[:4] != ELF_MAGIC:
+                return False, None
+            ei_class = head[4]
+            ei_data = head[5]
+            if ei_class != 2 or ei_data != 1:
+                return False, None
+            e_phoff = struct.unpack_from("<Q", head, 32)[0]
+            e_phentsize, e_phnum = struct.unpack_from("<HH", head, 54)
+            if e_phoff == 0 or e_phentsize < 56 or e_phentsize > 1024 or e_phnum == 0 or e_phnum > 512:
+                return False, None
+            f.seek(e_phoff)
+            ph_blob = f.read(e_phentsize * e_phnum)
+            if len(ph_blob) < 56:
+                return False, None
+            for idx in range(e_phnum):
+                off = idx * e_phentsize
+                if off + 56 > len(ph_blob):
+                    break
+                p_type, _p_flags, p_offset, _v, _p, p_filesz = struct.unpack_from(
+                    "<IIQQQQ", ph_blob, off
+                )
+                if p_type == PT_INTERP and 0 < p_filesz <= 512:
+                    f.seek(p_offset)
+                    raw = f.read(p_filesz).split(b"\x00", 1)[0]
+                    return True, raw.decode("ascii", "replace")
+            return True, None
+    except OSError:
+        return False, None
+
+
+def classify_elf(binary_path: str) -> str:
+    """Classify executable as 'bionic', 'glibc', 'static_elf', or 'other'."""
+    is_elf, interp = read_elf_interp(binary_path)
+    if not is_elf:
+        return "other"
+    if interp is None:
+        return "static_elf"
+    if "/system/bin/linker" in interp:
+        return "bionic"
+    if "ld-musl" in interp:
+        return "other"
+    if "ld-linux" in interp or interp.startswith("/lib"):
+        return "glibc"
+    return "other"
+
+
+def _cpu_has_native_lse() -> bool:
+    """Return True when the ARM64 CPU supports native LSE atomics (ARMv8.1-A+)."""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.lower().startswith("features"):
+                    return "atomics" in line.lower().split()
+    except OSError:
+        pass
+    return False
+
+
+def detect_compat_preload(
+    runtime_lib: str, arch: str | None = None, has_native_lse: bool | None = None
+) -> str | None:
+    """Select liblse_compat.so on ARMv8.0-A (no native atomics) or libseccomp_compat.so on x86_64."""
+    machine = (arch or platform.machine() or "").lower()
+    if machine.startswith(("arm", "aarch")):
+        native = _cpu_has_native_lse() if has_native_lse is None else has_native_lse
+        if native:
+            return None
+        cand = os.path.join(runtime_lib, "liblse_compat.so")
+        return cand if os.path.isfile(cand) else None
+    if machine in ("x86_64", "amd64"):
+        cand = os.path.join(runtime_lib, "libseccomp_compat.so")
+        return cand if os.path.isfile(cand) else None
+    return None
+
+
+def resolve_relative_args(args: list[str], orig_cwd: str) -> list[str]:
+    """Resolve relative local path arguments against orig_cwd before chdir($HOME)."""
+    resolved: list[str] = []
+    expect_path = False
+    skip_next = False
+    end_of_opts = False
+    subcmd = ""
+
+    def _absolutize(val: str) -> str:
+        if not val or val == "-" or os.path.isabs(val) or "://" in val:
+            return val
+        return os.path.abspath(os.path.join(orig_cwd, val))
+
+    for arg in args:
+        if expect_path:
+            resolved.append(_absolutize(arg))
+            expect_path = False
+            continue
+
+        if skip_next:
+            resolved.append(arg)
+            skip_next = False
+            continue
+
+        if not end_of_opts:
+            if arg == "--":
+                end_of_opts = True
+                resolved.append(arg)
+                continue
+
+            if arg in PATH_TAKING_FLAGS:
+                resolved.append(arg)
+                expect_path = True
+                continue
+
+            if arg in NON_PATH_VALUE_FLAGS:
+                resolved.append(arg)
+                skip_next = True
+                continue
+
+            if arg.startswith("--") and "=" in arg:
+                flag, val = arg.split("=", 1)
+                if flag in PATH_TAKING_FLAGS:
+                    resolved.append(f"{flag}={_absolutize(val)}")
+                    continue
+                resolved.append(arg)
+                continue
+
+            if arg.startswith("-"):
+                resolved.append(arg)
+                continue
+
+        if not subcmd and arg in ("readonly", "mutate", "auth", "completion", "help"):
+            resolved.append(arg)
+            continue
+
+        if not subcmd:
+            subcmd = arg
+            resolved.append(arg)
+            continue
+
+        explicit_rel = arg.startswith(("./", "../"))
+        existing_rel = not os.path.isabs(arg) and os.path.exists(os.path.join(orig_cwd, arg))
+        existing_parent = False
+        if os.sep in arg and not os.path.isabs(arg) and "://" not in arg:
+            parent = os.path.dirname(arg)
+            existing_parent = bool(parent) and os.path.isdir(os.path.join(orig_cwd, parent))
+
+        if explicit_rel or existing_rel or existing_parent:
+            resolved.append(_absolutize(arg))
+        elif (
+            subcmd in OUTPUT_PATH_SUBCOMMANDS
+            and "." in arg
+            and not any(ch.isspace() for ch in arg)
+            and "://" not in arg
+        ):
+            # Handle output filenames like `export FILE_ID report.pdf` in orig_cwd
+            resolved.append(_absolutize(arg))
+        else:
+            resolved.append(arg)
+
+    return resolved
+
+
+def select_ssl_cert_file(env: dict[str, str], home: str, prefix: str, prefer_runtime: bool) -> str | None:
+    """Preserve an existing readable SSL_CERT_FILE (e.g. plugin-cli's temp proxy CA)."""
+    existing = env.get("SSL_CERT_FILE", "").strip()
+    if existing and os.path.isfile(existing):
+        return existing
+    rt_cert = os.path.join(home, "runtime", "certs", "ca-certificates.crt")
+    prefix_cert = os.path.join(prefix, "etc", "tls", "cert.pem")
+    order = (rt_cert, prefix_cert) if prefer_runtime else (prefix_cert, rt_cert)
+    for cand in order:
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def build_plugin_cli_command(
+    tool: str,
+    args: list[str],
+    home: str,
+    prefix: str,
+    orig_cwd: str,
+    base_env: dict[str, str],
+    arch: str | None = None,
+    has_native_lse: bool | None = None,
+) -> tuple[list[str], dict[str, str], str]:
+    """Construct argv, sanitized env, and cwd=$HOME for liblanguage_server.so plugin-cli."""
+    rt_bin = os.path.join(home, "runtime", "bin")
+    rt_lib = os.path.join(home, "runtime", "lib")
+    loader = os.path.join(rt_bin, "libloader.so")
+    core = os.path.join(rt_bin, "liblanguage_server.so")
+
+    cmd = [loader, "--library-path", rt_lib]
+    compat = detect_compat_preload(rt_lib, arch=arch, has_native_lse=has_native_lse)
+    if compat:
+        cmd.extend(["--preload", compat])
+    cmd.extend([core, "plugin-cli", tool])
+    cmd.extend(resolve_relative_args(args, orig_cwd))
+
+    env = dict(base_env)
+    env.pop("LD_PRELOAD", None)
+    env.pop("LD_LIBRARY_PATH", None)
+    env["HOME"] = home
+    env["PREFIX"] = prefix
+    env["GODEBUG"] = "netdns=go"
+    env["AGY_IN_PLUGIN_CLI"] = "1"
+    cert = select_ssl_cert_file(env, home, prefix, prefer_runtime=True)
+    if cert:
+        env["SSL_CERT_FILE"] = cert
+
+    app_data = env.get("ANTIGRAVITY_APP_DATA_DIR") or (
+        os.path.join(home, ".gemini", "antigravity-app")
+        if os.path.isdir(os.path.join(home, ".gemini", "antigravity-app"))
+        else os.path.join(home, ".gemini", "antigravity")
+    )
+    env.setdefault("ANTIGRAVITY_APP_DATA_DIR", app_data)
+    app_bin = os.path.join(app_data, "bin")
+    prefix_bin = os.path.join(prefix, "bin")
+    # Put /system/bin first for native coreutils (dirname/readlink/basename/mkdir),
+    # then runtime/bin for Bionic bridges (curl/xdg-open/python3) that work with
+    # LD_LIBRARY_PATH unset, and finally $PREFIX/bin as fallback.
+    parts = [p for p in (app_bin, "/system/bin", rt_bin, prefix_bin) if p]
+    env["PATH"] = ":".join(parts)
+    return cmd, env, home
+
+
+def _parse_host_port(authority: str, default_port: int) -> tuple[str, int]:
+    """Parse host, host:port, [ipv6], or [ipv6]:port with strict port validation."""
+    text = authority.strip()
+    if not text or any(ch.isspace() for ch in text):
+        raise ValueError("empty or malformed authority")
+    if text.startswith("["):
+        close = text.find("]")
+        if close < 0:
+            raise ValueError("unclosed IPv6 bracket")
+        host = text[1:close]
+        rest = text[close + 1 :]
+        if not rest:
+            port = default_port
+        elif rest.startswith(":"):
+            port = int(rest[1:])
+        else:
+            raise ValueError("invalid IPv6 port suffix")
+    elif text.count(":") == 1:
+        host, port_str = text.rsplit(":", 1)
+        port = int(port_str)
+    elif ":" in text:
+        raise ValueError("unbracketed IPv6 literal")
+    else:
+        host, port = text, default_port
+    if not host or port < 1 or port > 65535:
+        raise ValueError("invalid host or port")
+    return host, port
+
+
+def _is_blocked_ip(addr: str) -> bool:
+    """Return True if addr is loopback, unspecified, or link-local (SSRF protection)."""
+    clean = addr.split("%", 1)[0]
+    ip = ipaddress.ip_address(clean)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        mapped = ip.ipv4_mapped
+        if mapped.is_loopback or mapped.is_unspecified or mapped.is_link_local:
+            return True
+    return ip.is_loopback or ip.is_unspecified or ip.is_link_local
+
+
+def _connect_upstream(
+    host: str, port: int, allow_loopback: bool = False, timeout: float = 15.0
+) -> socket.socket:
+    """Resolve via Bionic DNS, validate IPs against SSRF rules, and connect directly."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"could not resolve {host}")
+
+    if not allow_loopback:
+        for _fam, _stype, _proto, _cname, sockaddr in infos:
+            if _is_blocked_ip(sockaddr[0]):
+                raise PermissionError(f"blocked target address for {host}")
+
+    last_err: OSError | None = None
+    for family, socktype, proto, _cname, sockaddr in infos:
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    raise last_err or OSError(f"failed to connect to {host}:{port}")
+
+
+def _relay(a: socket.socket, b: socket.socket, idle_timeout: float = 300.0) -> None:
+    """Bidirectional TCP relay preserving half-close (SHUT_WR) and bounded send timeouts."""
+    sel = selectors.DefaultSelector()
+    try:
+        a.settimeout(idle_timeout)
+        b.settimeout(idle_timeout)
+        sel.register(a, selectors.EVENT_READ, b)
+        sel.register(b, selectors.EVENT_READ, a)
+        while sel.get_map():
+            events = sel.select(timeout=idle_timeout)
+            if not events:
+                return
+            for key, _ in events:
+                sock = key.fileobj
+                peer = key.data
+                data = sock.recv(65536)
+                if not data:
+                    sel.unregister(sock)
+                    try:
+                        peer.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
+                peer.sendall(data)
+    except OSError:
+        pass
+    finally:
+        sel.close()
+        for sock in (a, b):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+def _check_proxy_auth(headers: list[str], expected_auth: str | None) -> bool:
+    if expected_auth is None:
+        return True
+    for hdr in headers:
+        if ":" not in hdr:
+            continue
+        k, v = hdr.split(":", 1)
+        if k.strip().lower() == "proxy-authorization":
+            return hmac.compare_digest(v.strip(), expected_auth)
+    return False
+
+
+def _handle_proxy_client(
+    client: socket.socket,
+    expected_auth: str | None = None,
+    allow_loopback: bool = False,
+) -> None:
+    upstream = None
+    try:
+        client.settimeout(15.0)
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 16384:
+            chunk = client.recv(4096)
+            if not chunk:
+                client.close()
+                return
+            buf += chunk
+
+        header_end = buf.find(b"\r\n\r\n")
+        if header_end < 0:
+            client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            client.close()
+            return
+
+        head = buf[:header_end].decode("iso-8859-1", "replace")
+        rest = buf[header_end + 4 :]
+        lines = head.split("\r\n")
+        parts = lines[0].split()
+        if len(parts) != 3 or parts[2] not in VALID_HTTP_PROTOS:
+            client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            client.close()
+            return
+
+        method, target, proto = parts[0], parts[1], parts[2]
+        headers = lines[1:]
+        if not _check_proxy_auth(headers, expected_auth):
+            client.sendall(
+                b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                b'Proxy-Authenticate: Basic realm="agy-plugin-exec"\r\n'
+                b"Connection: close\r\n\r\n"
+            )
+            client.close()
+            return
+
+        if method.upper() == "CONNECT":
+            host, port = _parse_host_port(target, 443)
+            upstream = _connect_upstream(host, port, allow_loopback=allow_loopback, timeout=15.0)
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            if rest:
+                upstream.sendall(rest)
+            _relay(client, upstream)
+            return
+
+        if target.startswith("http://"):
+            no_scheme = target[7:]
+            slash = no_scheme.find("/")
+            hostport = no_scheme if slash < 0 else no_scheme[:slash]
+            path = "/" if slash < 0 else no_scheme[slash:]
+            host, port = _parse_host_port(hostport, 80)
+            upstream = _connect_upstream(host, port, allow_loopback=allow_loopback, timeout=15.0)
+            rebuilt = [f"{method} {path} {proto}"]
+            for hdr in headers:
+                low = hdr.lower()
+                if low.startswith(("proxy-connection:", "proxy-authorization:", "connection:")):
+                    continue
+                rebuilt.append(hdr)
+            rebuilt.append("Connection: close")
+            upstream.sendall(("\r\n".join(rebuilt) + "\r\n\r\n").encode("iso-8859-1") + rest)
+            _relay(client, upstream)
+            return
+
+        client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")
+        client.close()
+    except PermissionError:
+        try:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+        for sock in (client, upstream):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    except ValueError:
+        try:
+            client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+        for sock in (client, upstream):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+    except OSError:
+        try:
+            client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+        except OSError:
+            pass
+        for sock in (client, upstream):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
+class LoopbackConnectProxy:
+    """Authenticated ephemeral 127.0.0.1:0 HTTP/HTTPS CONNECT proxy backed by Android Bionic DNS."""
+
+    def __init__(self, allow_loopback: bool = False, require_auth: bool = True) -> None:
+        self._allow_loopback = allow_loopback
+        self._require_auth = require_auth
+        self._token = secrets.token_urlsafe(16)
+        self._expected_auth: str | None = (
+            "Basic " + base64.b64encode(f"agy:{self._token}".encode("ascii")).decode("ascii")
+            if require_auth
+            else None
+        )
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", 0))
+        self.port: int = self._srv.getsockname()[1]
+        self._srv.listen(64)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._thread.start()
+
+    @property
+    def url(self) -> str:
+        if self._require_auth:
+            return f"http://agy:{self._token}@127.0.0.1:{self.port}"
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def auth_header(self) -> str | None:
+        return self._expected_auth
+
+    def _accept_loop(self) -> None:
+        self._srv.settimeout(0.5)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            threading.Thread(
+                target=_handle_proxy_client,
+                args=(conn, self._expected_auth, self._allow_loopback),
+                daemon=True,
+            ).start()
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+
+
+def _run_subprocess_with_signals(
+    cmd: list[str], env: dict[str, str], cwd: str | None = None
+) -> int:
+    proc = subprocess.Popen(cmd, env=env, cwd=cwd)
+    prev_handlers: dict[int, object] = {}
+
+    def _forward(signum, _frame) -> None:
+        try:
+            proc.send_signal(signum)
+        except OSError:
+            pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            prev_handlers[sig] = signal.getsignal(sig)
+            signal.signal(sig, _forward)
+        except (ValueError, OSError):
+            pass
+
+    try:
+        rc = proc.wait()
+    finally:
+        for sig, prev in prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except (ValueError, OSError):
+                pass
+    return (128 - rc) if rc < 0 else rc
+
+
+def cmd_run(binary_path: str, args: list[str]) -> int:
+    """Execute a pinned plugin binary with glibc loader (if needed) and Bionic DNS proxy."""
+    home, prefix = resolve_home_and_prefix()
+    kind = classify_elf(binary_path)
+    env = os.environ.copy()
+
+    if kind == "glibc":
+        rt_bin = os.path.join(home, "runtime", "bin")
+        rt_lib = os.path.join(home, "runtime", "lib")
+        loader = os.path.join(rt_bin, "libloader.so")
+        if os.path.isfile(loader):
+            cmd = [loader, "--library-path", rt_lib]
+            compat = detect_compat_preload(rt_lib)
+            if compat:
+                cmd.extend(["--preload", compat])
+            cmd.extend([binary_path, *args])
+            env.pop("LD_PRELOAD", None)
+            env.pop("LD_LIBRARY_PATH", None)
+            env["GODEBUG"] = "netdns=go"
+        else:
+            cmd = [binary_path, *args]
+    elif kind == "static_elf":
+        cmd = [binary_path, *args]
+        env.pop("LD_PRELOAD", None)
+        env["GODEBUG"] = "netdns=go"
+    else:
+        cmd = [binary_path, *args]
+
+    cert = select_ssl_cert_file(env, home, prefix, prefer_runtime=(kind == "glibc"))
+    if cert:
+        env["SSL_CERT_FILE"] = cert
+
+    has_proxy = bool(env.get("HTTPS_PROXY") or env.get("https_proxy"))
+    needs_dns_proxy = (kind in ("static_elf", "glibc")) and not has_proxy
+    if not needs_dns_proxy:
+        os.execvpe(cmd[0], cmd, env)
+
+    proxy = LoopbackConnectProxy()
+    try:
+        env["HTTPS_PROXY"] = proxy.url
+        env["https_proxy"] = proxy.url
+        env["HTTP_PROXY"] = proxy.url
+        env["http_proxy"] = proxy.url
+        env.setdefault("NO_PROXY", "127.0.0.1,localhost")
+        env.setdefault("no_proxy", "127.0.0.1,localhost")
+        return _run_subprocess_with_signals(cmd, env)
+    finally:
+        proxy.close()
+
+
+def _iter_plugin_script_dirs(plugins_dir: str) -> list[str]:
+    dirs: list[str] = []
+    if not os.path.isdir(plugins_dir):
+        return dirs
+    for plugin in sorted(os.listdir(plugins_dir)):
+        skills_root = os.path.join(plugins_dir, plugin, "skills")
+        if not os.path.isdir(skills_root):
+            continue
+        for skill in sorted(os.listdir(skills_root)):
+            scripts_dir = os.path.join(skills_root, skill, "scripts")
+            if os.path.isdir(scripts_dir):
+                dirs.append(scripts_dir)
+    return dirs
+
+
+def find_plugin_launcher(tool: str, plugins_dir: str) -> str | None:
+    direct = os.path.join(plugins_dir, tool, "skills", tool, "scripts", tool)
+    if os.path.isfile(direct):
+        return direct
+    for scripts_dir in _iter_plugin_script_dirs(plugins_dir):
+        cand = os.path.join(scripts_dir, tool)
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def cmd_cli(tool: str, args: list[str]) -> int:
+    """Entrypoint for $PREFIX/bin/<tool> shims: bridge through plugin-cli when inside LS."""
+    home, prefix = resolve_home_and_prefix()
+    env = os.environ.copy()
+
+    in_ls = bool(env.get("ANTIGRAVITY_LS_ADDRESS") and env.get("ANTIGRAVITY_CSRF_TOKEN"))
+    already_in_cli = env.get("AGY_IN_PLUGIN_CLI") == "1" or bool(env.get("GCLI_ACCESS_TOKEN"))
+    loader = os.path.join(home, "runtime", "bin", "libloader.so")
+    core = os.path.join(home, "runtime", "bin", "liblanguage_server.so")
+
+    if in_ls and not already_in_cli and os.path.isfile(loader) and os.path.isfile(core):
+        try:
+            orig_cwd = os.getcwd()
+        except OSError:
+            orig_cwd = home
+        cmd, cli_env, cwd = build_plugin_cli_command(tool, args, home, prefix, orig_cwd, env)
+        return _run_subprocess_with_signals(cmd, cli_env, cwd=cwd)
+
+    plugins_dir = os.path.join(home, ".gemini", "config", "plugins")
+    launcher = find_plugin_launcher(tool, plugins_dir)
+    if not launcher:
+        sys.stderr.write(f"agy-plugin-exec: launcher for '{tool}' not found under {plugins_dir}\n")
+        return 127
+    os.execv("/system/bin/sh", ["/system/bin/sh", launcher, *args])
+    return 127
+
+
+def _atomic_write_executable(path: str, content: str) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def repair_launcher_text(text: str) -> tuple[str, bool]:
+    """Idempotently rewrite a Marketplace plugin shell launcher for Android compatibility."""
+    updated = text.replace("\r\n", "\n")
+
+    # 1. Replace desktop #!/bin/sh with Android #!/system/bin/sh
+    if updated.startswith("#!/bin/sh\n"):
+        updated = "#!/system/bin/sh\n" + updated[len("#!/bin/sh\n") :]
+
+    # 2. Prefer ~/.gemini/antigravity-app when ANTIGRAVITY_APP_DATA_DIR is unset
+    old_fallback = (
+        'if [ -z "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then\n'
+        '  ANTIGRAVITY_APP_DATA_DIR="$HOME/.gemini/antigravity"\n'
+        "  IS_FALLBACK=1\n"
+        "fi"
+    )
+    new_fallback = (
+        'if [ -z "${ANTIGRAVITY_APP_DATA_DIR:-}" ]; then\n'
+        '  if [ -d "$HOME/.gemini/antigravity-app" ]; then\n'
+        '    ANTIGRAVITY_APP_DATA_DIR="$HOME/.gemini/antigravity-app"\n'
+        "  else\n"
+        '    ANTIGRAVITY_APP_DATA_DIR="$HOME/.gemini/antigravity"\n'
+        "  fi\n"
+        "  IS_FALLBACK=1\n"
+        "fi"
+    )
+    if old_fallback in updated:
+        updated = updated.replace(old_fallback, new_fallback, 1)
+
+    # 3. Route final exec through agy-plugin-exec run (idempotent; explicit LD_LIBRARY_PATH for Bionic python3)
+    target_block = (
+        'AGY_PREFIX="${PREFIX:-$HOME/usr}"\n'
+        'if [ -x "$AGY_PREFIX/bin/python3" ] && [ -f "$AGY_PREFIX/bin/agy-plugin-exec" ]; then\n'
+        '  LD_LIBRARY_PATH="$AGY_PREFIX/lib" exec "$AGY_PREFIX/bin/python3" "$AGY_PREFIX/bin/agy-plugin-exec" run "$TARGET" "$@"\n'
+        "fi\n"
+        'exec "$TARGET" "$@"'
+    )
+    prev_blocks = (
+        (
+            'WRAPPER="${PREFIX:-$HOME/usr}/bin/agy-plugin-exec"\n'
+            'if [ -x "$WRAPPER" ]; then\n'
+            '  exec "$WRAPPER" run "$TARGET" "$@"\n'
+            "fi\n"
+            'exec "$TARGET" "$@"'
+        ),
+        (
+            'WRAPPER="${PREFIX:-$HOME/usr}/bin/agy-go-dns-wrap"\n'
+            'if [ -x "$WRAPPER" ]; then\n'
+            '  exec "$WRAPPER" "$TARGET" "$@"\n'
+            "fi\n"
+            'exec "$TARGET" "$@"'
+        ),
+    )
+    if target_block in updated:
+        pass
+    else:
+        replaced = False
+        for old_blk in prev_blocks:
+            if old_blk in updated:
+                updated = updated.replace(old_blk, target_block, 1)
+                replaced = True
+                break
+        if not replaced and updated.rstrip("\n").endswith('exec "$TARGET" "$@"'):
+            idx = updated.rfind('exec "$TARGET" "$@"')
+            updated = updated[:idx] + target_block + "\n"
+
+    return updated, (updated != text)
+
+
+def write_cli_shim(shim_path: str, prefix: str, tool: str) -> bool:
+    """Install/update $PREFIX/bin/<tool> shim delegating to agy-plugin-exec cli."""
+    if not TOOL_NAME_RE.match(tool):
+        return False
+
+    quoted_prefix = shlex.quote(prefix)
+    quoted_tool = shlex.quote(tool)
+    content = (
+        "#!/system/bin/sh\n"
+        f"{SHIM_MARKER} -> agy-plugin-exec cli {tool}\n"
+        f'if [ -z "${{PREFIX:-}}" ]; then PREFIX={quoted_prefix}; fi\n'
+        "export PREFIX\n"
+        'if [ -x "$PREFIX/bin/python3" ] && [ -f "$PREFIX/bin/agy-plugin-exec" ]; then\n'
+        '  export LD_LIBRARY_PATH="$PREFIX/lib"\n'
+        f'  exec "$PREFIX/bin/python3" "$PREFIX/bin/agy-plugin-exec" cli {quoted_tool} "$@"\n'
+        "fi\n"
+        f'echo "agy plugin shim: agy-plugin-exec not found for {tool}" >&2\n'
+        "exit 127\n"
+    )
+    if os.path.lexists(shim_path) and not os.path.islink(shim_path):
+        try:
+            with open(shim_path, "rb") as f:
+                existing_raw = f.read(4096)
+            if existing_raw.startswith(ELF_MAGIC):
+                # Never overwrite a real compiled binary in $PREFIX/bin
+                return False
+            existing_txt = existing_raw.decode("utf-8", "replace")
+            if existing_txt == content:
+                return False
+            if SHIM_MARKER not in existing_txt and "agy-plugin-exec" not in existing_txt:
+                # Refuse to clobber an unrelated user/package script
+                return False
+        except OSError:
+            return False
+
+    _atomic_write_executable(shim_path, content)
+    return True
+
+
+def repair_plugins(plugins_dir: str, prefix: str) -> dict[str, object]:
+    """Scan installed Marketplace plugins and repair launchers + $PREFIX/bin shims."""
+    repaired_launchers: list[str] = []
+    repaired_shims: list[str] = []
+    scanned: list[str] = []
+
+    if not os.path.isdir(plugins_dir):
+        return {
+            "ok": True,
+            "scanned": scanned,
+            "repaired_launchers": repaired_launchers,
+            "repaired_shims": repaired_shims,
+        }
+
+    prefix_bin = os.path.join(prefix, "bin")
+    os.makedirs(prefix_bin, exist_ok=True)
+
+    for scripts_dir in _iter_plugin_script_dirs(plugins_dir):
+        for entry in sorted(os.listdir(scripts_dir)):
+            if entry.endswith((".cmd", ".ps1")):
+                continue
+            fpath = os.path.join(scripts_dir, entry)
+            if not os.path.isfile(fpath) or os.path.islink(fpath):
+                continue
+            try:
+                with open(fpath, encoding="utf-8") as f:
+                    raw = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            if LAUNCHER_MARKER not in raw:
+                continue
+            m = TOOL_DECL_RE.search(raw)
+            tool_name = m.group(1) if m else entry
+            if not TOOL_NAME_RE.match(tool_name):
+                continue
+            scanned.append(tool_name)
+
+            new_text, changed = repair_launcher_text(raw)
+            if changed:
+                _atomic_write_executable(fpath, new_text)
+                repaired_launchers.append(tool_name)
+            else:
+                os.chmod(fpath, 0o755)
+
+            shim_path = os.path.join(prefix_bin, tool_name)
+            if write_cli_shim(shim_path, prefix, tool_name):
+                repaired_shims.append(tool_name)
+
+    return {
+        "ok": True,
+        "scanned": scanned,
+        "repaired_launchers": repaired_launchers,
+        "repaired_shims": repaired_shims,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help"):
+        sys.stderr.write(
+            "Usage:\n"
+            "  agy-plugin-exec run <binary> [args...]\n"
+            "  agy-plugin-exec cli <tool> [args...]\n"
+            "  agy-plugin-exec repair [--quiet] [--plugins-dir DIR] [--prefix DIR]\n"
+        )
+        return 0 if args else 2
+
+    sub = args[0]
+    if sub == "run":
+        if len(args) < 2:
+            sys.stderr.write("agy-plugin-exec run: missing <binary>\n")
+            return 2
+        return cmd_run(args[1], args[2:])
+
+    if sub == "cli":
+        if len(args) < 2:
+            sys.stderr.write("agy-plugin-exec cli: missing <tool>\n")
+            return 2
+        return cmd_cli(args[1], args[2:])
+
+    if sub == "repair":
+        home, prefix = resolve_home_and_prefix()
+        plugins_dir = os.path.join(home, ".gemini", "config", "plugins")
+        quiet = False
+        i = 1
+        while i < len(args):
+            if args[i] == "--quiet":
+                quiet = True
+                i += 1
+            elif args[i] == "--plugins-dir" and i + 1 < len(args):
+                plugins_dir = args[i + 1]
+                i += 2
+            elif args[i] == "--prefix" and i + 1 < len(args):
+                prefix = args[i + 1]
+                i += 2
+            else:
+                sys.stderr.write(f"agy-plugin-exec repair: unknown arg {args[i]}\n")
+                return 2
+        res = repair_plugins(plugins_dir, prefix)
+        if not quiet:
+            print(json.dumps(res, ensure_ascii=False))
+        return 0
+
+    sys.stderr.write(f"agy-plugin-exec: unknown subcommand '{sub}'\n")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

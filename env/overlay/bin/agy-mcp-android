@@ -164,6 +164,16 @@ def _find_rish_bin():
     return "rish"
 
 
+def _find_adb_bin():
+    env_bin = os.environ.get("AGY_ADB_BIN", "").strip()
+    if env_bin:
+        return env_bin
+    candidate = os.path.join(get_prefix(), "bin", "adb")
+    if os.path.isfile(candidate):
+        return candidate
+    return "adb"
+
+
 def _find_daemon_bin():
     env_bin = os.environ.get("AGY_DAEMON_BIN", "").strip()
     if env_bin:
@@ -874,6 +884,81 @@ def handle_torch(args):
     return resp
 
 
+_SHIZUKU_FAILURE_MARKERS = (
+    "securityexception",
+    "interact_across_users",
+    "permission denial",
+    "remoteexception",
+    "server is not running",
+    "shizukushellloader",
+    "rikka.shizuku",
+    "rish_shizuku.dex not found",
+    "cannot remove the write permission of",
+    "cannot determine the android application id",
+    "failed to connect to shizuku",
+    "deadobjectexception",
+)
+
+
+def _is_shizuku_failure(exit_code, stdout, stderr):
+    if exit_code == 0:
+        return False
+    combined = f"{stderr}\n{stdout}".lower()
+    return any(marker in combined for marker in _SHIZUKU_FAILURE_MARKERS)
+
+
+def _select_adb_target(adb_bin):
+    def _scan():
+        proc = subprocess.run(
+            [adb_bin, "devices"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode == 0:
+            for line in (proc.stdout or "").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] in ("127.0.0.1:5555", "emulator-5554") and parts[1] == "device":
+                    return parts[0]
+        return None
+
+    try:
+        found = _scan()
+        if found:
+            return found
+        subprocess.run([adb_bin, "connect", "127.0.0.1:5555"], capture_output=True, text=True, timeout=4)
+        return _scan()
+    except Exception:
+        pass
+    return None
+
+
+def _run_adb_shell_fallback(command, timeout_sec):
+    adb_bin = _find_adb_bin()
+    target = _select_adb_target(adb_bin)
+    cmd = [adb_bin, "-s", target, "shell", command] if target else [adb_bin, "shell", command]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+        )
+        return {
+            "ok": proc.returncode == 0,
+            "exit_code": proc.returncode,
+            "stdout": _truncate_text(proc.stdout or ""),
+            "stderr": _truncate_text(proc.stderr or ""),
+            "via": "adb_fallback",
+        }
+    except FileNotFoundError:
+        return {"ok": False, "error": f"adb binary not found at {adb_bin}", "via": "adb_fallback"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"ADB fallback command timed out after {timeout_sec}s", "via": "adb_fallback"}
+    except Exception as e:
+        return {"ok": False, "error": f"ADB fallback failed: {e}", "via": "adb_fallback"}
+
+
 def handle_shizuku_exec(args):
     command = str(args.get("command") or "").strip()
     if not command:
@@ -890,17 +975,26 @@ def handle_shizuku_exec(args):
         )
         stdout = _truncate_text(proc.stdout or "")
         stderr = _truncate_text(proc.stderr or "")
-        result = {
-            "ok": proc.returncode == 0,
+        if proc.returncode == 0:
+            return {
+                "ok": True,
+                "exit_code": 0,
+                "stdout": stdout,
+                "stderr": stderr,
+            }
+        if _is_shizuku_failure(proc.returncode, stdout, stderr):
+            adb_res = _run_adb_shell_fallback(command, timeout_sec)
+            if not adb_res.get("ok") and "server is not running" in (stderr + stdout).lower():
+                adb_res.setdefault("hint", "Shizuku service is not running and ADB fallback also failed.")
+            return adb_res
+        return {
+            "ok": False,
             "exit_code": proc.returncode,
             "stdout": stdout,
             "stderr": stderr,
         }
-        if proc.returncode != 0 and "server is not running" in (stderr + stdout).lower():
-            result["hint"] = "Shizuku service is not running on the device. Ask the user to start Shizuku."
-        return result
     except FileNotFoundError:
-        return {"ok": False, "error": f"rish binary not found at {rish_bin}"}
+        return _run_adb_shell_fallback(command, timeout_sec)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"Shizuku command timed out after {timeout_sec}s"}
     except Exception as e:
@@ -998,6 +1092,7 @@ def handle_schedule_task(args):
         flag_map = (
             ("name", "--name"),
             ("prompt", "--prompt"),
+            ("model", "--model"),
             ("command", "--command"),
             ("project", "--project"),
             ("conversation_id", "--conversation-id"),
@@ -1015,6 +1110,8 @@ def handle_schedule_task(args):
                 cli_args.extend([flag, str(val)])
         if args.get("wake_app"):
             cli_args.append("--wake-app")
+        if args.get("quiet"):
+            cli_args.append("--quiet")
         return _run_daemon_cli(cli_args)
 
     return {"ok": False, "error": f"unsupported action: {action}"}

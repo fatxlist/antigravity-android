@@ -11,8 +11,9 @@ description: Schedule and manage autonomous background AI tasks, cron jobs, inte
 
 When a task has `prompt` set (and no shell `command`):
 1. `executor.py` reads `$HOME/logs/core.state.json` (`https_port`, `csrf_token`, `base_url`) published by `CoreProcessSupervisor`.
-2. It calls `exa.language_server_pb.LanguageServerService/StartCascade` (passing `workspaceUris` when `project` is set, unless `conversation_id` is already provided) and `SendUserCascadeMessage` over ConnectRPC.
-3. If the core server is stopped or unreachable, it safely falls back to posting an Android status notification (`agy-notify`) without shell interpolation and logs the reason.
+2. It resolves a valid model (`planModel` + `requestedModel`) via `exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData` (honoring `--model` or `AGY_DAEMON_MODEL` when supplied, otherwise using the server's default model with available quota).
+3. It calls `exa.language_server_pb.LanguageServerService/StartCascade` (passing `workspaceUris` when `project` is set, unless `conversation_id` is already provided) and `SendUserCascadeMessage` with `cascadeConfig.plannerConfig.planModel` over ConnectRPC.
+4. If the core server is stopped or unreachable, it safely falls back to posting an Android status notification (`agy-notify`) without shell interpolation and logs the reason.
 
 ## 2. Managing Tasks via MCP (`android_schedule_task`)
 

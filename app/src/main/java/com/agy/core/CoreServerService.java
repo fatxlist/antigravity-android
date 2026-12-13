@@ -116,6 +116,7 @@ public final class CoreServerService extends Service {
         observerInit.start();
 
         startBackgroundDaemon();
+        nudgeShizukuIfStopped();
 
         idleHost = new CoreIdleController.Host() {
             @Override
@@ -296,6 +297,60 @@ public final class CoreServerService extends Service {
         }
     }
 
+    /**
+     * Best-effort Shizuku auto-start nudge after service start: checks if rish is
+     * reachable; if not and Shizuku is installed, broadcasts moe.shizuku.privileged.api.START.
+     */
+    private void nudgeShizukuIfStopped() {
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(8000);
+                if (destroyed) {
+                    return;
+                }
+                try {
+                    getPackageManager().getPackageInfo("moe.shizuku.privileged.api", 0);
+                } catch (Exception notInstalled) {
+                    return;
+                }
+                File filesDir = getFilesDir();
+                File prefix = new File(filesDir, "usr");
+                File rishBin = new File(prefix, "bin/rish");
+                if (rishBin.isFile()) {
+                    ProcessBuilder pb = new ProcessBuilder(
+                            "/system/bin/sh",
+                            rishBin.getAbsolutePath(),
+                            "-c",
+                            "echo ok");
+                    pb.directory(filesDir);
+                    pb.redirectErrorStream(true);
+                    pb.environment().put("PREFIX", prefix.getAbsolutePath());
+                    pb.environment().put("RISH_APPLICATION_ID", getPackageName());
+                    pb.environment().put("AGY_APPLICATION_ID", getPackageName());
+                    Process p = pb.start();
+                    boolean finished = p.waitFor(5, TimeUnit.SECONDS);
+                    if (finished && p.exitValue() == 0) {
+                        return;
+                    }
+                    if (!finished) {
+                        p.destroyForcibly();
+                    }
+                }
+                if (destroyed) {
+                    return;
+                }
+                Log.i(TAG, "Shizuku not running; broadcasting moe.shizuku.privileged.api.START");
+                Intent startIntent = new Intent("moe.shizuku.privileged.api.START");
+                startIntent.setPackage("moe.shizuku.privileged.api");
+                sendBroadcast(startIntent);
+            } catch (Throwable err) {
+                Log.w(TAG, "Shizuku auto-start nudge skipped: " + err.getMessage());
+            }
+        }, "ShizukuBootNudge");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void startBackgroundDaemon() {
         Thread t = new Thread(() -> {
             // Env install (phase 2) can take longer on first run; retry with backoff until the
@@ -315,6 +370,9 @@ public final class CoreServerService extends Service {
                     Thread.currentThread().interrupt();
                     return;
                 }
+                File filesDir = getFilesDir();
+                File prefix = new File(filesDir, "usr");
+                com.agy.runtime.ShellBridgeInstaller.repairPluginLaunchers(prefix, filesDir);
                 if (!hasNativeAgy) {
                     File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
                     if (!daemonBin.isFile()) {

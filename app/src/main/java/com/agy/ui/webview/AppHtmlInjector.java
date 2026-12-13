@@ -164,6 +164,7 @@ public final class AppHtmlInjector {
                     + "window.__AG_HOST_THEME__=" + JSONObject.quote(hostTheme != null ? hostTheme : "system") + ";"
                     + "window.__AG_RESOLVED_THEME__=" + JSONObject.quote(resolvedTheme != null ? resolvedTheme : "light") + ";"
                     + "window.__AG_NATIVE_BRIDGE_TOKEN__=" + JSONObject.quote(bridgeToken != null ? bridgeToken : "") + ";"
+                    + "window.__AG_ASSET_VERSION__=" + JSONObject.quote(assetVersion != null ? assetVersion : "") + ";"
                     + "window.AndroidBridge=window.Android;"
                     + "try{var u=new URL(window.location.href);if(!u.searchParams.has('useWebSocket')){u.searchParams.set('useWebSocket','false');window.history.replaceState(window.history.state,'',u.pathname+u.search+u.hash);}}catch(e){}"
                     + "window.dialog={showOpenDialog:function(){return new Promise(function(resolve){window.__onDirectoryPicked=function(path){resolve(path);};if(window.Android&&typeof window.Android.openDirectoryPicker==='function'){window.Android.openDirectoryPicker(window.__AG_NATIVE_BRIDGE_TOKEN__||'');}else{resolve(null);}});}};"
