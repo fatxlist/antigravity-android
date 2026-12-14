@@ -29,6 +29,8 @@ public final class OAuthConstants {
      */
     public static final String TOKEN_DIR = ".gemini";
     public static final String TOKEN_NAME = "jetski-standalone-oauth-token";
+    public static final String UNIFIED_TOKEN_NAME = TOKEN_NAME + "-unified";
+    public static final String UNIFIED_SESSION_FLAG_NAME = TOKEN_NAME + "-unified-session";
 
     private OAuthConstants() {
     }

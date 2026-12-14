@@ -622,11 +622,11 @@ public final class CoreServerService extends Service {
         CoreProcessSupervisor.clearCoreStateFile(filesDir);
         final CoreProcessSupervisor oldSupervisor = supervisor;
         Thread teardown = new Thread(() -> {
-            if (!CoreRuntimeState.serviceActive) {
-                stopBackgroundDaemon(filesDir, pkgName, gwPort);
-            }
             if (oldSupervisor != null) {
                 oldSupervisor.stop();
+            }
+            if (!CoreRuntimeState.serviceActive) {
+                stopBackgroundDaemon(filesDir, pkgName, gwPort);
             }
             if (!CoreRuntimeState.serviceActive) {
                 CloudProxySupervisor.stop();

@@ -91,6 +91,8 @@ except Exception:
 
 SENSITIVE_EXACT = {
     ".gemini/jetski-standalone-oauth-token",
+    ".gemini/jetski-standalone-oauth-token-unified",
+    ".gemini/jetski-standalone-oauth-token-unified-session",
     ".gemini/agy-account-vault.json",
 }
 SENSITIVE_DAEMON_FILES = {"tasks.json", "daemon.pid", "daemon.lock", "daemon.log"}

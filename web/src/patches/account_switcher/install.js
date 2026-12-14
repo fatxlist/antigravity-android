@@ -430,12 +430,17 @@ if (!global.__agAccountSwitcher) {
     if (setErrMsg) setErrMsg('');
     if (setBusyId) setBusyId(acc.id);
     lastSyncedSignature = '';
+    lastQuotaSignature = '';
+    lastQuotaSentAtMs = 0;
+    lastSummarySentAtMs = 0;
 
-    var authContext = null;
+    var authContext = (deps.authState && deps.authState.context) ? deps.authState.context : null;
     try {
-      if (typeof deps.getStoreState === 'function') {
+      if (!authContext && typeof deps.getStoreState === 'function') {
         var st = deps.getStoreState();
-        authContext = st && st.auth ? st.auth.context : null;
+        authContext = (st && st.authState && st.authState.current && st.authState.current.context)
+          ? st.authState.current.context
+          : (st && st.auth ? st.auth.context : null);
       }
     } catch (_) {}
     var outgoing = buildProfilePayload(deps.userStatus, authContext);
@@ -460,12 +465,18 @@ if (!global.__agAccountSwitcher) {
       pendingSwitchSkipEmail = '';
       pendingSwitchSkipUntilMs = 0;
       if (setBusyId) setBusyId('');
-      if (setErrMsg) setErrMsg('Failed to switch account: ' + (res && res.error ? res.error : 'unknown error'));
+      if (setErrMsg) {
+        if (res && res.error === 'token_email_mismatch') {
+          setErrMsg('Saved credentials for this entry do not match its email. Remove it and sign in again via Add Account.');
+        } else {
+          setErrMsg('Failed to switch account: ' + (res && res.error ? res.error : 'unknown error'));
+        }
+      }
       return;
     }
     if (refreshList) refreshList(Array.isArray(res.accounts) ? res.accounts : readSavedAccounts());
 
-    Promise.resolve()
+    var refreshWork = Promise.resolve()
       .then(function () {
         if (deps.authService && typeof deps.authService.checkCurrentAuthStatus === 'function') {
           return deps.authService.checkCurrentAuthStatus();
@@ -475,28 +486,69 @@ if (!global.__agAccountSwitcher) {
         if (typeof deps.refreshUserStatus === 'function') {
           return deps.refreshUserStatus();
         }
+      });
+
+    var refreshTimer = 0;
+    var refreshOutcome = Promise.race([
+      refreshWork.then(
+        function () {
+          if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+          return { timedOut: false };
+        },
+        function (err) {
+          if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = 0; }
+          throw err;
+        }
+      ),
+      new Promise(function (resolve) {
+        refreshTimer = setTimeout(function () {
+          refreshTimer = 0;
+          resolve({ timedOut: true });
+        }, 4000);
       })
-      .then(function () {
+    ]);
+
+    refreshOutcome
+      .then(function (outcome) {
         if (setBusyId) setBusyId('');
         emitAccountsUpdated();
-        if (typeof deps.getStoreState === 'function' && acc.email) {
+        var needsRestart = Boolean(outcome && outcome.timedOut) || typeof deps.getStoreState !== 'function';
+        if (!needsRestart) {
           try {
             var postState = deps.getStoreState();
             var liveEmail = postState && postState.userStatus && postState.userStatus.email
               ? String(postState.userStatus.email).trim().toLowerCase()
               : '';
-            if (liveEmail && liveEmail !== String(acc.email).trim().toLowerCase()) {
-              if (typeof bridge.restartCoreForAccountSwitch === 'function') {
-                bridge.restartCoreForAccountSwitch(getBridgeToken());
-              }
+            var postCtx = (postState && postState.authState && postState.authState.current && postState.authState.current.context)
+              ? postState.authState.current.context
+              : (postState && postState.auth ? postState.auth.context : null);
+            var liveProject = postCtx && postCtx.project ? String(postCtx.project).trim() : '';
+            var targetProject = acc && acc.projectId ? String(acc.projectId).trim() : '';
+            if (!targetEmail || !liveEmail || liveEmail !== targetEmail) {
+              needsRestart = true;
+            } else if (prevEmail && prevEmail === targetEmail) {
+              needsRestart = true;
+            } else if (targetProject && liveProject && liveProject !== targetProject) {
+              needsRestart = true;
             }
-          } catch (_) {}
+          } catch (_) {
+            needsRestart = true;
+          }
+        }
+        if (needsRestart && typeof bridge.restartCoreForAccountSwitch === 'function') {
+          var restarted = bridge.restartCoreForAccountSwitch(getBridgeToken());
+          if (restarted === false && setErrMsg) {
+            setErrMsg('Account token updated, but core restart could not be scheduled.');
+          }
         }
       })
       .catch(function () {
         if (setBusyId) setBusyId('');
         if (typeof bridge.restartCoreForAccountSwitch === 'function') {
-          bridge.restartCoreForAccountSwitch(getBridgeToken());
+          var restarted = bridge.restartCoreForAccountSwitch(getBridgeToken());
+          if (restarted === false && setErrMsg) {
+            setErrMsg('Account token updated, but core restart could not be scheduled.');
+          }
         }
       });
   }
@@ -907,6 +959,8 @@ if (!global.__agAccountSwitcher) {
         }
         lastSyncedSignature = '';
         lastQuotaSignature = '';
+        lastQuotaSentAtMs = 0;
+        lastSummarySentAtMs = 0;
         var bridge = getBridge();
         if (bridge && typeof bridge.switchSavedAccount === 'function') {
           var res = JSON.parse(String(bridge.switchSavedAccount(
@@ -967,6 +1021,8 @@ if (!global.__agAccountSwitcher) {
         }
         lastSyncedSignature = '';
         lastQuotaSignature = '';
+        lastQuotaSentAtMs = 0;
+        lastSummarySentAtMs = 0;
         try {
           var bridge = getBridge();
           if (bridge && typeof bridge.switchSavedAccount === 'function') {
