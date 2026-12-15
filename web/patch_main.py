@@ -1758,12 +1758,6 @@ def _extract_lazy_vendors(content, out_dir):
         '_agVendorPrefetched[rel]=1;'
         'try{var p=document.head||document.documentElement;if(!p)return;'
         'var l=document.createElement("link");l.rel="prefetch";l.as="script";l.href=_agVendorUrl(rel);p.appendChild(l)}catch(_){}}'
-        'function _agScheduleVendorIdle(){'
-        'var run=function(){_agPreloadVendor("katex.js");_agPreloadVendor("elk.js")};'
-        'if(typeof requestIdleCallback==="function"){requestIdleCallback(run,{timeout:4000})}else{setTimeout(run,1200)}}'
-        'if(typeof window!=="undefined"&&typeof document!=="undefined"){'
-        'if(document.readyState==="complete"){setTimeout(_agScheduleVendorIdle,300)}'
-        'else{window.addEventListener("load",function(){setTimeout(_agScheduleVendorIdle,300)},{once:true})}}'
         'globalThis.__agPreloadVendor=_agPreloadVendor;'
         '})();'
     )
