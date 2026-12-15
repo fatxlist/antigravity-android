@@ -17,12 +17,16 @@ import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputContentInfo;
 import android.webkit.WebView;
 
+import com.agy.core.NativeProcessBridge;
 import com.agy.ui.extra.ClipboardImageReader;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 
 /**
  * WebView subclass advertising rich image/* MIME types to Android IMEs
@@ -78,7 +82,7 @@ public final class AgyWebView extends WebView {
 
     private void dispatchImagesAsync(final List<ClipboardImageReader.ImageRef> refs) {
         final Context appCtx = getContext().getApplicationContext();
-        new Thread(new Runnable() {
+        IMAGE_EXEC.execute(new Runnable() {
             @Override
             public void run() {
                 for (ClipboardImageReader.ImageRef ref : refs) {
@@ -93,8 +97,23 @@ public final class AgyWebView extends WebView {
                     }
                 }
             }
-        }, "agy-receive-image").start();
+        });
     }
+
+    private static final ExecutorService IMAGE_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(final Runnable r) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    NativeProcessBridge.setTimerslack(10_000_000L);
+                    r.run();
+                }
+            }, "agy-image-io");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     private static String[] mergeMimeTypes(String[] existing, String[] extra) {
         Set<String> merged = new LinkedHashSet<>();
@@ -157,7 +176,7 @@ public final class AgyWebView extends WebView {
             final Uri uri = info.getContentUri();
             final String mimeHint = ClipboardImageReader.detectImageMime(appCtx, uri, info.getDescription());
 
-            new Thread(new Runnable() {
+            IMAGE_EXEC.execute(new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -177,7 +196,7 @@ public final class AgyWebView extends WebView {
                         }
                     }
                 }
-            }, "agy-ime-image").start();
+            });
             return true;
         }
     }

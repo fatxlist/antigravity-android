@@ -21,7 +21,12 @@ _STORED_SUFFIXES = (
     ".mp3", ".ogg", ".aac", ".mp4", ".woff2", ".deb", ".xz", ".zst",
 )
 _CHUNK_SIZE = 65536
-_SPOOL_THRESHOLD = 1024 * 1024
+_SPOOL_THRESHOLD = 2 * 1024 * 1024
+_BEST_COMPRESSION_SUFFIXES = (".js", ".css", ".html", ".svg", ".json")
+
+
+def _compression_level(name):
+    return zlib.Z_BEST_COMPRESSION if name.lower().endswith(_BEST_COMPRESSION_SUFFIXES) else zlib.Z_DEFAULT_COMPRESSION
 
 
 def align_with_binary(in_apk, out_apk, alignment=4):
@@ -190,7 +195,7 @@ def _stream_file_entry(src_path, arcname, comp_type, fout, alignment):
     crc = 0
     usize = 0
     csize = 0
-    compressor = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS) if comp_type == zipfile.ZIP_DEFLATED else None
+    compressor = zlib.compressobj(_compression_level(arcname), zlib.DEFLATED, -zlib.MAX_WBITS) if comp_type == zipfile.ZIP_DEFLATED else None
     with open(src_path, "rb") as f:
         while True:
             chunk = f.read(_CHUNK_SIZE)
@@ -264,7 +269,7 @@ def align_with_python(in_apk, out_apk, alignment=4):
         raise
 
 
-def _compress_entry_payload(src_path, tmp_dir, spool_threshold=_SPOOL_THRESHOLD):
+def _compress_entry_payload(src_path, tmp_dir, spool_threshold=_SPOOL_THRESHOLD, compress_level=zlib.Z_DEFAULT_COMPRESSION):
     st = os.stat(src_path)
     dt = time.localtime(st.st_mtime)[:6]
     if dt[0] < 1980:
@@ -273,7 +278,7 @@ def _compress_entry_payload(src_path, tmp_dir, spool_threshold=_SPOOL_THRESHOLD)
     crc = 0
     usize = 0
     csize = 0
-    compressor = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    compressor = zlib.compressobj(compress_level, zlib.DEFLATED, -zlib.MAX_WBITS)
     spool = tempfile.TemporaryFile(dir=tmp_dir) if st.st_size > spool_threshold else None
     buf = bytearray() if spool is None else None
     try:
@@ -420,7 +425,13 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
                 workers = min(4, os.cpu_count() or 2, len(deflated_indices))
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     for idx in sorted(deflated_indices, key=lambda i: pending[i][3], reverse=True):
-                        futures[idx] = pool.submit(_compress_entry_payload, pending[idx][0], work_dir)
+                        futures[idx] = pool.submit(
+                            _compress_entry_payload,
+                            pending[idx][0],
+                            work_dir,
+                            _SPOOL_THRESHOLD,
+                            _compression_level(pending[idx][1]),
+                        )
                     for idx, (full, rel, comp, _) in enumerate(pending):
                         if idx in futures:
                             dt, crc, usize, csize, data_bytes, data_file = futures.pop(idx).result()

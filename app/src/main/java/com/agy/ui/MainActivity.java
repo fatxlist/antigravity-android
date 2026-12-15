@@ -606,6 +606,9 @@ public class MainActivity extends Activity
         }
         webViewHost = new WebViewHost(this, themeManager, oauthManager, androidBridge, this, this);
         webViewHost.setListener(this);
+        if (activityResumed || shouldKeepWebViewAlive()) {
+            AppLifecycle.setRendererPriority(webViewHost.getWebView(), true);
+        }
         if (frameRateController != null) {
             frameRateController.setWebView(webViewHost.getWebView());
         }
@@ -1088,8 +1091,7 @@ public class MainActivity extends Activity
         PredictiveBackHelper.unregister(this, backInvokedHandle);
         backInvokedHandle = null;
         if (frameRateController != null) {
-            frameRateController.release();
-            frameRateController = null;
+            frameRateController.stop();
         }
         AppLifecycle.destroy(handler);
         if (themeManager != null) {
@@ -1170,8 +1172,7 @@ public class MainActivity extends Activity
     protected void onPause() {
         activityResumed = false;
         if (frameRateController != null) {
-            frameRateController.release();
-            frameRateController = null;
+            frameRateController.stop();
         }
         CoreIpc.sendUiForeground(this, false);
         AgentNotifications.setForegroundState(false);
@@ -1215,11 +1216,6 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
-            try {
-                webViewHost.clearAssetCache();
-                webViewHost.freeMemory();
-            } catch (Throwable ignored) {
-            }
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);

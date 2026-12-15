@@ -176,10 +176,10 @@ function getOledBlackState() {
   var android = getAndroid();
   try {
     if (android && typeof android.isOledBlack === 'function') {
-      return android.isOledBlack(getNativeToken()) !== false;
+      return android.isOledBlack(getNativeToken()) === true;
     }
   } catch (_) {}
-  return true;
+  return false;
 }
 
 function setOledBlackState(enabled) {
@@ -195,19 +195,6 @@ function setOledBlackState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
-  }
-  return next;
-}
-
-function getReduceAnimationsState() {
-  return readStorage(STORAGE_KEYS.reduceAnimations) === 'true';
-}
-
-function setReduceAnimationsState(enabled) {
-  var next = !!enabled;
-  writeStorage(STORAGE_KEYS.reduceAnimations, next ? 'true' : 'false');
-  if (typeof global.__agSetReduceAnimations === 'function') {
-    global.__agSetReduceAnimations(next);
   }
   return next;
 }

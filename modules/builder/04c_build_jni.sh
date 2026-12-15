@@ -80,10 +80,11 @@ OUT_SO="$OUT_DIR/libagy_jni.so"
 mkdir -p "$OUT_DIR"
 
 "$CC_BIN" "${TARGET_FLAGS[@]}" \
-    -shared -fPIC -O2 -march=armv8-a \
+    -shared -fPIC -O3 -march=armv8-a \
+    -fvisibility=hidden -ffunction-sections -fdata-sections \
     -Wall -Wextra -Werror \
     -idirafter "$JNI_INC_DIR" \
-    -Wl,-z,max-page-size=16384 \
+    -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--as-needed -Wl,--strip-all \
     -o "$OUT_SO" \
     "$SRC_FILE"
 

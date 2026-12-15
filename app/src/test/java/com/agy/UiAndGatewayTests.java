@@ -464,6 +464,16 @@ final class UiAndGatewayTests {
             LocalAssetServer.ResolvedAsset changed = server.resolveAsset(webDir, "a.js");
             check("modified file misses the cache", changed != null && !changed.fromCache);
 
+            File imm = new File(webDir, "imm.js");
+            Files.write(imm.toPath(), "window.v=1;".getBytes("UTF-8"));
+            String canonicalWeb = webDir.getCanonicalPath();
+            LocalAssetServer.ResolvedAsset immFirst = server.resolveAsset(webDir, canonicalWeb, "imm.js", true);
+            check("immutable first load misses cache", immFirst != null && !immFirst.fromCache);
+            Files.write(imm.toPath(), "window.v=2;".getBytes("UTF-8"));
+            imm.setLastModified(imm.lastModified() + 5_000L);
+            LocalAssetServer.ResolvedAsset immSecond = server.resolveAsset(webDir, canonicalWeb, "imm.js", true);
+            check("immutable hit skips disk stat check", immSecond != null && immSecond.fromCache);
+
             File big = new File(webDir, "big.js");
             byte[] bigBytes = new byte[LocalAssetServer.MAX_CACHED_FILE_BYTES + 1];
             java.util.Arrays.fill(bigBytes, (byte) 'x');

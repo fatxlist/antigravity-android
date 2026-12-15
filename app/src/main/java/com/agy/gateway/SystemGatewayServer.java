@@ -233,8 +233,14 @@ public final class SystemGatewayServer {
 
             while (running && sel.isOpen() && serverChannel != null && serverChannel.isOpen()) {
                 drainPendingCallbacks();
-                long timeoutMs = computeSelectTimeoutMs(connections);
-                sel.select(timeoutMs);
+                if (pendingCallbacks.isEmpty()) {
+                    long timeoutMs = computeSelectTimeoutMs(connections);
+                    if (timeoutMs <= 0L) {
+                        sel.select();
+                    } else {
+                        sel.select(timeoutMs);
+                    }
+                }
                 if (!running) break;
                 drainPendingCallbacks();
 
@@ -300,7 +306,7 @@ public final class SystemGatewayServer {
 
     private long computeSelectTimeoutMs(List<ConnectionState> connections) {
         if (connections.isEmpty()) {
-            return 500L;
+            return 0L;
         }
         long now = System.currentTimeMillis();
         long minWait = 250L;

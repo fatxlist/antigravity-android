@@ -42,7 +42,22 @@ abs_path() {
     printf '%s/%s' "$d" "$(basename "$p")"
 }
 
-APK_ARG="${1:-}"
+APK_ARG=""
+MAP_ARG=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --map)
+            MAP_ARG="${2:-}"
+            shift 2
+            ;;
+        *)
+            if [ -z "$APK_ARG" ]; then
+                APK_ARG="$1"
+            fi
+            shift
+            ;;
+    esac
+done
 APK_REL=""
 if [ -n "$APK_ARG" ]; then
     APK_REL="$APK_ARG"
@@ -75,12 +90,20 @@ mkdir -p "$TMP_BASE"
 TMP_DIR="$(mktemp -d "$TMP_BASE/agy-profgen.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+MAP_ARGS=()
+if [ -n "$MAP_ARG" ] && [ -f "$MAP_ARG" ]; then
+    MAP_ARGS=(-m "$(abs_path "$MAP_ARG")")
+elif [ -f "$PROJECT_ROOT/build/mapping.txt" ]; then
+    MAP_ARGS=(-m "$(abs_path "$PROJECT_ROOT/build/mapping.txt")")
+fi
+
 echo "[*] Validating baseline profile rules: $HRF_ABS"
 "$PROFGEN_BIN" validate "$HRF_ABS"
 
 echo "[*] Compiling binary ART baseline profile using $PROFGEN_BIN..."
 "$PROFGEN_BIN" bin "$HRF_ABS" \
     --apk "$APK_ABS" \
+    "${MAP_ARGS[@]}" \
     -o "$OUT_PROF_ABS" \
     -om "$OUT_PROFM_ABS"
 

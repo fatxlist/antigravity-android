@@ -135,21 +135,60 @@ public final class CoreEventWatcher {
         }
     }
 
+    private static boolean containsAsciiIgnoreCase(String s, String needleLower) {
+        int nLen = needleLower.length();
+        int sLen = s.length();
+        if (nLen == 0) {
+            return true;
+        }
+        if (sLen < nLen) {
+            return false;
+        }
+        int max = sLen - nLen;
+        char first = needleLower.charAt(0);
+        for (int i = 0; i <= max; i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + 32);
+            }
+            if (c != first) {
+                continue;
+            }
+            boolean match = true;
+            for (int j = 1; j < nLen; j++) {
+                char sc = s.charAt(i + j);
+                if (sc >= 'A' && sc <= 'Z') {
+                    sc = (char) (sc + 32);
+                }
+                if (sc != needleLower.charAt(j)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Returns true only when {@code safeLine} represents a real fatal error or crash. */
     public static boolean isFatalErrorLine(String safeLine) {
         if (safeLine == null || safeLine.isEmpty()) {
             return false;
         }
-        String lower = safeLine.toLowerCase(Locale.ROOT);
-        if (lower.contains("[lse_compat]")) {
-            return lower.contains("fatal:") || lower.contains("error:");
+        if (containsAsciiIgnoreCase(safeLine, "[lse_compat]")) {
+            return containsAsciiIgnoreCase(safeLine, "fatal:")
+                    || containsAsciiIgnoreCase(safeLine, "error:");
         }
-        boolean hasSig = lower.contains("sigill") || lower.contains("sigsegv");
-        if (hasSig && (lower.contains("installing") || lower.contains("handler active"))) {
+        boolean hasSig = containsAsciiIgnoreCase(safeLine, "sigill")
+                || containsAsciiIgnoreCase(safeLine, "sigsegv");
+        if (hasSig && (containsAsciiIgnoreCase(safeLine, "installing")
+                || containsAsciiIgnoreCase(safeLine, "handler active"))) {
             return false;
         }
-        return lower.contains("panic:")
-                || lower.contains("fatal error:")
+        return containsAsciiIgnoreCase(safeLine, "panic:")
+                || containsAsciiIgnoreCase(safeLine, "fatal error:")
                 || hasSig;
     }
 
