@@ -147,8 +147,7 @@ public final class CoreEnvironment {
             env.put("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES", "4194304");
         }
         if (!env.containsKey("NODE_OPTIONS") || env.get("NODE_OPTIONS").isEmpty()) {
-            int nodeMaxMb = (totalMemBytes >= 11L * 1024L * 1024L * 1024L) ? 256
-                    : (totalMemBytes >= 7L * 1024L * 1024L * 1024L ? 128 : 64);
+            int nodeMaxMb = (totalMemBytes >= 10L * 1024L * 1024L * 1024L) ? 128 : 64;
             env.put("NODE_OPTIONS", "--max-old-space-size=" + nodeMaxMb);
         }
         if (!env.containsKey("UV_THREADPOOL_SIZE") || env.get("UV_THREADPOOL_SIZE").isEmpty()) {
@@ -198,11 +197,8 @@ public final class CoreEnvironment {
         return Math.max(224L, Math.min(384L, sliceMiB));
     }
 
-    /** Returns GOGC=75 on >=11 GiB devices (bounded by GOMEMLIMIT), 45 on >=7 GiB/unknown, else 35. */
+    /** Returns GOGC=45 on >=7 GiB/unknown devices (bounded by GOMEMLIMIT), else 35. */
     public static int computeGoGcPercent(long totalMemBytes) {
-        if (totalMemBytes >= 11L * 1024L * 1024L * 1024L) {
-            return 75;
-        }
         if (totalMemBytes <= 0L || totalMemBytes >= 7L * 1024L * 1024L * 1024L) {
             return 45;
         }
