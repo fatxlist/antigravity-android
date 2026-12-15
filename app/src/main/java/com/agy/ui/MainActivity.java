@@ -386,15 +386,13 @@ public class MainActivity extends Activity
             public void onThemeApplied(boolean dark) {
                 liveSurfaceColor = null;
                 if (rootLayout != null) {
-                    rootLayout.setBackgroundColor(dark
-                            ? themeManager.getDarkBackgroundColor()
-                            : com.agy.theme.ThemeColors.COLOR_LIGHT);
+                    rootLayout.setBackgroundColor(themeManager.getBackgroundColor(dark));
                 }
                 if (webViewHost != null) {
                     themeManager.applyToWebView(webViewHost.getWebView());
                 }
                 if (extraKeysBar != null) {
-                    extraKeysBar.applyTheme(dark);
+                    extraKeysBar.applyTheme(dark, themeManager.getM3Scheme(dark));
                 }
             }
         });
@@ -636,7 +634,8 @@ public class MainActivity extends Activity
                         ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
 
         extraKeysBar = new ExtraKeysBarView(this);
-        extraKeysBar.applyTheme(themeManager.isDark());
+        boolean initialDark = themeManager.isDark();
+        extraKeysBar.applyTheme(initialDark, themeManager.getM3Scheme(initialDark));
         extraKeysBar.setVisibility(ExtraKeysBarView.isVisiblePref(this) ? View.VISIBLE : View.GONE);
         extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
             @Override
@@ -911,7 +910,8 @@ public class MainActivity extends Activity
         dismissLocalPreview();
         try {
             boolean dark = themeManager == null || themeManager.isDark();
-            localPreviewDialog = new LocalPreviewDialog(this, url, dark);
+            localPreviewDialog = new LocalPreviewDialog(
+                    this, url, dark, themeManager != null ? themeManager.getM3Scheme(dark) : null);
             localPreviewDialog.show();
         } catch (Exception e) {
             Log.w(TAG, "failed opening LocalPreviewDialog", e);
@@ -1323,7 +1323,8 @@ public class MainActivity extends Activity
             applySurfaceColor(liveSurfaceColor.intValue());
         }
         if (extraKeysBar != null && themeManager != null) {
-            extraKeysBar.applyTheme(isCurrentSurfaceDark());
+            boolean surfDark = isCurrentSurfaceDark();
+            extraKeysBar.applyTheme(surfDark, themeManager.getM3Scheme(surfDark));
         }
         if (themeManager != null) {
             boolean dark = themeManager.isDark();
@@ -1334,8 +1335,16 @@ public class MainActivity extends Activity
         }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";
+            String paletteUpdate = "";
+            if (themeManager != null && themeManager.isM3Expressive()) {
+                paletteUpdate = "if(window.__agApplyM3Palette){window.__agApplyM3Palette("
+                        + themeManager.getM3PaletteJson() + "," + themeManager.isM3DynamicColor() + ");}";
+            }
             webViewHost.getWebView().evaluateJavascript(
-                    "window.__AG_RESOLVED_THEME__='" + resolved + "'; window.__agOnSystemThemeChanged && window.__agOnSystemThemeChanged();", null);
+                    "window.__AG_RESOLVED_THEME__='" + resolved + "';"
+                            + paletteUpdate
+                            + "window.__agOnSystemThemeChanged && window.__agOnSystemThemeChanged();",
+                    null);
         }
     }
 
@@ -1350,7 +1359,8 @@ public class MainActivity extends Activity
             webViewHost.getWebView().setBackgroundColor(color);
         }
         if (extraKeysBar != null) {
-            extraKeysBar.applyTheme(ThemeColors.isDarkColor(color));
+            boolean surfDark = ThemeColors.isDarkColor(color);
+            extraKeysBar.applyTheme(surfDark, themeManager != null ? themeManager.getM3Scheme(surfDark) : null);
         }
     }
 

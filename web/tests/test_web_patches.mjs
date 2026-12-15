@@ -538,6 +538,16 @@ function createMockDom() {
   assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black defaults on on pixel10');
   oledToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
   assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black toggle turns off');
+  const m3Toggle = document.getElementById('ag-mb-toggle-m3-expressive');
+  assert.ok(m3Toggle, 'Material 3 Expressive toggle must exist in Android Tools');
+  assert.equal(windowObj.__agMobileBridge.isM3Expressive(), false, 'Material 3 Expressive defaults off');
+  m3Toggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(windowObj.__agMobileBridge.isM3Expressive(), true, 'Material 3 Expressive toggle turns on');
+  const m3DynToggle = document.getElementById('ag-mb-toggle-m3-dynamic-color');
+  assert.ok(m3DynToggle, 'Dynamic Color toggle must exist in Android Tools');
+  assert.equal(windowObj.__agMobileBridge.isM3DynamicColor(), true, 'Dynamic Color defaults on');
+  m3DynToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
+  assert.equal(windowObj.__agMobileBridge.isM3DynamicColor(), false, 'Dynamic Color toggle turns off');
   assert.deepEqual(calls.desktop, [true]);
   assert.deepEqual(calls.extraKeys, [true]);
   assert.deepEqual(calls.sidecars, [{ tok: 'tok-secret-123', v: true }]);
@@ -3018,8 +3028,59 @@ function createMockDom() {
 
   const indexHtml = fs.readFileSync(path.join(GEN_DIR, '..', 'index.html'), 'utf8');
   const compactLinkIdx = indexHtml.indexOf('./compact_layout.css');
+  const m3LinkIdx = indexHtml.indexOf('./m3_expressive.css');
   const tailwindLinkIdx = indexHtml.indexOf('./generated/compiled_tailwind.css');
   assert.ok(compactLinkIdx !== -1 && tailwindLinkIdx !== -1 && compactLinkIdx < tailwindLinkIdx, 'compact_layout.css must precede compiled_tailwind.css in index.html');
+  assert.ok(m3LinkIdx !== -1 && m3LinkIdx > compactLinkIdx && m3LinkIdx < tailwindLinkIdx, 'm3_expressive.css must be linked between compact_layout.css and compiled_tailwind.css');
+
+  // M3 Expressive bootstrap & dynamic palette injection
+  const wM3 = createMockDom();
+  const m3Classes = new Set();
+  const m3HeadChildren = [];
+  wM3.windowObj.document.documentElement.classList = {
+    add(c) { m3Classes.add(c); },
+    remove(c) { m3Classes.delete(c); },
+    toggle(c, f) { if (f === undefined) { if (m3Classes.has(c)) m3Classes.delete(c); else m3Classes.add(c); return m3Classes.has(c); } if (f) m3Classes.add(c); else m3Classes.delete(c); return f; },
+    contains(c) { return m3Classes.has(c); }
+  };
+  wM3.windowObj.document.head = {
+    appendChild(el) { m3HeadChildren.push(el); el.parentNode = wM3.windowObj.document.head; }
+  };
+  wM3.windowObj.document.getElementById = (id) => m3HeadChildren.find((c) => c.id === id) || null;
+  wM3.windowObj.document.head.removeChild = (el) => {
+    const i = m3HeadChildren.indexOf(el);
+    if (i !== -1) m3HeadChildren.splice(i, 1);
+  };
+  const m3Ls = { ag_m3_expressive: 'true', ag_m3_dynamic_color: 'true' };
+  wM3.windowObj.localStorage = {
+    getItem: (k) => (k in m3Ls ? m3Ls[k] : null),
+    setItem: (k, v) => { m3Ls[k] = String(v); }
+  };
+  wM3.windowObj.__AG_HOST_FLAGS__ = {
+    m3Expressive: true,
+    m3DynamicColor: true,
+    m3Palette: {
+      dynamic: true,
+      light: { '--md-sys-color-primary': '#3355aa', '--md-sys-color-surface': '#fbfaff' },
+      dark: { '--md-sys-color-primary': '#b2c5ff', '--md-sys-color-surface': '#121318' }
+    }
+  };
+  const m3BridgeCalls = [];
+  wM3.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-m3';
+  wM3.windowObj.Android = {
+    setM3Expressive(tok, v) { m3BridgeCalls.push({ tok, v }); return v; }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'boot', 'theme-bootstrap.js'), 'utf8'), wM3.windowObj);
+  assert.equal(m3Classes.has('agy-m3-expressive'), true, 'theme-bootstrap must add agy-m3-expressive when enabled');
+  const dynStyle = wM3.windowObj.document.getElementById('agy-m3-dynamic-tokens');
+  assert.ok(dynStyle && dynStyle.textContent.includes('#b2c5ff') && dynStyle.textContent.includes('#3355aa'), 'dynamic palette style must be mounted at boot');
+  assert.equal(wM3.windowObj.__agApplyM3Palette(wM3.windowObj.__AG_HOST_FLAGS__.m3Palette, false), false);
+  assert.equal(wM3.windowObj.document.getElementById('agy-m3-dynamic-tokens'), null, 'disabling dynamic color must remove agy-m3-dynamic-tokens style');
+  vm.runInNewContext(webOptSrc, wM3.windowObj);
+  assert.equal(wM3.windowObj.__agIsM3Expressive(), true);
+  wM3.windowObj.__agSetM3Expressive(false);
+  assert.equal(m3Classes.has('agy-m3-expressive'), false, '__agSetM3Expressive(false) must remove class');
+  assert.equal(m3Ls.ag_m3_expressive, 'false');
   for (const lazyPatch of ['external_models.js', 'github_device_auth.js', 'project_delete_folder.js']) {
     assert.ok(!indexHtml.includes(`./generated/patches/${lazyPatch}`), `index.html must not eagerly load ${lazyPatch}`);
   }

@@ -1,0 +1,521 @@
+/* Material 3 Expressive Theme for Antigravity WebView UI
+ * Scoped strictly under html.agy-m3-expressive so the default theme is untouched when off.
+ * Uses solid opaque tonal surfaces, M3 Expressive corner scale, tactile spring press morphs,
+ * zero backdrop-filter/blur, and full compatibility with AMOLED Pure Black & Reduce Animations.
+ */
+
+html.agy-m3-expressive {
+  /* M3 Expressive Dark Palette (Indigo / Violet fallback; overridden by #agy-m3-dynamic-tokens when Dynamic Color is active) */
+  --md-sys-color-primary: #c8bfff;
+  --md-sys-color-on-primary: #2a1288;
+  --md-sys-color-primary-container: #402aa8;
+  --md-sys-color-on-primary-container: #e4dfff;
+  --md-sys-color-secondary: #c8c3dd;
+  --md-sys-color-on-secondary: #302d44;
+  --md-sys-color-secondary-container: #47435b;
+  --md-sys-color-on-secondary-container: #e4dff9;
+  --md-sys-color-tertiary: #f4b2d7;
+  --md-sys-color-on-tertiary: #4d1f3d;
+  --md-sys-color-tertiary-container: #673554;
+  --md-sys-color-on-tertiary-container: #ffd8ec;
+  --md-sys-color-surface: #131218;
+  --md-sys-color-surface-dim: #131218;
+  --md-sys-color-surface-bright: #393740;
+  --md-sys-color-surface-container-lowest: #0e0d13;
+  --md-sys-color-surface-container-low: #1b1a21;
+  --md-sys-color-surface-container: #201e26;
+  --md-sys-color-surface-container-high: #2a2831;
+  --md-sys-color-surface-container-highest: #35333c;
+  --md-sys-color-on-surface: #e5e1ec;
+  --md-sys-color-on-surface-variant: #c8c4d4;
+  --md-sys-color-outline: #918f9d;
+  --md-sys-color-outline-variant: #474651;
+  --md-sys-color-error: #ffb4ab;
+  --md-sys-color-on-error: #690005;
+  --md-sys-color-error-container: #93000a;
+  --md-sys-color-on-error-container: #ffdad6;
+  --md-sys-color-inverse-surface: #e5e1ec;
+  --md-sys-color-inverse-on-surface: #302f36;
+  --md-sys-color-inverse-primary: #5641c6;
+  --md-sys-color-success: #8bd69b;
+  --md-sys-color-warning: #f5bc6f;
+
+  /* M3 Expressive Shape Scale */
+  --md-sys-shape-corner-xs: 4px;
+  --md-sys-shape-corner-sm: 8px;
+  --md-sys-shape-corner-md: 12px;
+  --md-sys-shape-corner-lg: 16px;
+  --md-sys-shape-corner-lg-inc: 20px;
+  --md-sys-shape-corner-xl: 28px;
+  --md-sys-shape-corner-full: 9999px;
+
+  /* M3 Expressive Spring Motion */
+  --md-sys-motion-spatial-fast: 220ms cubic-bezier(0.38, 1.21, 0.22, 1);
+  --md-sys-motion-effects-fast: 150ms cubic-bezier(0.31, 0.94, 0.34, 1);
+}
+
+html.agy-m3-expressive.light {
+  /* M3 Expressive Light Palette */
+  --md-sys-color-primary: #5641c6;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #e4dfff;
+  --md-sys-color-on-primary-container: #170065;
+  --md-sys-color-secondary: #5e5b74;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #e4dff9;
+  --md-sys-color-on-secondary-container: #1b192e;
+  --md-sys-color-tertiary: #824c6d;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #ffd8ec;
+  --md-sys-color-on-tertiary-container: #350927;
+  --md-sys-color-surface: #fcf8ff;
+  --md-sys-color-surface-dim: #dcd8e4;
+  --md-sys-color-surface-bright: #fcf8ff;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f6f2fc;
+  --md-sys-color-surface-container: #f0ecf7;
+  --md-sys-color-surface-container-high: #eae6f1;
+  --md-sys-color-surface-container-highest: #e4e0ec;
+  --md-sys-color-on-surface: #1b1b21;
+  --md-sys-color-on-surface-variant: #474651;
+  --md-sys-color-outline: #777582;
+  --md-sys-color-outline-variant: #c8c4d4;
+  --md-sys-color-error: #ba1a1a;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #ffdad6;
+  --md-sys-color-on-error-container: #410002;
+  --md-sys-color-inverse-surface: #302f36;
+  --md-sys-color-inverse-on-surface: #f3effa;
+  --md-sys-color-inverse-primary: #c8bfff;
+  --md-sys-color-success: #2e6c3e;
+  --md-sys-color-warning: #8a5300;
+}
+
+/* Map upstream app & Tailwind CSS variables (!important beats inline Onyx styles from main.js) */
+html.agy-m3-expressive,
+html.agy-m3-expressive body[data-agy-theme],
+html.agy-m3-expressive .theme-standalone {
+  --bg-main: var(--md-sys-color-surface) !important;
+  --bg-card: var(--md-sys-color-surface-container) !important;
+  --background: var(--md-sys-color-surface) !important;
+  --shell: var(--md-sys-color-surface) !important;
+  --shell-canvas: var(--md-sys-color-surface) !important;
+  --sidebar: var(--md-sys-color-surface-container-low) !important;
+  --sidebar-muted: var(--md-sys-color-surface-container) !important;
+  --sidebar-secondary: var(--md-sys-color-secondary-container) !important;
+  --muted: var(--md-sys-color-surface-container) !important;
+  --muted-foreground: var(--md-sys-color-on-surface-variant) !important;
+  --placeholder: var(--md-sys-color-on-surface-variant) !important;
+  --foreground: var(--md-sys-color-on-surface) !important;
+  --text-primary: var(--md-sys-color-on-surface) !important;
+  --text-secondary: var(--md-sys-color-on-surface-variant) !important;
+  --primary: var(--md-sys-color-primary) !important;
+  --primary-foreground: var(--md-sys-color-on-primary) !important;
+  --cta: var(--md-sys-color-primary) !important;
+  --cta-foreground: var(--md-sys-color-on-primary) !important;
+  --link: var(--md-sys-color-primary) !important;
+  --accent-glow: var(--md-sys-color-primary) !important;
+  --secondary: var(--md-sys-color-secondary-container) !important;
+  --secondary-foreground: var(--md-sys-color-on-secondary-container) !important;
+  --card: var(--md-sys-color-surface-container) !important;
+  --glass: var(--md-sys-color-surface-container) !important;
+  --onyx-frame: var(--md-sys-color-surface-container-low) !important;
+  --onyx-well: var(--md-sys-color-surface-container-low) !important;
+  --onyx-raised: var(--md-sys-color-surface-container) !important;
+  --onyx-selected: var(--md-sys-color-secondary-container) !important;
+  --onyx-key: var(--md-sys-color-surface-container-highest) !important;
+  --border: var(--md-sys-color-outline-variant) !important;
+  --card-border: var(--md-sys-color-outline-variant) !important;
+  --glass-border: var(--md-sys-color-outline-variant) !important;
+  --glass-highlight: transparent !important;
+  --glass-shadow: none !important;
+  --nux-chip-shadow: none !important;
+  --error: var(--md-sys-color-error) !important;
+  --warning: var(--md-sys-color-warning) !important;
+  --success: var(--md-sys-color-success) !important;
+  --focus-ring-color: var(--md-sys-color-primary) !important;
+  --focus-ring-offset-color: var(--md-sys-color-surface) !important;
+  --nux-focus-ring: var(--md-sys-color-primary) !important;
+  --nux-radius-md: var(--md-sys-shape-corner-md) !important;
+  --nux-radius-lg: var(--md-sys-shape-corner-lg-inc) !important;
+  --nux-radius-xl: 24px !important;
+  --nux-radius-2xl: var(--md-sys-shape-corner-xl) !important;
+  --nux-composer-radius: 26px !important;
+  --nux-composer-frame-radius: 27px !important;
+  --sdk-color-canvas: var(--md-sys-color-surface) !important;
+  --sdk-background-viewport: var(--md-sys-color-surface) !important;
+  --sdk-background-base: var(--md-sys-color-surface-container-low) !important;
+  --sdk-background-primary: var(--md-sys-color-surface-container) !important;
+}
+
+/* AMOLED Pure Black compatibility: pure #000000 canvas while preserving M3 Expressive tonal cards & accents */
+html.agy-m3-expressive.agy-oled-black:not(.light),
+html.dark.agy-m3-expressive.agy-oled-black,
+html.agy-m3-expressive.agy-oled-black:not(.light) body[data-agy-theme],
+html.dark.agy-m3-expressive.agy-oled-black body[data-agy-theme] {
+  --bg-main: #000000 !important;
+  --background: #000000 !important;
+  --shell: #000000 !important;
+  --shell-canvas: #000000 !important;
+  --sidebar: #000000 !important;
+  --onyx-frame: #000000 !important;
+  --card: var(--md-sys-color-surface-container-low) !important;
+  --glass: var(--md-sys-color-surface-container-low) !important;
+  --muted: var(--md-sys-color-surface-container) !important;
+  --onyx-raised: var(--md-sys-color-surface-container) !important;
+  --sdk-color-canvas: #000000 !important;
+  --sdk-background-viewport: #000000 !important;
+  --sdk-background-base: #000000 !important;
+  --sdk-background-primary: #000000 !important;
+}
+
+html.agy-m3-expressive body,
+html.agy-m3-expressive #root,
+html.agy-m3-expressive [data-testid="mobile-layout"] {
+  background-color: var(--md-sys-color-surface) !important;
+  color: var(--md-sys-color-on-surface) !important;
+}
+
+html.agy-m3-expressive.agy-oled-black:not(.light) body,
+html.agy-m3-expressive.agy-oled-black:not(.light) #root,
+html.agy-m3-expressive.agy-oled-black:not(.light) [data-testid="mobile-layout"],
+html.dark.agy-m3-expressive.agy-oled-black body,
+html.dark.agy-m3-expressive.agy-oled-black #root,
+html.dark.agy-m3-expressive.agy-oled-black [data-testid="mobile-layout"] {
+  background-color: #000000 !important;
+}
+
+/* Disable decorative backdrop blur / glow under M3 Expressive */
+html.agy-m3-expressive .surface-glass,
+html.agy-m3-expressive .surface-composer > .surface-composer-card,
+html.agy-m3-expressive .agy-fastpick.surface-glass,
+html.agy-m3-expressive .quick-input-widget.surface-glass {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* Primary Send button & CTAs: pill resting shape morphing to md (12px) on active press */
+html.agy-m3-expressive .agy-send-button,
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button {
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  box-shadow: none !important;
+  transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
+}
+
+html.agy-m3-expressive .agy-send-button:not(:disabled),
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button:not(:disabled) {
+  background-color: var(--md-sys-color-primary) !important;
+  color: var(--md-sys-color-on-primary) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive .agy-send-button:not(:disabled):active,
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button:not(:disabled):active {
+  border-radius: var(--md-sys-shape-corner-md) !important;
+}
+
+/* Composer dock: tonal surface-container-high, 28px expressive shape, crisp focus outline */
+html.agy-m3-expressive .surface-composer,
+html.agy-m3-expressive body[data-agy-theme] .surface-composer {
+  background-color: var(--md-sys-color-surface-container-high) !important;
+  border-radius: var(--md-sys-shape-corner-xl) !important;
+  box-shadow: 0 0 0 1px var(--md-sys-color-outline-variant) !important;
+  transition: box-shadow var(--md-sys-motion-effects-fast) !important;
+}
+
+html.agy-m3-expressive .surface-composer > .surface-composer-card,
+html.agy-m3-expressive body[data-agy-theme] .surface-composer > .surface-composer-card {
+  background-color: var(--md-sys-color-surface-container-high) !important;
+  border-radius: calc(var(--md-sys-shape-corner-xl) - 1px) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive .surface-composer:focus-within,
+html.agy-m3-expressive body[data-agy-theme] .surface-composer:focus-within {
+  box-shadow: 0 0 0 2px var(--md-sys-color-primary) !important;
+}
+
+html.agy-m3-expressive .surface-composer:focus-within > .surface-composer-card,
+html.agy-m3-expressive body[data-agy-theme] .surface-composer:focus-within > .surface-composer-card {
+  box-shadow: none !important;
+}
+
+/* User message bubbles: tonal container with directional expressive tail corner */
+html.agy-m3-expressive .agy-user-bubble,
+html.agy-m3-expressive body[data-agy-theme] .agy-user-bubble {
+  background-color: var(--md-sys-color-surface-container-high) !important;
+  color: var(--md-sys-color-on-surface) !important;
+  border-radius: var(--md-sys-shape-corner-lg-inc) var(--md-sys-shape-corner-lg-inc) var(--md-sys-shape-corner-sm) var(--md-sys-shape-corner-lg-inc) !important;
+  box-shadow: none !important;
+  border: 1px solid var(--md-sys-color-outline-variant) !important;
+}
+
+html.agy-m3-expressive .agy-user-bubble.agy-user-bubble-tinted,
+html.agy-m3-expressive body[data-agy-theme] .agy-user-bubble.agy-user-bubble-tinted {
+  background-color: var(--md-sys-color-primary-container) !important;
+  color: var(--md-sys-color-on-primary-container) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Sidebar active indicator pill */
+html.agy-m3-expressive .agy-sidebar-row,
+html.agy-m3-expressive body[data-agy-theme] .agy-sidebar-row {
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
+}
+
+html.agy-m3-expressive .agy-sidebar-row:active,
+html.agy-m3-expressive body[data-agy-theme] .agy-sidebar-row:active {
+  border-radius: 14px !important;
+}
+
+html.agy-m3-expressive .agy-sidebar-row[data-selected="true"],
+html.agy-m3-expressive body[data-agy-theme] .agy-sidebar-row[data-selected="true"] {
+  background-color: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  --row-bg: var(--md-sys-color-secondary-container) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive .agy-sidebar-raised,
+html.agy-m3-expressive body[data-agy-theme] .agy-sidebar-raised {
+  background-color: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  border-radius: var(--md-sys-shape-corner-lg) !important;
+  box-shadow: none !important;
+}
+
+/* Cards, Artifact Cards, Dialogs, Bottom Sheets */
+html.agy-m3-expressive .agy-card,
+html.agy-m3-expressive .artifact-card,
+html.agy-m3-expressive .agy-callout,
+html.agy-m3-expressive body[data-agy-theme] .agy-card,
+html.agy-m3-expressive body[data-agy-theme] .artifact-card {
+  background-color: var(--md-sys-color-surface-container) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  border-radius: var(--md-sys-shape-corner-lg-inc) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive .agy-dialog:not([class*="rounded-none"]),
+html.agy-m3-expressive body[data-agy-theme] .agy-dialog:not([class*="rounded-none"]),
+html.agy-m3-expressive .agy-takeover-card {
+  background-color: var(--md-sys-color-surface-container-high) !important;
+  border-radius: var(--md-sys-shape-corner-xl) !important;
+  box-shadow: 0 0 0 1px var(--md-sys-color-outline-variant) !important;
+}
+
+html.agy-m3-expressive [data-testid="bottom-sheet"],
+html.agy-m3-expressive .aux-drawer-popup {
+  background-color: var(--md-sys-color-surface-container-low) !important;
+  border-top-left-radius: var(--md-sys-shape-corner-xl) !important;
+  border-top-right-radius: var(--md-sys-shape-corner-xl) !important;
+  box-shadow: 0 -1px 0 var(--md-sys-color-outline-variant) !important;
+}
+
+/* Segmented Toggle Groups & Switches */
+html.agy-m3-expressive [data-slot="toggle-group"],
+html.agy-m3-expressive body[data-agy-theme] [data-slot="toggle-group"] {
+  background-color: var(--md-sys-color-surface-container-highest) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive [data-slot="toggle-group"] > button[data-pressed],
+html.agy-m3-expressive body[data-agy-theme] [data-slot="toggle-group"] > button[data-pressed] {
+  background-color: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive [role="switch"][aria-checked="false"],
+html.agy-m3-expressive body[data-agy-theme] [role="switch"][aria-checked="false"] {
+  background-color: var(--md-sys-color-surface-container-highest) !important;
+  box-shadow: inset 0 0 0 1.5px var(--md-sys-color-outline) !important;
+}
+
+html.agy-m3-expressive [role="switch"][aria-checked="true"],
+html.agy-m3-expressive body[data-agy-theme] [role="switch"][aria-checked="true"] {
+  background-color: var(--md-sys-color-primary) !important;
+}
+
+html.agy-m3-expressive [role="switch"][aria-checked="true"] > span {
+  background-color: var(--md-sys-color-on-primary) !important;
+}
+
+/* First-party Android Settings & Mobile Bridge UI */
+html.agy-m3-expressive #agy-native-settings-pane,
+html.agy-m3-expressive #agy-native-settings-pane.dark,
+html.agy-m3-expressive #agy-native-settings-pane.light {
+  background: var(--md-sys-color-surface) !important;
+  color: var(--md-sys-color-on-surface) !important;
+}
+
+html.agy-m3-expressive #agy-native-settings-pane .agy-set-group {
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-lg-inc);
+  padding: 12px 14px;
+}
+
+html.agy-m3-expressive .agy-set-heading,
+html.agy-m3-expressive .ag-mb-sec-heading {
+  color: var(--md-sys-color-primary) !important;
+  opacity: 1 !important;
+  letter-spacing: 0.04em;
+}
+
+html.agy-m3-expressive .agy-set-row {
+  border-bottom-color: var(--md-sys-color-outline-variant) !important;
+}
+
+html.agy-m3-expressive .agy-pane-hdr {
+  border-bottom-color: var(--md-sys-color-outline-variant) !important;
+}
+
+html.agy-m3-expressive .agy-pane-back,
+html.agy-m3-expressive .agy-set-btn,
+html.agy-m3-expressive .ag-mb-btn-secondary {
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  background: var(--md-sys-color-surface-container-high) !important;
+  color: var(--md-sys-color-on-surface) !important;
+  transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
+}
+
+html.agy-m3-expressive .agy-pane-back:active,
+html.agy-m3-expressive .agy-set-btn:active,
+html.agy-m3-expressive .ag-mb-btn-secondary:active,
+html.agy-m3-expressive .ag-mb-btn:active {
+  border-radius: var(--md-sys-shape-corner-md) !important;
+}
+
+html.agy-m3-expressive .agy-seg {
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  background: var(--md-sys-color-surface-container-highest) !important;
+}
+
+html.agy-m3-expressive .agy-seg-btn.active {
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+}
+
+html.agy-m3-expressive .agy-sw,
+html.agy-m3-expressive .ag-mb-toggle {
+  background: var(--md-sys-color-surface-container-highest) !important;
+  border: 1.5px solid var(--md-sys-color-outline) !important;
+}
+
+html.agy-m3-expressive .agy-sw::after,
+html.agy-m3-expressive .ag-mb-toggle::after {
+  background: var(--md-sys-color-outline) !important;
+}
+
+html.agy-m3-expressive .agy-sw.on,
+html.agy-m3-expressive .ag-mb-toggle[aria-checked="true"] {
+  background: var(--md-sys-color-primary) !important;
+  border-color: var(--md-sys-color-primary) !important;
+}
+
+html.agy-m3-expressive .agy-sw.on::after,
+html.agy-m3-expressive .ag-mb-toggle[aria-checked="true"]::after {
+  background: var(--md-sys-color-on-primary) !important;
+}
+
+html.agy-m3-expressive .ag-mb-card {
+  background: var(--md-sys-color-surface-container-low) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  border-radius: var(--md-sys-shape-corner-lg-inc) !important;
+}
+
+html.agy-m3-expressive .ag-mb-row,
+html.agy-m3-expressive .ag-mb-row-col {
+  border-top-color: var(--md-sys-color-outline-variant) !important;
+}
+
+html.agy-m3-expressive .ag-mb-btn {
+  background: var(--md-sys-color-primary) !important;
+  color: var(--md-sys-color-on-primary) !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
+}
+
+html.agy-m3-expressive .ag-mb-btn[data-active="true"] {
+  background: var(--md-sys-color-error) !important;
+  color: var(--md-sys-color-on-error) !important;
+}
+
+html.agy-m3-expressive .ag-mb-chip {
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  border-color: transparent !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+}
+
+html.agy-m3-expressive .ag-mb-input,
+html.agy-m3-expressive .ag-mb-select {
+  background: var(--md-sys-color-surface-container-highest) !important;
+  color: var(--md-sys-color-on-surface) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  border-radius: var(--md-sys-shape-corner-md) !important;
+}
+
+html.agy-m3-expressive #ag-mb-drawer,
+html.agy-m3-expressive #ag-mb-path-card {
+  background: var(--md-sys-color-surface-container-high) !important;
+  color: var(--md-sys-color-on-surface) !important;
+  border-color: var(--md-sys-color-outline-variant) !important;
+  border-radius: var(--md-sys-shape-corner-xl) !important;
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.24) !important;
+}
+
+html.agy-m3-expressive #ag-mb-share-banner {
+  background: var(--md-sys-color-primary-container) !important;
+  color: var(--md-sys-color-on-primary-container) !important;
+  border-color: var(--md-sys-color-primary) !important;
+  border-radius: var(--md-sys-shape-corner-lg) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18) !important;
+}
+
+html.agy-m3-expressive #ag-mb-toast {
+  background: var(--md-sys-color-inverse-surface) !important;
+  color: var(--md-sys-color-inverse-on-surface) !important;
+  border-color: transparent !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22) !important;
+}
+
+/* Expressive Typography Hierarchy */
+html.agy-m3-expressive h1,
+html.agy-m3-expressive h2 {
+  letter-spacing: -0.02em;
+  font-weight: 600;
+}
+
+/* Reduced motion & no-animations guard: keep state clarity without spatial morphing */
+@media (prefers-reduced-motion: reduce) {
+  html.agy-m3-expressive .agy-send-button,
+  html.agy-m3-expressive .agy-sidebar-row,
+  html.agy-m3-expressive .surface-composer,
+  html.agy-m3-expressive .agy-pane-back,
+  html.agy-m3-expressive .agy-set-btn,
+  html.agy-m3-expressive .ag-mb-btn,
+  html.agy-m3-expressive .ag-mb-btn-secondary {
+    transition: none !important;
+  }
+}
+
+html.no-animations.agy-m3-expressive .agy-send-button,
+html.no-animations.agy-m3-expressive .agy-sidebar-row,
+html.no-animations.agy-m3-expressive .surface-composer,
+html.no-animations.agy-m3-expressive .agy-pane-back,
+html.no-animations.agy-m3-expressive .agy-set-btn,
+html.no-animations.agy-m3-expressive .ag-mb-btn,
+html.no-animations.agy-m3-expressive .ag-mb-btn-secondary {
+  transition: none !important;
+}

@@ -13,7 +13,7 @@ else
     TMP="$(mktemp -d "$TMP_DIR/agy-web-test.XXXXXX")"
     WEB_DIR="$TMP/web"
     mkdir -p "$WEB_DIR"
-    for item in main.js src.manifest index.html build.sh patch_main.py compact_layout.css custom_provider.css src tools tests i18n; do
+    for item in main.js compiled_tailwind.css src.manifest index.html build.sh patch_main.py compact_layout.css custom_provider.css m3_expressive.css src tools tests i18n; do
         [ -e "$ROOT/web/$item" ] && cp -a "$ROOT/web/$item" "$WEB_DIR/"
     done
     before="$(sha256sum "$WEB_DIR/main.js" | cut -d' ' -f1)"

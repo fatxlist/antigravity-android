@@ -22,7 +22,7 @@ public final class AppHtmlInjector {
     private static final Pattern LOCAL_ASSET_ATTR =
             Pattern.compile("((?:src|href)\\s*=\\s*[\"'])(\\./[^\"'?#]+\\.(?:js|css))([\"'])");
     private static final Pattern GATEWAY_REWRITE_PATTERN =
-            Pattern.compile("((?:src|href)\\s*=\\s*[\"'])\\./((?:generated/[^\"'?#]+|prism_bundle\\.js|compiled_tailwind\\.css|jetbox\\.css|compact_layout\\.css|custom_provider\\.css)(?:\\?[^\"']*)?)([\"'])");
+            Pattern.compile("((?:src|href)\\s*=\\s*[\"'])\\./((?:generated/[^\"'?#]+|prism_bundle\\.js|compiled_tailwind\\.css|jetbox\\.css|compact_layout\\.css|m3_expressive\\.css|custom_provider\\.css)(?:\\?[^\"']*)?)([\"'])");
     private static final String CSP = "default-src 'self' https: data: blob:; "
             + "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data: http://127.0.0.1:*; "
             + "style-src 'self' 'unsafe-inline' https: http://127.0.0.1:*; "
@@ -100,6 +100,13 @@ public final class AppHtmlInjector {
             hostFlags.put("desktopMode", bridge.isDesktopMode());
             hostFlags.put("extraKeys", bridge.isExtraKeysVisible());
             hostFlags.put("oledBlack", bridge.isOledBlack(tok));
+            hostFlags.put("m3Expressive", bridge.isM3Expressive(tok));
+            hostFlags.put("m3DynamicColor", bridge.isM3DynamicColor(tok));
+            try {
+                hostFlags.put("m3Palette", new JSONObject(bridge.getM3PaletteJson(tok)));
+            } catch (Exception ignored) {
+                hostFlags.put("m3Palette", new JSONObject());
+            }
             hostFlags.put("sidecarsEnabled", bridge.isSidecarsEnabled(tok));
             hostFlags.put("coreIdleStopTimeoutMs", bridge.getCoreIdleStopTimeoutMs(tok));
             hostFlags.put("voiceActive", bridge.isVoiceServiceActive(tok));

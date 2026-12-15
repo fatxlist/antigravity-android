@@ -20,6 +20,8 @@ var STORAGE_KEYS = {
   coreIdleStopTimeout: 'ag_core_idle_stop_timeout_ms',
   sidecarsEnabled: 'ag_enable_sidecars',
   oledBlack: 'ag_oled_black',
+  m3Expressive: 'ag_m3_expressive',
+  m3DynamicColor: 'ag_m3_dynamic_color',
   reduceAnimations: 'ag_reduce_animations',
   pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
@@ -195,6 +197,74 @@ function setOledBlackState(enabled) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setOledBlack failed:', e); } catch (_) {}
+  }
+  return next;
+}
+
+function getM3ExpressiveState() {
+  var stored = readStorage(STORAGE_KEYS.m3Expressive);
+  if (stored === 'true' || stored === '1') return true;
+  if (stored === 'false' || stored === '0') return false;
+  if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.m3Expressive === 'boolean') {
+    return global.__AG_HOST_FLAGS__.m3Expressive;
+  }
+  var android = getAndroid();
+  try {
+    if (android && typeof android.isM3Expressive === 'function') {
+      return !!android.isM3Expressive(getNativeToken());
+    }
+  } catch (_) {}
+  return false;
+}
+
+function setM3ExpressiveState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.m3Expressive, next ? 'true' : 'false');
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setM3Expressive === 'function') {
+      next = !!android.setM3Expressive(getNativeToken(), next);
+      writeStorage(STORAGE_KEYS.m3Expressive, next ? 'true' : 'false');
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setM3Expressive failed:', e); } catch (_) {}
+  }
+  if (typeof global.__agSetM3Expressive === 'function') {
+    global.__agSetM3Expressive(next);
+  }
+  return next;
+}
+
+function getM3DynamicColorState() {
+  var stored = readStorage(STORAGE_KEYS.m3DynamicColor);
+  if (stored === 'false' || stored === '0') return false;
+  if (stored === 'true' || stored === '1') return true;
+  if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.m3DynamicColor === 'boolean') {
+    return global.__AG_HOST_FLAGS__.m3DynamicColor;
+  }
+  var android = getAndroid();
+  try {
+    if (android && typeof android.isM3DynamicColor === 'function') {
+      return android.isM3DynamicColor(getNativeToken()) !== false;
+    }
+  } catch (_) {}
+  return true;
+}
+
+function setM3DynamicColorState(enabled) {
+  var next = !!enabled;
+  writeStorage(STORAGE_KEYS.m3DynamicColor, next ? 'true' : 'false');
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setM3DynamicColor === 'function') {
+      next = !!android.setM3DynamicColor(getNativeToken(), next);
+      writeStorage(STORAGE_KEYS.m3DynamicColor, next ? 'true' : 'false');
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setM3DynamicColor failed:', e); } catch (_) {}
+  }
+  if (typeof global.__agSetM3DynamicColor === 'function') {
+    global.__agSetM3DynamicColor(next);
   }
   return next;
 }

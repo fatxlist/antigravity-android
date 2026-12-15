@@ -31,6 +31,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import com.agy.theme.EdgeToEdge;
+import com.agy.theme.MaterialExpressivePalette;
 import com.agy.util.SensitiveDataRedactor;
 
 /**
@@ -47,15 +48,22 @@ public final class LocalPreviewDialog extends Dialog {
     private boolean destroyed = false;
 
     public LocalPreviewDialog(Activity activity, String initialUrl, boolean darkTheme) {
+        this(activity, initialUrl, darkTheme, null);
+    }
+
+    public LocalPreviewDialog(Activity activity, String initialUrl, boolean darkTheme,
+                              MaterialExpressivePalette.Scheme m3) {
         super(activity, android.R.style.Theme_DeviceDefault_NoActionBar);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        int bgColor = darkTheme ? 0xFF101010 : 0xFFFFFFFF;
-        int barBg = darkTheme ? 0xFF1A1A1A : 0xFFF4F4F5;
-        int dividerColor = darkTheme ? 0xFF2D2D2D : 0xFFE4E4E7;
-        int textColor = darkTheme ? 0xFFF4F4F5 : 0xFF18181B;
-        int subTextColor = darkTheme ? 0xFFA1A1AA : 0xFF52525B;
-        int btnBg = darkTheme ? 0xFF27272A : 0xFFE4E4E7;
+        boolean hasM3 = m3 != null;
+        int bgColor = hasM3 ? m3.surface : (darkTheme ? 0xFF101010 : 0xFFFFFFFF);
+        int barBg = hasM3 ? m3.surfaceContainer : (darkTheme ? 0xFF1A1A1A : 0xFFF4F4F5);
+        int dividerColor = hasM3 ? m3.outlineVariant : (darkTheme ? 0xFF2D2D2D : 0xFFE4E4E7);
+        int textColor = hasM3 ? m3.onSecondaryContainer : (darkTheme ? 0xFFF4F4F5 : 0xFF18181B);
+        int subTextColor = hasM3 ? m3.onSurfaceVariant : (darkTheme ? 0xFFA1A1AA : 0xFF52525B);
+        int btnBg = hasM3 ? m3.secondaryContainer : (darkTheme ? 0xFF27272A : 0xFFE4E4E7);
+        int btnRadiusDp = hasM3 ? 14 : 6;
 
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -72,11 +80,11 @@ public final class LocalPreviewDialog extends Dialog {
         root.addView(toolbar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView backBtn = makeToolbarButton(activity, "\u2190", btnBg, textColor);
+        TextView backBtn = makeToolbarButton(activity, "\u2190", btnBg, textColor, btnRadiusDp);
         backBtn.setContentDescription("Back");
         toolbar.addView(backBtn, toolbarBtnParams(activity, 0, 6));
 
-        TextView reloadBtn = makeToolbarButton(activity, "\u21BB", btnBg, textColor);
+        TextView reloadBtn = makeToolbarButton(activity, "\u21BB", btnBg, textColor, btnRadiusDp);
         reloadBtn.setContentDescription("Reload");
         toolbar.addView(reloadBtn, toolbarBtnParams(activity, 0, 8));
 
@@ -92,7 +100,7 @@ public final class LocalPreviewDialog extends Dialog {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
         toolbar.addView(urlView, urlParams);
 
-        TextView closeBtn = makeToolbarButton(activity, "\u2715", btnBg, textColor);
+        TextView closeBtn = makeToolbarButton(activity, "\u2715", btnBg, textColor, btnRadiusDp);
         closeBtn.setContentDescription("Close preview");
         toolbar.addView(closeBtn, toolbarBtnParams(activity, 8, 0));
 
@@ -319,7 +327,7 @@ public final class LocalPreviewDialog extends Dialog {
         }
     }
 
-    private static TextView makeToolbarButton(Activity activity, String label, int bgColor, int textColor) {
+    private static TextView makeToolbarButton(Activity activity, String label, int bgColor, int textColor, int radiusDp) {
         TextView tv = new TextView(activity);
         tv.setText(label);
         tv.setTextColor(textColor);
@@ -328,7 +336,7 @@ public final class LocalPreviewDialog extends Dialog {
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dp(activity, 6));
+        bg.setCornerRadius(dp(activity, radiusDp));
         bg.setColor(bgColor);
         tv.setBackground(bg);
         return tv;

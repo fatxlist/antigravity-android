@@ -31,6 +31,7 @@ public class NativeSplashDotsView extends View {
     private float entranceAlpha = 0f;
     private float pulseAlpha = 1f;
     private boolean isDark = true;
+    private Integer accentColor = null;
 
     public NativeSplashDotsView(Context context) {
         super(context);
@@ -71,10 +72,16 @@ public class NativeSplashDotsView extends View {
         invalidate();
     }
 
+    public void setAccentColor(Integer color) {
+        accentColor = color;
+        updateTint();
+        invalidate();
+    }
+
     private void updateTint() {
-        // Material neutral gray: #9AA0A6 for dark mode, #5F6368 for light mode
-        int gray = isDark ? 0xFF9AA0A6 : 0xFF5F6368;
-        logoPaint.setColorFilter(new PorterDuffColorFilter(gray, PorterDuff.Mode.SRC_IN));
+        // Material neutral gray by default, or M3 Expressive primary when enabled
+        int tint = accentColor != null ? accentColor.intValue() : (isDark ? 0xFF9AA0A6 : 0xFF5F6368);
+        logoPaint.setColorFilter(new PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN));
     }
 
     public void startAnimation() {

@@ -149,6 +149,48 @@ function buildPane(onClose) {
 
   // 1. Display & Input
   var gDisplay = makeGroup('Display & Input');
+  var m3On = false;
+  try {
+    if (mb && typeof mb.isM3Expressive === 'function') m3On = !!mb.isM3Expressive();
+    else if (typeof global.__agIsM3Expressive === 'function') m3On = !!global.__agIsM3Expressive();
+    else if (bridge && typeof bridge.isM3Expressive === 'function') m3On = !!bridge.isM3Expressive(getToken());
+  } catch (_) {}
+  gDisplay.appendChild(makeRow(
+    'Material 3 Expressive',
+    'Tonal surfaces, expressive shapes, and tactile motion.',
+    makeSwitch(m3On, function (next) {
+      if (mb && typeof mb.setM3Expressive === 'function') {
+        mb.setM3Expressive(!!next);
+      } else {
+        try {
+          if (bridge && typeof bridge.setM3Expressive === 'function') bridge.setM3Expressive(getToken(), !!next);
+        } catch (_) {}
+        if (typeof global.__agSetM3Expressive === 'function') global.__agSetM3Expressive(!!next);
+      }
+    })
+  ));
+
+  var m3DynOn = true;
+  try {
+    if (mb && typeof mb.isM3DynamicColor === 'function') m3DynOn = !!mb.isM3DynamicColor();
+    else if (typeof global.__agIsM3DynamicColor === 'function') m3DynOn = !!global.__agIsM3DynamicColor();
+    else if (bridge && typeof bridge.isM3DynamicColor === 'function') m3DynOn = bridge.isM3DynamicColor(getToken()) !== false;
+  } catch (_) {}
+  gDisplay.appendChild(makeRow(
+    'Dynamic Color (Material You)',
+    'Match wallpaper colors on Android 12+.',
+    makeSwitch(m3DynOn, function (next) {
+      if (mb && typeof mb.setM3DynamicColor === 'function') {
+        mb.setM3DynamicColor(!!next);
+      } else {
+        try {
+          if (bridge && typeof bridge.setM3DynamicColor === 'function') bridge.setM3DynamicColor(getToken(), !!next);
+        } catch (_) {}
+        if (typeof global.__agSetM3DynamicColor === 'function') global.__agSetM3DynamicColor(!!next);
+      }
+    })
+  ));
+
   var compactOn = typeof global.__agIsCompactLayout === 'function' ? global.__agIsCompactLayout() : true;
   gDisplay.appendChild(makeRow(
     'Compact Chat Layout',
