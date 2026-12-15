@@ -159,11 +159,12 @@ fi
 if [ "$FAST_BUILD" = "1" ]; then
     echo "[*] Cleaning build outputs (--fast preserves staged runtime/env caches)..."
     rm -rf "$BUILD_DIR/gen" "$BUILD_DIR/res" "$BUILD_DIR/obj" "$BUILD_DIR/dex" \
-           "$BUILD_DIR/staging/assets/web" "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
+           "$BUILD_DIR/staging/assets/web" "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk" \
+           "$BUILD_DIR/mapping.txt"
 else
     echo "[*] Cleaning build directories..."
     rm -rf "$BUILD_DIR/gen" "$BUILD_DIR/res" "$BUILD_DIR/obj" "$BUILD_DIR/dex" "$BUILD_DIR/staging" \
-           "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk"
+           "$BUILD_DIR/unaligned.apk" "$BUILD_DIR/aligned.apk" "$BUILD_DIR/mapping.txt"
 fi
 mkdir -p "$BUILD_DIR/gen" "$BUILD_DIR/res" "$BUILD_DIR/obj" "$BUILD_DIR/dex" "$BUILD_DIR/staging" "$DIST_DIR"
 
@@ -215,6 +216,31 @@ python3 "$SCRIPT_DIR/05_stage_assets.py" "$BUILD_DIR/staging"
 # Phase 06: Single-Pass Package & ZipAlign
 echo -e "\n>>> [6/8] Packaging and ZipAligning APK..."
 bash "$SCRIPT_DIR/06_package.sh" "$BUILD_DIR/aligned.apk" "$TARGET_MANIFEST" "$APP_DIR/src/main/res" "$TOOLS_DIR/android.jar" "$BUILD_DIR/staging/assets" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/res"
+
+if [ "${AGY_SKIP_PROFGEN:-0}" != "1" ]; then
+    PROFGEN_BIN=""
+    if [ -n "${PROFGEN:-}" ] && [ -x "$PROFGEN" ]; then
+        PROFGEN_BIN="$PROFGEN"
+    elif command -v profgen >/dev/null 2>&1; then
+        PROFGEN_BIN="$(command -v profgen)"
+    elif [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/profgen" ]; then
+        PROFGEN_BIN="$ANDROID_HOME/cmdline-tools/latest/bin/profgen"
+    fi
+    if [ -n "$PROFGEN_BIN" ]; then
+        if PROFGEN="$PROFGEN_BIN" bash "$TOOLS_DIR/gen_baseline_prof.sh" "$BUILD_DIR/aligned.apk" --map "$BUILD_DIR/mapping.txt"; then
+            mkdir -p "$BUILD_DIR/staging/assets/dexopt"
+            cp -f "$PROJECT_ROOT/env/baseline.prof" "$BUILD_DIR/staging/assets/dexopt/baseline.prof"
+            if [ -f "$PROJECT_ROOT/env/baseline.profm" ]; then
+                cp -f "$PROJECT_ROOT/env/baseline.profm" "$BUILD_DIR/staging/assets/dexopt/baseline.profm"
+            fi
+            bash "$SCRIPT_DIR/06_package.sh" "$BUILD_DIR/aligned.apk" "$TARGET_MANIFEST" "$APP_DIR/src/main/res" "$TOOLS_DIR/android.jar" "$BUILD_DIR/staging/assets" "$BUILD_DIR/dex/classes.dex" "$BUILD_DIR/res"
+        else
+            echo "[WARNING] profgen failed; keeping existing baseline.prof" >&2
+        fi
+    else
+        echo "[WARNING] profgen missing: shipped baseline.prof may not match this dex"
+    fi
+fi
 
 # Phase 07: Verify ZipAlign
 echo -e "\n>>> [7/8] Verifying ZipAlign..."
