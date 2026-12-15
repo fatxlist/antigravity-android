@@ -344,32 +344,41 @@ static int collect_proc_maps_iovs(
 }
 
 static int apply_madvise_to_pid(int pid, const struct iovec *iovs, size_t iov_cnt, int mode) {
-    /* Hold agy_pidfd_mu across advise_batch so cached pidfd cannot be closed by another thread. */
     pthread_mutex_lock(&agy_pidfd_mu);
-    int pidfd = agy_get_pidfd_locked(pid);
-    if (pidfd < 0) {
+    int cached = agy_get_pidfd_locked(pid);
+    if (cached < 0) {
         int err = errno ? errno : ENOSYS;
         pthread_mutex_unlock(&agy_pidfd_mu);
         return err;
+    }
+    int fd = dup(cached);
+    int dup_err = (fd < 0) ? (errno ? errno : EBADF) : 0;
+    pthread_mutex_unlock(&agy_pidfd_mu);
+    if (fd < 0) {
+        return dup_err;
     }
     int adv = (mode == 0) ? MADV_COLD : ((mode == 1 || mode == 2) ? MADV_PAGEOUT : MADV_WILLNEED);
     int adv_err = 0;
     for (size_t off_idx = 0; off_idx < iov_cnt; off_idx += AGY_BATCH_IOV_MAX) {
         size_t chunk = iov_cnt - off_idx;
         if (chunk > AGY_BATCH_IOV_MAX) chunk = AGY_BATCH_IOV_MAX;
-        adv_err = advise_batch(pidfd, &iovs[off_idx], chunk, adv);
+        adv_err = advise_batch(fd, &iovs[off_idx], chunk, adv);
         if (adv_err != 0) {
             break;
         }
     }
+    close(fd);
     if (adv_err == ESRCH || adv_err == EBADF) {
-        if (agy_pidfd_cache_fd >= 0) {
-            close(agy_pidfd_cache_fd);
-            agy_pidfd_cache_fd = -1;
+        pthread_mutex_lock(&agy_pidfd_mu);
+        if (agy_pidfd_cache_pid == pid) {
+            if (agy_pidfd_cache_fd >= 0) {
+                close(agy_pidfd_cache_fd);
+                agy_pidfd_cache_fd = -1;
+            }
+            agy_pidfd_cache_pid = -1;
         }
-        agy_pidfd_cache_pid = -1;
+        pthread_mutex_unlock(&agy_pidfd_mu);
     }
-    pthread_mutex_unlock(&agy_pidfd_mu);
     return adv_err;
 }
 
