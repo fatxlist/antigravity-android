@@ -234,6 +234,17 @@ public final class CoreEventWatcher {
         }
         appendEventLine(appContext.getFilesDir(), "agent.approval.requested", "language_server:stdout", data);
 
+        String summary = stripMarker(safeLine, new String[]{
+                "[approval:request]", "ANTIGRAVITY_APPROVAL_REQUIRED:", "ANTIGRAVITY_APPROVAL_REQUIRED",
+                "WAITING_FOR_USER:", "WAITING_FOR_USER"
+        });
+        if (summary.isEmpty()) {
+            summary = "Agent action requires your approval";
+        }
+        if (safeLine.contains("WAITING_FOR_USER") || safeLine.contains("[approval:request]")) {
+            NativeAgentStateObserver.onApprovalRequested(cascadeId, summary);
+        }
+
         if (AgentNotifications.isConversationVisible(cascadeId)) {
             return;
         }
@@ -245,14 +256,6 @@ public final class CoreEventWatcher {
             return;
         }
         lastApprovalId = requestId;
-
-        String summary = stripMarker(safeLine, new String[]{
-                "[approval:request]", "ANTIGRAVITY_APPROVAL_REQUIRED:", "ANTIGRAVITY_APPROVAL_REQUIRED",
-                "WAITING_FOR_USER:", "WAITING_FOR_USER"
-        });
-        if (summary.isEmpty()) {
-            summary = "Agent action requires your approval";
-        }
 
         int notifId = 4200 + Math.abs(requestId.hashCode() % 500);
         try {

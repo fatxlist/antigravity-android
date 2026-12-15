@@ -71,10 +71,12 @@ public final class NativeAgentStateObserver {
     private static final class Watch {
         final String id;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AgentProgressSnapshot snapshot;
         volatile NativeAgentStreamClient client;
 
         Watch(String id) {
             this.id = id;
+            this.snapshot = new AgentProgressSnapshot(id);
         }
 
         void cancel() {
@@ -207,6 +209,30 @@ public final class NativeAgentStateObserver {
             observer.watch(id);
         } else if (status == AgentTaskTracker.IDLE && fullyIdle) {
             observer.unwatch(id);
+        }
+    }
+
+    /** Marks an active watched conversation as waiting for user approval from CoreEventWatcher. */
+    public static void onApprovalRequested(String cascadeId, String summary) {
+        NativeAgentStateObserver observer = instance;
+        if (observer == null || observer.stopped) {
+            return;
+        }
+        Watch target = null;
+        synchronized (observer) {
+            if (observer.stopped || observer.watches.isEmpty()) {
+                return;
+            }
+            if (cascadeId != null && !cascadeId.trim().isEmpty()) {
+                target = observer.watches.get(cascadeId.trim());
+            } else if (observer.watches.size() == 1) {
+                target = observer.watches.values().iterator().next();
+            }
+        }
+        if (target != null && !target.cancelled.get()) {
+            AgentProgressSnapshot.View view = target.snapshot.markWaitingApproval(
+                    true, summary, System.currentTimeMillis());
+            observer.notifications.observeNative(target.id, AgentTaskTracker.BUSY, false, view);
         }
     }
 
@@ -401,22 +427,28 @@ public final class NativeAgentStateObserver {
                 watch.client = client;
                 client.subscribe(watch.id, new NativeAgentStreamClient.Listener() {
                     @Override
-                    public boolean onState(int status, boolean fullyIdle) {
+                    public boolean onUpdate(NativeAgentStreamClient.ParsedUpdate parsed) {
                         gotStatus.set(true);
                         retries[0] = 0;
                         if (stopped || watch.cancelled.get()) {
                             return false;
                         }
-                        if (status == AgentTaskTracker.RUNNING || status == AgentTaskTracker.BUSY) {
+                        int status = parsed.status;
+                        boolean fullyIdle = parsed.fullyIdle;
+                        AgentProgressSnapshot.View view = watch.snapshot.applyUpdate(
+                                parsed, System.currentTimeMillis());
+                        if (status == AgentTaskTracker.RUNNING || status == AgentTaskTracker.BUSY
+                                || (status == 0 && sawRunning[0])) {
                             sawRunning[0] = true;
-                            notifications.observeNative(watch.id, status, false, "");
+                            int activeStatus = status != 0 ? status : AgentTaskTracker.RUNNING;
+                            notifications.observeNative(watch.id, activeStatus, false, view);
                             return true;
                         }
                         if (status == AgentTaskTracker.IDLE && fullyIdle) {
                             recentNativeFinish.put(watch.id, System.currentTimeMillis());
                             setNativeFinished(watch.id, true);
                             if (sawRunning[0]) {
-                                notifications.observeNative(watch.id, status, true, "");
+                                notifications.observeNative(watch.id, status, true, view);
                             }
                             unwatch(watch.id);
                             return false;

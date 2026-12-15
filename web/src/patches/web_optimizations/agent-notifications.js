@@ -5,16 +5,27 @@
  */
 var agKnownRunning = typeof Set === 'function' ? new Set() : null;
 var agSentTitles = typeof Map === 'function' ? new Map() : null;
+var agKnownTitles = typeof Map === 'function' ? new Map() : null;
 var agPendingTitles = [];
 var agTitleFlushTimer = 0;
 var MAX_NATIVE_TITLES = 64;
 var agLastVisibleId = '';
 
+function cacheKnownTitle(id, clean) {
+  if (!agKnownTitles || !id || !clean) return;
+  agKnownTitles.delete(id);
+  agKnownTitles.set(id, clean);
+  if (agKnownTitles.size > 128) {
+    agKnownTitles.delete(agKnownTitles.keys().next().value);
+  }
+}
+
 function sendTitleIfChanged(bridge, tok, id, summary) {
-  if (!bridge || !tok || typeof bridge.onConversationSummary !== 'function') return;
   if (typeof id !== 'string' || !id || typeof summary !== 'string') return;
   var clean = summary.replace(/\s+/g, ' ').trim();
   if (!clean) return;
+  cacheKnownTitle(id, clean);
+  if (!bridge || !tok || typeof bridge.onConversationSummary !== 'function') return;
   if (agSentTitles) {
     if (agSentTitles.get(id) === clean) return;
     agSentTitles.delete(id);
@@ -24,6 +35,41 @@ function sendTitleIfChanged(bridge, tok, id, summary) {
     }
   }
   bridge.onConversationSummary(String(tok), id, clean);
+}
+
+function flushTitleForConversation(bridge, tok, id) {
+  if (!bridge || !tok || typeof id !== 'string' || !id) return;
+  for (var i = agPendingTitles.length - 1; i >= 0; i--) {
+    if (agPendingTitles[i][0] === id) {
+      var item = agPendingTitles.splice(i, 1)[0];
+      sendTitleIfChanged(bridge, tok, id, item[1]);
+      return;
+    }
+  }
+  if (agKnownTitles && agKnownTitles.has(id)) {
+    sendTitleIfChanged(bridge, tok, id, agKnownTitles.get(id));
+  }
+}
+
+function flushAllPendingTitles() {
+  if (agTitleFlushTimer && typeof global.clearTimeout === 'function') {
+    try { global.clearTimeout(agTitleFlushTimer); } catch (_) {}
+  }
+  agTitleFlushTimer = 0;
+  try {
+    var bridge = global.Android;
+    var tok = global.__AG_NATIVE_BRIDGE_TOKEN__;
+    if (!bridge || !tok || typeof bridge.onConversationSummary !== 'function') {
+      agPendingTitles.length = 0;
+      return;
+    }
+    var pending = agPendingTitles.splice(0, agPendingTitles.length);
+    for (var i = 0; i < pending.length; i++) {
+      sendTitleIfChanged(bridge, tok, pending[i][0], pending[i][1]);
+    }
+  } catch (_) {
+    agPendingTitles.length = 0;
+  }
 }
 
 function flushPendingTitles() {
@@ -51,6 +97,7 @@ function queueBackgroundTitle(id, summary) {
   if (typeof id !== 'string' || !id || typeof summary !== 'string') return;
   var clean = summary.replace(/\s+/g, ' ').trim();
   if (!clean) return;
+  cacheKnownTitle(id, clean);
   if (agSentTitles && agSentTitles.get(id) === clean) return;
   if (agPendingTitles.length >= MAX_NATIVE_TITLES) {
     agPendingTitles.shift();
@@ -93,14 +140,37 @@ function reportVisibleConversation() {
     if (activeId !== agLastVisibleId) {
       agLastVisibleId = activeId;
       bridge.setVisibleConversation(String(tok), activeId);
+      if (activeId) {
+        flushTitleForConversation(bridge, tok, activeId);
+      }
     }
   } catch (_) {}
+}
+
+function flushBeforeBackground() {
+  reportVisibleConversation();
+  flushAllPendingTitles();
 }
 
 if (global.addEventListener) {
   global.addEventListener('hashchange', reportVisibleConversation);
   global.addEventListener('popstate', reportVisibleConversation);
   global.addEventListener('agy:host-resume', reportVisibleConversation);
+  global.addEventListener('pagehide', flushBeforeBackground);
+  global.addEventListener('agy:memory-trim', function (ev) {
+    if (!ev || !ev.detail || ev.detail.reason === 'bg') {
+      flushBeforeBackground();
+    }
+  });
+}
+if (doc && doc.addEventListener) {
+  doc.addEventListener('visibilitychange', function () {
+    if (doc.hidden || doc.visibilityState === 'hidden') {
+      flushBeforeBackground();
+    } else {
+      reportVisibleConversation();
+    }
+  });
 }
 if (global.history && !global.history.__agVisibleHooked) {
   global.history.__agVisibleHooked = true;
@@ -126,9 +196,14 @@ global.__AGY_NOTIFY_SUMMARIES__ = function (updates) {
       var id = pair && pair[0];
       var item = pair && pair[1];
       if (typeof id !== 'string' || !item) continue;
-      var isRunning = item.notFullyIdle === true || item.isRunning === true || item.status === 'CASCADE_RUN_STATUS_RUNNING';
+      var isRunning = item.notFullyIdle === true
+        || item.isRunning === true
+        || item.status === 'CASCADE_RUN_STATUS_RUNNING'
+        || item.status === 'CASCADE_RUN_STATUS_BUSY'
+        || item.status === 2
+        || item.status === 4;
       var wasRunning = !!(agKnownRunning && agKnownRunning.has(id));
-      if (isRunning || wasRunning) {
+      if (isRunning || wasRunning || (agLastVisibleId && id === agLastVisibleId)) {
         if (typeof item.summary === 'string') {
           sendTitleIfChanged(bridge, tok, id, item.summary);
         }
@@ -160,10 +235,21 @@ global.__AGY_NOTIFY_AGENT_STATE__ = function (state) {
       : (rawStatus === 'CASCADE_RUN_STATUS_RUNNING' || rawStatus === 2 ? 2
       : (rawStatus === 'CASCADE_RUN_STATUS_BUSY' || rawStatus === 4 ? 4 : 0));
     if (status !== 1 && status !== 2 && status !== 4) return;
+    var inlineSummary = (typeof state.summary === 'string' && state.summary)
+      || (typeof state.title === 'string' && state.title)
+      || (state.trajectorySlice && state.trajectorySlice.metadata && state.trajectorySlice.metadata.summary)
+      || (state.mainTrajectoryUpdate && state.mainTrajectoryUpdate.metadata && state.mainTrajectoryUpdate.metadata.summary)
+      || '';
+    if (inlineSummary && bridge && tok) {
+      sendTitleIfChanged(bridge, tok, state.conversationId, inlineSummary);
+    }
     if (status === 2 || status === 4) {
       if (agKnownRunning) agKnownRunning.add(state.conversationId);
       if (typeof global.__agMarkActiveTrajectory === 'function') {
         global.__agMarkActiveTrajectory(state.conversationId);
+      }
+      if (bridge && tok) {
+        flushTitleForConversation(bridge, tok, state.conversationId);
       }
       if (agLastVisibleId !== state.conversationId) {
         agLastVisibleId = state.conversationId;

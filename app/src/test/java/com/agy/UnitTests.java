@@ -13,6 +13,7 @@ public final class UnitTests {
         SecurityAndStorageTests.runAll();
         CoreRuntimeTests.runAll();
         CoreLifecycleTests.runAll();
+        IslandIntegrationTests.runAll();
         System.out.println("[OK] Java unit tests passed (" + TestSupport.passed() + " checks).");
     }
 }
