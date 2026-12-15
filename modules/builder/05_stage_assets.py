@@ -141,8 +141,12 @@ def web_generated_needs_rebuild(web_src):
         os.path.join(gen_dir, "vendor", "katex.js"),
         os.path.join(gen_dir, "bridge.core.js"),
         os.path.join(gen_dir, "compiled_tailwind.css"),
+        os.path.join(gen_dir, "css", "base.css"),
+        os.path.join(gen_dir, "css", "deferred.css"),
         os.path.join(gen_dir, "patches", "web_optimizations.js"),
         os.path.join(gen_dir, "patches", "mobile_bridge.js"),
+        os.path.join(gen_dir, "routes", "settings.js"),
+        os.path.join(gen_dir, "routes", "account.js"),
     )
     mtimes = []
     for out_path in required_outputs:
@@ -240,6 +244,16 @@ def stage_assets(staging_dir, fast_build=False):
         print(f"[*] Staging plugins from {plugins_src} -> {plugins_dst}...")
         shutil.copytree(plugins_src, plugins_dst, ignore=_PLUGINS_IGNORE)
         print(f"[OK] Staged plugins assets.")
+
+    baseline_prof = os.path.join(PROJECT_ROOT, "env", "baseline.prof")
+    if os.path.isfile(baseline_prof):
+        dexopt_dst = os.path.join(assets_dir, "dexopt")
+        os.makedirs(dexopt_dst, exist_ok=True)
+        shutil.copy2(baseline_prof, os.path.join(dexopt_dst, "baseline.prof"))
+        prof_m = os.path.join(PROJECT_ROOT, "env", "baseline.profm")
+        if os.path.isfile(prof_m):
+            shutil.copy2(prof_m, os.path.join(dexopt_dst, "baseline.profm"))
+        print(f"[OK] Staged ART baseline profile -> {dexopt_dst}")
 
     print(f"[OK] Staged all assets into {assets_dir}")
     return assets_dir

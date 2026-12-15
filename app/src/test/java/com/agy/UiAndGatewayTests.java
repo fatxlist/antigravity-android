@@ -60,6 +60,7 @@ final class UiAndGatewayTests {
         testLocalAssetServerCache();
         testTier1ForkPortAdditions();
         testResourceOptimizations();
+        testGatewayNioHelpers();
     }
 
     private static void testGatewayAuth() {
@@ -703,5 +704,40 @@ final class UiAndGatewayTests {
         check("LocalAssetServer bounded cache constants",
                 LocalAssetServer.MAX_CACHED_FILE_BYTES == 256 * 1024
                         && LocalAssetServer.MAX_CACHE_TOTAL_BYTES == 3L * 1024L * 1024L);
+    }
+
+    private static void testGatewayNioHelpers() throws Exception {
+        SystemGatewayServer.RequestLine rl = SystemGatewayServer.parseRequestLine("post /gateway?a=1 HTTP/1.1");
+        check("parseRequestLine parses method/path/version",
+                rl != null && "POST".equals(rl.method)
+                        && "/gateway?a=1".equals(rl.path)
+                        && "HTTP/1.1".equals(rl.version));
+        check("parseRequestLine rejects empty", SystemGatewayServer.parseRequestLine("") == null);
+        check("parseRequestLine rejects missing path", SystemGatewayServer.parseRequestLine("GET ") == null);
+
+        Map<String, String> hdrs = SystemGatewayServer.parseHeaders(Arrays.asList(
+                "Host: 127.0.0.1:45160",
+                "X-Agy-Gateway-Token: abc123",
+                "Connection: keep-alive"));
+        checkEquals("parseHeaders lowercases keys", "abc123", hdrs.get("x-agy-gateway-token"));
+        check("isKeepAlive true for HTTP/1.1", SystemGatewayServer.isKeepAlive("HTTP/1.1", Collections.<String, String>emptyMap()));
+        check("isKeepAlive false on HTTP/1.1 Connection: close",
+                !SystemGatewayServer.isKeepAlive("HTTP/1.1", Collections.singletonMap("connection", "close")));
+        check("isKeepAlive false for HTTP/1.0 default",
+                !SystemGatewayServer.isKeepAlive("HTTP/1.0", Collections.<String, String>emptyMap()));
+        check("isKeepAlive true for HTTP/1.0 Connection: keep-alive",
+                SystemGatewayServer.isKeepAlive("HTTP/1.0", Collections.singletonMap("connection", "Keep-Alive")));
+
+        List<String> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i < 65; i++) {
+            tooMany.add("X-H-" + i + ": v");
+        }
+        boolean threw = false;
+        try {
+            SystemGatewayServer.parseHeaders(tooMany);
+        } catch (java.io.IOException expected) {
+            threw = true;
+        }
+        check("parseHeaders rejects >64 headers", threw);
     }
 }

@@ -11,6 +11,28 @@ var global = window;
 if (global.__AG_WEB_OPTIMIZATIONS__) return;
 global.__AG_WEB_OPTIMIZATIONS__ = true;
 
+function installVisibilityAwareIntervals() {
+  if (global.__agPauseHiddenIntervals || typeof global.setInterval !== 'function') return;
+  global.__agPauseHiddenIntervals = true;
+  var origSetInterval = global.setInterval;
+  global.setInterval = function (fn, ms) {
+    if (typeof fn !== 'function') return origSetInterval.apply(global, arguments);
+    var extra = Array.prototype.slice.call(arguments, 2);
+    return origSetInterval(function () {
+      var d = global.document;
+      if (d && d.hidden) return;
+      try {
+        return fn.apply(this, extra.length ? extra : arguments);
+      } catch (err) {
+        if (typeof global.setTimeout === 'function') {
+          global.setTimeout(function () { throw err; }, 0);
+        }
+      }
+    }, ms);
+  };
+}
+installVisibilityAwareIntervals();
+
 global.BASE_UI_ANIMATIONS_DISABLED = true;
 
 var doc = global.document;
@@ -380,16 +402,23 @@ function installFocusGuard(win, documentRef) {
 
     var INPUT_SELECTOR = '[data-lexical-editor="true"], [contenteditable="true"], textarea, input';
 
+    var lastTapTarget = null;
+    var lastTapAt = 0;
     var recordTap = function (ev) {
       if (ev && ev.target && !ev.__agTouchSynthetic) {
+        var now = Date.now();
+        var tgt = ev.target;
+        if (tgt === lastTapTarget && (now - lastTapAt) < 40) return;
+        lastTapTarget = tgt;
+        lastTapAt = now;
         hasAnyUserTap = true;
-        var el = ev.target.closest ? ev.target : ev.target.parentElement;
+        var el = tgt.closest ? tgt : tgt.parentElement;
         if (el && el.closest && el.closest(INPUT_SELECTOR)) {
           suppressComposerUntil = 0;
         } else if (el && el.closest) {
           var popup = el.closest(POPUP_SELECTOR);
           if (popup) {
-            lastPopupTapTime = Date.now();
+            lastPopupTapTime = now;
             lastPopupElement = popup;
             return;
           }
@@ -589,6 +618,18 @@ function installStyles(documentRef) {
       'pre, .code-block, .md-table-scroll {',
       '  contain: layout paint style;',
       '  overscroll-behavior-x: contain;',
+      '}',
+      '[data-turn-content]:not(:nth-last-child(-n+2)) {',
+      '  content-visibility: auto;',
+      '  contain-intrinsic-size: auto 220px;',
+      '}',
+      '[data-testid="autoscroll-viewport"] pre, [data-testid="autoscroll-viewport"] .md-table-scroll, .md-table-scroll, table {',
+      '  content-visibility: auto;',
+      '  contain-intrinsic-size: auto 120px;',
+      '}',
+      '[data-agy-long-chat="1"] [data-turn-content] {',
+      '  content-visibility: auto;',
+      '  contain-intrinsic-size: auto 220px;',
       '}',
       '.transition-\\[height\\], .transition-\\[width\\],',
       '[style*="transition: width 500ms"], [style*="transition: padding-left 500ms"], [style*="transition: padding-right 500ms"] {',
@@ -867,12 +908,54 @@ installFocusGuard(global, doc);
 installStyles(doc);
 installMediaErrorFallback(doc);
 
-(function installScrollLtpoBridge(win, documentRef) {
+function installLongChatDensity(documentRef) {
+  try {
+    if (!documentRef || documentRef.__agLongChatDensityInstalled) return;
+    documentRef.__agLongChatDensityInstalled = true;
+    var LONG_CHAT_THRESHOLD = 80;
+    var scheduled = false;
+    function syncLongChatClass() {
+      scheduled = false;
+      try {
+        var root = documentRef.documentElement;
+        if (!root || typeof documentRef.querySelectorAll !== 'function') return;
+        var count = documentRef.querySelectorAll(
+          '[data-testid="autoscroll-viewport"] [data-turn-content], [data-testid="autoscroll-viewport"] [role="article"]'
+        ).length;
+        if (count > LONG_CHAT_THRESHOLD) {
+          if (typeof root.setAttribute === 'function') root.setAttribute('data-agy-long-chat', '1');
+        } else if (typeof root.hasAttribute === 'function' && root.hasAttribute('data-agy-long-chat')) {
+          root.removeAttribute('data-agy-long-chat');
+        }
+      } catch (_) {}
+    }
+    function scheduleSync() {
+      if (scheduled) return;
+      scheduled = true;
+      if (typeof global.setTimeout === 'function') {
+        global.setTimeout(syncLongChatClass, 200);
+      } else {
+        syncLongChatClass();
+      }
+    }
+    syncLongChatClass();
+    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
+      global.__AG_DOM_HUB__.subscribe(scheduleSync, { structuralOnly: true });
+    } else if (typeof global.MutationObserver === 'function' && (documentRef.body || documentRef.documentElement)) {
+      var obs = new global.MutationObserver(scheduleSync);
+      obs.observe(documentRef.body || documentRef.documentElement, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+}
+installLongChatDensity(doc);
+
+function installScrollLtpoBridge(win, documentRef) {
   try {
     if (win.__agScrollLtpoInstalled || !documentRef || typeof documentRef.addEventListener !== 'function') return;
     win.__agScrollLtpoInstalled = true;
     var active = false;
     var timer = 0;
+    var lastScrollAt = 0;
     function notifyHost(next) {
       if (active === next) return;
       active = next;
@@ -884,9 +967,12 @@ installMediaErrorFallback(doc);
       } catch (_) {}
     }
     function armScroll() {
+      lastScrollAt = Date.now();
       notifyHost(true);
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(function () {
+      if (timer) return;
+      timer = setTimeout(function tick() {
+        var rem = 180 - (Date.now() - lastScrollAt);
+        if (rem > 0) { timer = setTimeout(tick, rem); return; }
         timer = 0;
         notifyHost(false);
       }, 180);
@@ -898,13 +984,30 @@ installMediaErrorFallback(doc);
       }
     }, { capture: true, passive: true });
     documentRef.addEventListener('scrollend', function () {
+      lastScrollAt = 0;
       if (timer) { clearTimeout(timer); timer = 0; }
       notifyHost(false);
     }, { capture: true, passive: true });
   } catch (_) {}
-})(global, doc);
+}
+installScrollLtpoBridge(global, doc);
 
 global.__agWebOptimizations = {
   installed: true,
-  version: '3.3.0'
+  version: '3.5.0'
 };
+
+function installMemoryTrimHandler(win) {
+  try {
+    if (!win || win.__agMemoryTrimHooked || typeof win.addEventListener !== 'function') return;
+    win.__agMemoryTrimHooked = true;
+    win.addEventListener('agy:memory-trim', function () {
+      try { if (pendingResizeObservers && typeof pendingResizeObservers.clear === 'function') pendingResizeObservers.clear(); } catch (_) {}
+      try { if (typeof agSentTitles !== 'undefined' && agSentTitles && typeof agSentTitles.clear === 'function') agSentTitles.clear(); } catch (_) {}
+      try { if (win.__agLastNotifiedAgentState && typeof win.__agLastNotifiedAgentState.clear === 'function') win.__agLastNotifiedAgentState.clear(); } catch (_) {}
+      try { if (typeof agVerifiedEffective !== 'undefined' && agVerifiedEffective && typeof agVerifiedEffective.clear === 'function') agVerifiedEffective.clear(); } catch (_) {}
+      try { if (typeof agVerifiedStatus !== 'undefined' && agVerifiedStatus && typeof agVerifiedStatus.clear === 'function') agVerifiedStatus.clear(); } catch (_) {}
+    });
+  } catch (_) {}
+}
+installMemoryTrimHandler(global);

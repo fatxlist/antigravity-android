@@ -90,7 +90,11 @@ pub fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
-pub fn redact_secrets(text: &str, extra: &[&str]) -> String {
+pub fn redact_secrets_cow<'a>(text: &'a str, extra: &[&str]) -> std::borrow::Cow<'a, str> {
+    let has_extra = extra.iter().any(|s| !s.is_empty());
+    if !has_extra && !text.contains("ghp_") && !text.contains("github_pat_") {
+        return std::borrow::Cow::Borrowed(text);
+    }
     let mut s = text.to_string();
     for sec in extra {
         if !sec.is_empty() {
@@ -107,11 +111,15 @@ pub fn redact_secrets(text: &str, extra: &[&str]) -> String {
             s.replace_range(idx..end, "[REDACTED]");
         }
     }
-    s
+    std::borrow::Cow::Owned(s)
+}
+
+pub fn redact_secrets(text: &str, extra: &[&str]) -> String {
+    redact_secrets_cow(text, extra).into_owned()
 }
 
 pub fn log_line(paths: &DaemonPaths, msg: &str) {
-    let safe = redact_secrets(msg, &[]);
+    let safe = redact_secrets_cow(msg, &[]);
     let ts = format_utc_timestamp(now_secs() as u64);
     let formatted = format!("[{ts}] {safe}");
     let daemonized = DAEMONIZED.load(Ordering::Relaxed);

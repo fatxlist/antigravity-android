@@ -1,5 +1,5 @@
--dontobfuscate
--optimizationpasses 2
+-repackageclasses 'o'
+-optimizationpasses 4
 -allowaccessmodification
 
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
@@ -33,6 +33,7 @@
 -keep class com.agy.theme.ImeInsetsAnimator$* { *; }
 -keep class com.agy.core.CoreIpc { *; }
 -keep class com.agy.core.CoreProcessSupervisor { *; }
+-keep class com.agy.core.NativeProcessBridge { *; }
 -keep class com.agy.core.CoreEnvironment { *; }
 -keep class com.agy.gateway.handlers.WebBrowserAutomationHandler { *; }
 

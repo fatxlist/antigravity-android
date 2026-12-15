@@ -217,7 +217,13 @@ function wrapStreamingFetch(origFetch, url, opts) {
   var MAX_SNIFF_FRAME_BYTES = 512 * 1024;
   var sniffDisabled = !shouldSniffStream(streamUrlStr);
   var isAgentStateStream = streamUrlStr.indexOf('StreamAgentStateUpdates') !== -1;
-  var textDecoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+  var textDecoder = null;
+  function getDecoder() {
+    if (!textDecoder && typeof TextDecoder !== 'undefined') {
+      textDecoder = new TextDecoder('utf-8');
+    }
+    return textDecoder;
+  }
   var entry = {
     openedAt: Date.now(),
     close: closeOnResume
@@ -279,9 +285,14 @@ function wrapStreamingFetch(origFetch, url, opts) {
         if (!isEndOrTrailer && isAgentStateStream && global.__AG_DIRECT_AGENT_STATE__ === true) {
           // main.js already decodes StreamAgentStateUpdates and forwards via __AGY_NOTIFY_AGENT_STATE__.
         } else {
+          var dec = getDecoder();
+          if (!dec) {
+            disableSniffing();
+            return;
+          }
           var slice = buf.subarray(5, 5 + len);
           if ((b0 & 0x80) !== 0) {
-            var trailerText = textDecoder.decode(slice);
+            var trailerText = dec.decode(slice);
             if (/grpc-status:\s*8(?:\r|\n|$)/i.test(trailerText) && typeof global.__agQuotaDetected === 'function') {
               var gm = trailerText.match(/grpc-message:\s*([^\r\n]+)/i);
               var qmsg = gm ? gm[1].trim() : 'Quota exceeded';
@@ -289,7 +300,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
               global.__agQuotaDetected({ code: 'resource_exhausted', message: qmsg || 'Quota exceeded' });
             }
           } else if (slice[0] === 123) {
-            var jsonStr = textDecoder.decode(slice);
+            var jsonStr = dec.decode(slice);
             dispatchSniffedJson(jsonStr, (b0 & 0x02) !== 0);
           }
         }
@@ -307,7 +318,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
   }
 
   function sniffConnectChunk(chunk) {
-    if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
+    if (sniffDisabled || !chunk || !chunk.byteLength || typeof TextDecoder === 'undefined') return;
     try {
       if (sniffLen + chunk.byteLength > MAX_SNIFF_FRAME_BYTES * 2) {
         disableSniffing();
@@ -335,7 +346,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
   }
 
   function enqueueSniffChunk(chunk) {
-    if (sniffDisabled || !chunk || !chunk.byteLength || !textDecoder) return;
+    if (sniffDisabled || !chunk || !chunk.byteLength || typeof TextDecoder === 'undefined') return;
     if (isAgentStateStream && global.__AG_DIRECT_AGENT_STATE__ === true) return;
     pendingSniffQueue.push(chunk);
     if (!sniffTimer) {

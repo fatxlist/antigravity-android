@@ -33,6 +33,9 @@ public final class CoreServerService extends Service {
 
     private static final String TAG = "CoreServer";
 
+    private static final java.util.regex.Pattern UUID_RE = java.util.regex.Pattern
+            .compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})");
+
     private RuntimeManager runtime;
     private WakeLockHolder wakeLock;
     private OpenUrlWatcher openUrlWatcher;
@@ -840,9 +843,7 @@ public final class CoreServerService extends Service {
                 || joined.contains("error") || joined.contains("failed")
                 || joined.contains("quota");
         if (!actionable) {
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
-                    .matcher(safeTag);
+            java.util.regex.Matcher m = UUID_RE.matcher(safeTag);
             String convId = m.find() ? m.group(1) : "";
             if (!AgentNotifications.tryClaimCompletionSlot(convId, System.currentTimeMillis())) {
                 return;

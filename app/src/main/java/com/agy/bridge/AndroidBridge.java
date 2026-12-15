@@ -27,7 +27,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
-import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.concurrent.ExecutorService;
@@ -51,6 +51,7 @@ public final class AndroidBridge {
     private final EngineBridge engine;
     private final EngineConfigJson config;
     private final String blobBridgeToken = createBlobBridgeToken();
+    private final byte[] blobBridgeTokenBytes = blobBridgeToken.getBytes(StandardCharsets.UTF_8);
     private final Object notifyLock = new Object();
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
@@ -1009,9 +1010,8 @@ public final class AndroidBridge {
             return false;
         }
         try {
-            byte[] expected = blobBridgeToken.getBytes(Charset.forName("UTF-8"));
-            byte[] actual = candidate.getBytes(Charset.forName("UTF-8"));
-            return MessageDigest.isEqual(expected, actual);
+            byte[] actual = candidate.getBytes(StandardCharsets.UTF_8);
+            return MessageDigest.isEqual(blobBridgeTokenBytes, actual);
         } catch (Exception ignored) {
             return false;
         }

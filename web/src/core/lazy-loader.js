@@ -11,6 +11,13 @@
   var inflight = Object.create(null);
   var loaded = Object.create(null);
   var readyCallbacks = Object.create(null);
+  var routePromises = Object.create(null);
+  var ROUTES = {
+    settings: ['patches/android_settings.js', 'patches/custom_provider.js', 'patches/external_models.js'],
+    github: ['patches/github_device_auth.js'],
+    workspace: ['patches/project_delete_folder.js'],
+    account: ['patches/account_switcher.js']
+  };
 
   function buildUrl(relPath) {
     var clean = String(relPath || '').replace(/^\.?\//, '');
@@ -149,9 +156,29 @@
     }, function () {});
   }
 
+  function loadRoute(routeName) {
+    var list = ROUTES[routeName];
+    if (!list) return Promise.resolve();
+    if (routePromises[routeName]) return routePromises[routeName];
+    var p = Promise.all([load('routes/' + routeName + '.js')].concat(list.map(function (rel) {
+      return load(rel).catch(function () {});
+    }))).catch(function () {});
+    routePromises[routeName] = p;
+    return p;
+  }
+
+  function whenRoute(routeName, cb) {
+    if (typeof cb !== 'function') return;
+    loadRoute(routeName).then(function () {
+      try { cb(); } catch (_) {}
+    }, function () {});
+  }
+
   var lazy = {
     load: load,
     loadAsset: loadAsset,
+    loadRoute: loadRoute,
+    whenRoute: whenRoute,
     ensurePrism: ensurePrism,
     isLoaded: isLoaded,
     whenReady: whenReady,
@@ -213,62 +240,136 @@
     github: true,
     deleteFolder: true,
     androidSettings: true,
-    customProvider: true
+    customProvider: true,
+    account: true
   };
 
   function allTriggered() {
     return !pendingTriggers.github && !pendingTriggers.deleteFolder &&
-      !pendingTriggers.androidSettings && !pendingTriggers.customProvider;
+      !pendingTriggers.androidSettings && !pendingTriggers.customProvider &&
+      !pendingTriggers.account;
   }
 
-  function scanNodeForTriggers() {
-    if (!doc.querySelector) return;
+  function checkRouteFromLocation() {
+    try {
+      var loc = global.location;
+      if (!loc) return;
+      var full = ((loc.pathname || '') + ' ' + (loc.hash || '')).toLowerCase();
+      if (pendingTriggers.androidSettings && full.indexOf('settings') !== -1) {
+        pendingTriggers.androidSettings = false;
+        loadRoute('settings');
+      }
+      if (pendingTriggers.account && (full.indexOf('account') !== -1 || full.indexOf('settings') !== -1)) {
+        pendingTriggers.account = false;
+        loadRoute('account');
+      }
+    } catch (_) {}
+  }
+
+  function matchOrHas(root, selector) {
+    if (!root) return false;
+    try {
+      if (typeof root.matches === 'function' && root.matches(selector)) return true;
+      if (typeof root.querySelector === 'function' && root.querySelector(selector)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function scanNodeForTriggers(root) {
+    var target = root || doc;
+    if (!target) return;
     if (pendingTriggers.androidSettings) {
-      if (doc.querySelector('[data-settings-search], [data-testid="settings-dialog"], [aria-label="Settings"], .settings-modal-container')) {
+      if (matchOrHas(target, '[data-settings-search], [data-testid="settings-dialog"], [aria-label="Settings"], .settings-modal-container')) {
         pendingTriggers.androidSettings = false;
         lazy.load('patches/android_settings.js').catch(function () {});
       }
     }
     if (pendingTriggers.github) {
-      if (doc.querySelector('a[href*="github.com/login/device"], [data-testid*="github"], [data-testid*="plugin"]')) {
+      if (matchOrHas(target, 'a[href*="github.com/login/device"], [data-testid*="github"], [data-testid*="plugin"]')) {
         pendingTriggers.github = false;
         lazy.load('patches/github_device_auth.js').catch(function () {});
       }
     }
     if (pendingTriggers.deleteFolder) {
-      if (doc.querySelector('[role="menu"], [data-testid*="workspace"]')) {
+      if (matchOrHas(target, '[role="menu"], [data-testid*="workspace"]')) {
         pendingTriggers.deleteFolder = false;
         lazy.load('patches/project_delete_folder.js').catch(function () {});
       }
     }
     if (pendingTriggers.customProvider) {
-      if (doc.querySelector('[data-testid="model-selector-panel"]')) {
+      if (matchOrHas(target, '[data-testid="model-selector-panel"]')) {
         pendingTriggers.customProvider = false;
         lazy.load('patches/custom_provider.js').catch(function () {});
       }
     }
-    if (!global.Prism && doc.querySelector('pre, code[class*="language-"]')) {
+    if (pendingTriggers.account) {
+      if (matchOrHas(target, '[data-testid*="account"], [data-ag-account-switcher], [aria-label*="Account" i]')) {
+        pendingTriggers.account = false;
+        loadRoute('account');
+      }
+    }
+    if (!global.Prism && matchOrHas(target, 'pre, code[class*="language-"]')) {
       ensurePrism();
     }
   }
 
+  checkRouteFromLocation();
+
   if (typeof global.addEventListener === 'function') {
+    global.addEventListener('popstate', checkRouteFromLocation, { passive: true });
+    global.addEventListener('hashchange', checkRouteFromLocation, { passive: true });
     global.addEventListener('load', function () {
-      if (global.Prism) return;
       var schedule = typeof global.requestIdleCallback === 'function'
-        ? function (fn) { global.requestIdleCallback(fn, { timeout: 2500 }); }
-        : function (fn) { global.setTimeout(fn, 1500); };
-      schedule(ensurePrism);
+        ? function (fn, fallbackMs, idleTimeoutMs) { global.requestIdleCallback(fn, { timeout: idleTimeoutMs }); }
+        : function (fn, fallbackMs) { global.setTimeout(fn, fallbackMs); };
+      schedule(function () {
+        lazy.load('patches/back_navigation.js').catch(function () {});
+        lazy.load('patches/i18n.js').catch(function () {});
+        lazy.load('patches/swarm_pane_chip.js').catch(function () {});
+        lazy.load('patches/chat_ergonomics.js').catch(function () {});
+        if (pendingTriggers.account) {
+          pendingTriggers.account = false;
+          loadRoute('account');
+        }
+      }, 600, 2000);
+      if (!global.Prism) {
+        schedule(ensurePrism, 1500, 2500);
+      }
     }, { once: true, passive: true });
+  }
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('ag-account-missing', function () {
+      pendingTriggers.account = false;
+      loadRoute('account');
+    });
   }
 
   var unsub = null;
-  function onDomBatch() {
-    scanNodeForTriggers();
+  function onDomBatch(records) {
+    if (Array.isArray(records)) {
+      for (var i = 0; i < records.length; i++) {
+        var rec = records[i];
+        if (!rec || rec.type !== 'childList' || !rec.addedNodes || !rec.addedNodes.length) continue;
+        for (var j = 0; j < rec.addedNodes.length; j++) {
+          var node = rec.addedNodes[j];
+          if (node && node.nodeType === 1) {
+            scanNodeForTriggers(node);
+            if (allTriggered() && global.Prism) break;
+          }
+        }
+        if (allTriggered() && global.Prism) break;
+      }
+    } else {
+      scanNodeForTriggers(doc);
+    }
     if (allTriggered() && typeof unsub === 'function') {
       try { unsub(); } catch (_) {}
       unsub = null;
     }
+  }
+
+  if (doc.readyState && doc.readyState !== 'loading') {
+    scanNodeForTriggers(doc);
   }
 
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
@@ -281,33 +382,55 @@
     } catch (_) {}
   }
 
-  if (typeof doc.addEventListener === 'function') {
-    doc.addEventListener('click', function (ev) {
-      var t = ev && ev.target;
-      if (!t || !t.closest) return;
-      if (pendingTriggers.github && t.closest('a[href*="github.com/login/device"], button, [role="button"]')) {
-        var txt = (t.textContent || '').toLowerCase();
-        if (txt.indexOf('github') !== -1 || txt.indexOf('sign in') !== -1 || txt.indexOf('plugin') !== -1) {
-          pendingTriggers.github = false;
-          lazy.load('patches/github_device_auth.js').catch(function () {});
-        }
+  function onDocumentClick(ev) {
+    var t = ev && ev.target;
+    if (!t || !t.closest) return;
+    if (pendingTriggers.customProvider && t.closest('[data-testid="model-selector-trigger"]')) {
+      pendingTriggers.customProvider = false;
+      lazy.load('patches/custom_provider.js').catch(function () {});
+    }
+    if (pendingTriggers.deleteFolder && t.closest('[role="menu"], [role="menuitem"]')) {
+      pendingTriggers.deleteFolder = false;
+      lazy.load('patches/project_delete_folder.js').catch(function () {});
+    }
+    if (pendingTriggers.github && t.closest('a[href*="github.com/login/device"], button, [role="button"]')) {
+      var txt = (t.textContent || '').toLowerCase();
+      if (txt.indexOf('github') !== -1 || txt.indexOf('sign in') !== -1 || txt.indexOf('plugin') !== -1) {
+        pendingTriggers.github = false;
+        lazy.load('patches/github_device_auth.js').catch(function () {});
       }
-      if (pendingTriggers.androidSettings && t.closest('button, [role="button"], [role="menuitem"]')) {
-        var tb = t.closest('button, [role="button"], [role="menuitem"]');
+    }
+    if (pendingTriggers.androidSettings) {
+      var tb = t.closest('button, [role="button"], [role="menuitem"]');
+      if (tb) {
         var lbl = ((tb.getAttribute && tb.getAttribute('aria-label')) || tb.textContent || '').toLowerCase();
         if (lbl.indexOf('settings') !== -1) {
           pendingTriggers.androidSettings = false;
-          lazy.load('patches/android_settings.js').catch(function () {});
+          loadRoute('settings');
         }
       }
-      if (pendingTriggers.customProvider && t.closest('[data-testid="model-selector-trigger"]')) {
-        pendingTriggers.customProvider = false;
-        lazy.load('patches/custom_provider.js').catch(function () {});
+    }
+    if (pendingTriggers.account) {
+      if (t.closest('[data-testid*="account"], [data-ag-account-switcher]')) {
+        pendingTriggers.account = false;
+        loadRoute('account');
+      } else {
+        var ab = t.closest('button, [role="button"], [role="menuitem"]');
+        if (ab) {
+          var albl = ((ab.getAttribute && ab.getAttribute('aria-label')) || ab.textContent || '').toLowerCase();
+          if (albl.indexOf('account') !== -1 || albl.indexOf('switch') !== -1) {
+            pendingTriggers.account = false;
+            loadRoute('account');
+          }
+        }
       }
-      if (pendingTriggers.deleteFolder && t.closest('[role="menu"], [role="menuitem"]')) {
-        pendingTriggers.deleteFolder = false;
-        lazy.load('patches/project_delete_folder.js').catch(function () {});
-      }
-    }, true);
+    }
+    if (allTriggered() && global.Prism && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('click', onDocumentClick, true);
+    }
+  }
+
+  if (typeof doc.addEventListener === 'function') {
+    doc.addEventListener('click', onDocumentClick, true);
   }
 })();

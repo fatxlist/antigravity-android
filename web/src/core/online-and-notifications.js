@@ -10,12 +10,12 @@ try {
     });
   }
   var origAddEventListener = global.addEventListener ? global.addEventListener.bind(global) : null;
+  var protoAdd = global.EventTarget && global.EventTarget.prototype && global.EventTarget.prototype.addEventListener;
   if (origAddEventListener) {
     global.addEventListener = function (type, listener, options) {
       if (type === 'offline') {
         return;
       }
-      var protoAdd = global.EventTarget && global.EventTarget.prototype && global.EventTarget.prototype.addEventListener;
       if (typeof protoAdd === 'function' && protoAdd !== global.addEventListener) {
         return protoAdd.call(this, type, listener, options);
       }

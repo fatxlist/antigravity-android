@@ -18,6 +18,10 @@ public final class AppLoader {
 
     private static final String TAG = "WebViewHost";
     private static final String APP_ASSET = "web/index.html";
+    private static volatile long cachedLastUpdateTime = -1L;
+    private static volatile String cachedRawIndexHtml;
+    private static volatile String cachedHtmlKey;
+    private static volatile String cachedInjectedHtml;
 
     private AppLoader() {
     }
@@ -30,10 +34,14 @@ public final class AppLoader {
     public static void load(Context context, WebView webView, ThemeManager theme,
                             AndroidBridge bridge, EdgeToEdge.InsetsRect initialInsets,
                             boolean extraKeysVisible) {
-        String html = AssetReader.readString(context, APP_ASSET);
+        String html = cachedRawIndexHtml;
         if (html == null) {
-            Log.e(TAG, "cannot read " + APP_ASSET + "; UI not loaded");
-            return;
+            html = AssetReader.readString(context, APP_ASSET);
+            if (html == null) {
+                Log.e(TAG, "cannot read " + APP_ASSET + "; UI not loaded");
+                return;
+            }
+            cachedRawIndexHtml = html;
         }
         int port = bridge.getEnginePort();
         // Paint the WebView in the persisted theme BEFORE loading so any frame
@@ -67,14 +75,41 @@ public final class AppLoader {
         String origin = "https://127.0.0.1:" + port + "/";
         String historyUrl = origin + "?hostTheme=" + hostTheme + "&useWebSocket=false";
         String assetVersion = resolveAssetVersion(context);
-        String injectedHtml = AppHtmlInjector.inject(html, bridge, theme, topDp, bottomDp, leftDp, rightDp,
-                extraKeysVisible, assetVersion);
-        if (com.agy.gateway.SystemGatewayServer.isServerRunning()
-                && com.agy.gateway.SystemGatewayServer.getActivePort() > 0) {
-            injectedHtml = AppHtmlInjector.rewriteLocalAssetsToGateway(
-                    injectedHtml, com.agy.gateway.SystemGatewayServer.getActivePort());
+        int gwPort = (com.agy.gateway.SystemGatewayServer.isServerRunning()
+                && com.agy.gateway.SystemGatewayServer.getActivePort() > 0)
+                ? com.agy.gateway.SystemGatewayServer.getActivePort()
+                : 0;
+        String resolvedTheme = theme != null ? theme.getTheme() : "light";
+        String tok = bridge.getBlobBridgeToken();
+        String key = buildCacheKey(port, gwPort, hostTheme, resolvedTheme,
+                topDp, bottomDp, leftDp, rightDp, extraKeysVisible, assetVersion, bridge, tok);
+        String injectedHtml = cachedInjectedHtml;
+        if (injectedHtml == null || !key.equals(cachedHtmlKey)) {
+            injectedHtml = AppHtmlInjector.inject(html, bridge, theme, topDp, bottomDp, leftDp, rightDp,
+                    extraKeysVisible, assetVersion);
+            if (gwPort > 0) {
+                injectedHtml = AppHtmlInjector.rewriteLocalAssetsToGateway(injectedHtml, gwPort);
+            }
+            cachedHtmlKey = key;
+            cachedInjectedHtml = injectedHtml;
         }
         webView.loadDataWithBaseURL(origin, injectedHtml, "text/html", "UTF-8", historyUrl);
+    }
+
+    private static String buildCacheKey(int port, int gwPort, String hostTheme, String resolvedTheme,
+                                        int topDp, int bottomDp, int leftDp, int rightDp,
+                                        boolean extraKeysVisible, String assetVersion,
+                                        AndroidBridge bridge, String tok) {
+        return port + "|" + gwPort + "|" + hostTheme + "|" + resolvedTheme + "|"
+                + topDp + "," + bottomDp + "," + leftDp + "," + rightDp + "|"
+                + extraKeysVisible + "|" + assetVersion + "|"
+                + bridge.getEngineBaseUrl() + "|" + bridge.getCsrfToken() + "|"
+                + tok + "|" + bridge.getConfig() + "|"
+                + bridge.isDesktopMode() + "|" + bridge.isExtraKeysVisible() + "|"
+                + bridge.isOledBlack(tok) + "|" + bridge.isSidecarsEnabled(tok) + "|"
+                + bridge.getCoreIdleStopTimeoutMs(tok) + "|"
+                + bridge.isVoiceServiceActive(tok) + "|" + bridge.isVoiceMuted(tok) + "|"
+                + bridge.isVoiceDictating(tok);
     }
 
     private static String resolveAssetVersion(Context context) {
@@ -82,9 +117,14 @@ public final class AppLoader {
         if (context == null) {
             return base;
         }
+        long cached = cachedLastUpdateTime;
+        if (cached >= 0L) {
+            return base + "_" + cached;
+        }
         try {
             long lastUpdate = context.getPackageManager()
                     .getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+            cachedLastUpdateTime = lastUpdate;
             return base + "_" + lastUpdate;
         } catch (Exception ignored) {
             return base;

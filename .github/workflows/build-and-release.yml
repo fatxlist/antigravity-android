@@ -86,7 +86,7 @@ jobs:
           path: |
             web/generated/main
             web/generated/vendor
-          key: web-main-v3-${{ hashFiles('web/main.js', 'web/patch_main.py', 'web/tools/split_main.cjs') }}
+          key: web-main-v4-${{ hashFiles('web/main.js', 'web/patch_main.py', 'web/tools/split_main.cjs', 'web/build.sh', 'web/src/core/lazy-loader.js', 'web/tools/minify_js.cjs', 'web/tools/optimize_css.py', 'web/src.manifest') }}
 
       - name: Cache Env Bootstrap Archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -174,6 +174,7 @@ jobs:
           AGY_RELEASE_KEY_ALIAS: ${{ secrets.AGY_RELEASE_KEY_ALIAS }}
           AGY_RELEASE_KEY_PASS: ${{ secrets.AGY_RELEASE_KEY_PASS }}
           AGY_RELEASE_STORE_PASS: ${{ secrets.AGY_RELEASE_STORE_PASS }}
+          AGY_PGO_PROFILE: ${{ vars.AGY_PGO_PROFILE || '' }}
           AGY_REUSE_MAIN_CHUNKS: ${{ steps.cache-web-main.outputs.cache-hit == 'true' && '1' || '0' }}
           INPUT_TARGET_CPU: ${{ inputs.target_cpu }}
           INPUT_OUTPUT_NAME: ${{ inputs.output_name }}
@@ -185,6 +186,11 @@ jobs:
             exit 1
           fi
           echo "OUT_NAME=$OUT_NAME" >> "$GITHUB_ENV"
+
+          if [ -z "${AGY_PGO_PROFILE:-}" ] && [ -f "native/agy/pgo.profdata" ]; then
+            export AGY_PGO_PROFILE="$PWD/native/agy/pgo.profdata"
+            echo "[CI] Using repository Rust PGO profile: $AGY_PGO_PROFILE"
+          fi
 
           BUILD_ARGS=(--require-native --out "dist/$OUT_NAME")
           if [ -n "$INPUT_TARGET_CPU" ]; then
@@ -206,6 +212,31 @@ jobs:
             echo "[CI] No AGY_RELEASE_* secrets configured; building verification APK with --allow-debug-sign."
             bash build.sh --allow-debug-sign "${BUILD_ARGS[@]}"
           fi
+
+      - name: Refresh ART Baseline Profile (profgen)
+        continue-on-error: true
+        run: |
+          if ! command -v profgen >/dev/null 2>&1 && [ -n "${ANDROID_HOME:-}" ] && [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/profgen" ]; then
+            SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKM" ]; then
+              SDKM="$(command -v sdkmanager 2>/dev/null || true)"
+            fi
+            if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
+              yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+              "$SDKM" "cmdline-tools;latest" >/dev/null 2>&1 || true
+            fi
+          fi
+          bash tools/gen_baseline_prof.sh "dist/$OUT_NAME"
+
+      - name: Upload Baseline Profile Artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: baseline-profile-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: |
+            env/baseline.prof
+            env/baseline.profm
 
       - name: Compute Cryptographic Checksums
         run: |

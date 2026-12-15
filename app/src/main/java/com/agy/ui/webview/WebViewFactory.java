@@ -19,6 +19,9 @@ public final class WebViewFactory {
     public static WebView create(Context context, AndroidBridge bridge, ThemeManager theme) {
         WebView view = new AgyWebView(context);
         view.setBackgroundColor(theme.getBackgroundColor());
+        view.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        view.setVerticalScrollBarEnabled(false);
+        view.setHorizontalScrollBarEnabled(false);
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);
         view.requestFocus(View.FOCUS_DOWN);

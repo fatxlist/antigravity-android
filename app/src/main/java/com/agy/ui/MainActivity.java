@@ -161,6 +161,8 @@ public class MainActivity extends Activity
     private boolean destroying = false;
     private boolean pendingManualRestart = false;
     private boolean reclaimingForBackground = false;
+    private volatile boolean hydrateComplete = false;
+    private volatile String earlyCoreStartError = null;
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
@@ -262,10 +264,15 @@ public class MainActivity extends Activity
                 webViewHost != null && webViewHost.hasPendingAudioPermissionRequest());
     }
 
+    private void scheduleCoreWatch() {
+        handler.removeCallbacks(coreWatchTask);
+        handler.post(coreWatchTask);
+    }
+
     private final Runnable coreStateListener = new Runnable() {
         @Override
         public void run() {
-            handler.post(coreWatchTask);
+            scheduleCoreWatch();
         }
     };
 
@@ -392,8 +399,32 @@ public class MainActivity extends Activity
             }
         });
 
-        CoreIpc.hydrateFromDisk(this);
-        final String earlyCoreStartError = startCoreServiceReturningError();
+        final Context appCtx = getApplicationContext();
+        Thread hydrateThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                CoreIpc.hydrateFromDisk(appCtx);
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        final String err = startCoreServiceReturningError();
+                        earlyCoreStartError = err;
+                        hydrateComplete = true;
+                        if (destroying || isFinishing()) {
+                            return;
+                        }
+                        if (err != null) {
+                            showFatalError(err);
+                        } else if (rootLayout != null) {
+                            rootLayout.post(webViewPreloadTask);
+                        }
+                        coreStateListener.run();
+                    }
+                });
+            }
+        }, "CoreIpcHydrate");
+        hydrateThread.setDaemon(true);
+        hydrateThread.start();
 
         rootLayout = new FrameLayout(this);
         rootLayout.setFitsSystemWindows(false);
@@ -471,7 +502,7 @@ public class MainActivity extends Activity
 
             @Override
             public void onCoreStateChanged() {
-                handler.post(coreWatchTask);
+                scheduleCoreWatch();
             }
 
             @Override
@@ -537,38 +568,37 @@ public class MainActivity extends Activity
         rootLayout.requestApplyInsets();
         requestStoragePermissions();
 
-        rootLayout.post(new Runnable() {
-            @Override
-            public void run() {
-                if (destroying || isFinishing()) {
-                    return;
-                }
-                ensureWebViewInitialized();
-                if (earlyCoreStartError != null || appLoaded || CoreRuntimeState.serverUrl != null
-                        || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
-                    return;
-                }
-                if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
-                        || webViewHost == null) {
-                    return;
-                }
-                CoreRuntimeState.getOrCreateCsrfToken();
-                appLoaded = true;
-                pageFinished = false;
-                uiReady = false;
-                loadedGeneration = 0;
-                boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-                webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
-                logStartup("webview_preload_start");
-                handler.removeCallbacks(splashWatchdog);
-                handler.postDelayed(splashWatchdog, 10000);
-            }
-        });
-
-        if (earlyCoreStartError != null) {
-            showFatalError(earlyCoreStartError);
-        }
+        rootLayout.post(webViewPreloadTask);
     }
+
+    private final Runnable webViewPreloadTask = new Runnable() {
+        @Override
+        public void run() {
+            if (destroying || isFinishing()) {
+                return;
+            }
+            ensureWebViewInitialized();
+            if (!hydrateComplete || earlyCoreStartError != null || appLoaded
+                    || CoreRuntimeState.serverUrl != null
+                    || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
+                return;
+            }
+            if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
+                    || webViewHost == null) {
+                return;
+            }
+            CoreRuntimeState.getOrCreateCsrfToken();
+            appLoaded = true;
+            pageFinished = false;
+            uiReady = false;
+            loadedGeneration = 0;
+            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
+            webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
+            logStartup("webview_preload_start");
+            handler.removeCallbacks(splashWatchdog);
+            handler.postDelayed(splashWatchdog, 10000);
+        }
+    };
 
     private void ensureWebViewInitialized() {
         if (webViewHost != null) {
@@ -1058,7 +1088,8 @@ public class MainActivity extends Activity
         PredictiveBackHelper.unregister(this, backInvokedHandle);
         backInvokedHandle = null;
         if (frameRateController != null) {
-            frameRateController.stop();
+            frameRateController.release();
+            frameRateController = null;
         }
         AppLifecycle.destroy(handler);
         if (themeManager != null) {
@@ -1139,7 +1170,8 @@ public class MainActivity extends Activity
     protected void onPause() {
         activityResumed = false;
         if (frameRateController != null) {
-            frameRateController.stop();
+            frameRateController.release();
+            frameRateController = null;
         }
         CoreIpc.sendUiForeground(this, false);
         AgentNotifications.setForegroundState(false);
@@ -1183,6 +1215,11 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
+            try {
+                webViewHost.clearAssetCache();
+                webViewHost.freeMemory();
+            } catch (Throwable ignored) {
+            }
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);

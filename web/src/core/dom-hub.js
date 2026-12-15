@@ -14,6 +14,7 @@
   };
 
   var subscribers = [];
+  var dispatchDepth = 0;
   var observer = null;
   var observingAttrs = false;
   var pendingRecords = [];
@@ -52,10 +53,11 @@
   }
 
   function hasOutsideChatAddition(records) {
-    var cache = typeof Map === 'function' ? new Map() : null;
+    var cache = null;
     for (var i = 0; i < records.length; i++) {
       var r = records[i];
       if (!r || r.type !== 'childList' || !r.addedNodes || !r.addedNodes.length) continue;
+      if (!cache && typeof Map === 'function') cache = new Map();
       if (!isInsideChatTarget(r.target, cache)) return true;
     }
     return false;
@@ -77,19 +79,28 @@
       return;
     }
     flushDeferrals = 0;
-    var batch = pendingRecords.slice();
-    pendingRecords.length = 0;
-    var meta = {
-      hasStructuralChange: hasStructuralAddition(batch),
-      hasOutsideChatChange: hasOutsideChatAddition(batch)
-    };
-    var list = subscribers.slice();
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].structuralOnly && !meta.hasStructuralChange) continue;
-      if (list[i].outsideChatOnly && !meta.hasOutsideChatChange) continue;
-      try {
-        list[i].cb(batch, meta);
-      } catch (_) {}
+    var batch = pendingRecords;
+    pendingRecords = [];
+    var meta = {};
+    var list = subscribers;
+    dispatchDepth++;
+    try {
+      for (var i = 0; i < list.length; i++) {
+        var sub = list[i];
+        if (sub.structuralOnly) {
+          if (meta.hasStructuralChange === undefined) meta.hasStructuralChange = hasStructuralAddition(batch);
+          if (!meta.hasStructuralChange) continue;
+        }
+        if (sub.outsideChatOnly) {
+          if (meta.hasOutsideChatChange === undefined) meta.hasOutsideChatChange = hasOutsideChatAddition(batch);
+          if (!meta.hasOutsideChatChange) continue;
+        }
+        try {
+          sub.cb(batch, meta);
+        } catch (_) {}
+      }
+    } finally {
+      dispatchDepth--;
     }
   }
 
@@ -160,11 +171,13 @@
       structuralOnly: !!(opts && opts.structuralOnly),
       outsideChatOnly: !!(opts && opts.outsideChatOnly)
     };
+    if (dispatchDepth > 0) subscribers = subscribers.slice();
     subscribers.push(entry);
     syncObserver();
     return function unsubscribe() {
       var idx = subscribers.indexOf(entry);
       if (idx >= 0) {
+        if (dispatchDepth > 0) subscribers = subscribers.slice();
         subscribers.splice(idx, 1);
         syncObserver();
       }

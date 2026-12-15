@@ -142,12 +142,11 @@ public final class LoopbackSidecarProxy {
                 conn.setReadTimeout(requestExpectsSse ? 0 : DEFAULT_READ_TIMEOUT_MS);
                 conn.setUseCaches(false);
 
-                copyRequestHeaders(conn, reqHeaders, originalHost, port);
-                attachCookies(conn, reqHeaders, port);
-                attachSidecarToken(conn, reqHeaders, port);
+                applyRequestHeaders(conn, reqHeaders, originalHost, port);
 
                 int status = conn.getResponseCode();
-                captureSetCookies(conn, port);
+                Map<String, List<String>> respFields = conn.getHeaderFields();
+                captureSetCookies(respFields, port);
 
                 if (isRedirectStatus(status)) {
                     String location = conn.getHeaderField("Location");
@@ -170,7 +169,7 @@ public final class LoopbackSidecarProxy {
                     }
                 }
 
-                Map<String, String> respHeaders = extractResponseHeaders(conn);
+                Map<String, String> respHeaders = extractResponseHeaders(respFields);
                 String reason = safeReasonPhrase(conn.getResponseMessage(), status);
 
                 InputStream bodyStream;
@@ -270,15 +269,14 @@ public final class LoopbackSidecarProxy {
         if (rawQuery == null || rawQuery.isEmpty()) {
             return null;
         }
-        String[] pairs = rawQuery.split("&");
-        for (String pair : pairs) {
-            int eq = pair.indexOf('=');
-            if (eq <= 0) {
-                continue;
-            }
-            String key = pair.substring(0, eq);
-            if ("token".equals(key)) {
-                String rawVal = pair.substring(eq + 1);
+        int len = rawQuery.length();
+        int start = 0;
+        while (start < len) {
+            int amp = rawQuery.indexOf('&', start);
+            int end = amp < 0 ? len : amp;
+            int eq = rawQuery.indexOf('=', start);
+            if (eq > start && eq < end && (eq - start) == 5 && rawQuery.regionMatches(start, "token", 0, 5)) {
+                String rawVal = rawQuery.substring(eq + 1, end);
                 if (rawVal.isEmpty()) {
                     return null;
                 }
@@ -289,25 +287,12 @@ public final class LoopbackSidecarProxy {
                     return null;
                 }
             }
+            if (amp < 0) {
+                break;
+            }
+            start = amp + 1;
         }
         return null;
-    }
-
-    private void attachSidecarToken(HttpURLConnection conn, Map<String, String> reqHeaders, int port) {
-        if (reqHeaders != null) {
-            for (String key : reqHeaders.keySet()) {
-                if ("X-Sidecar-Token".equalsIgnoreCase(key)) {
-                    return;
-                }
-            }
-        }
-        String token;
-        synchronized (storeLock) {
-            token = portTokens.get(port);
-        }
-        if (token != null && !token.isEmpty()) {
-            conn.setRequestProperty("X-Sidecar-Token", token);
-        }
     }
 
     String getCachedTokenForPort(int port) {
@@ -322,63 +307,70 @@ public final class LoopbackSidecarProxy {
         }
     }
 
-    private static void copyRequestHeaders(HttpURLConnection conn, Map<String, String> headers,
-                                           String originalHost, int port) {
+    private void applyRequestHeaders(HttpURLConnection conn, Map<String, String> reqHeaders,
+                                     String originalHost, int port) {
         if (originalHost != null && !originalHost.isEmpty()) {
             conn.setRequestProperty("Host", originalHost + ":" + port);
         }
-        if (headers == null || headers.isEmpty()) {
-            return;
-        }
-        for (Map.Entry<String, String> entry : headers.entrySet()) {
-            String key = entry.getKey();
-            String val = entry.getValue();
-            if (key == null || val == null) {
-                continue;
-            }
-            // Skip hop-by-hop, Cookie (merged separately), Host (set above), and
-            // Accept-Encoding (let HttpURLConnection decode transparently).
-            if ("Cookie".equalsIgnoreCase(key)
-                    || "Host".equalsIgnoreCase(key)
-                    || "Connection".equalsIgnoreCase(key)
-                    || "Accept-Encoding".equalsIgnoreCase(key)
-                    || "Content-Length".equalsIgnoreCase(key)) {
-                continue;
-            }
-            conn.setRequestProperty(key, val);
-        }
-    }
-
-    private void attachCookies(HttpURLConnection conn, Map<String, String> reqHeaders, int port) {
-        Map<String, String> merged = new HashMap<>();
-        if (reqHeaders != null) {
+        boolean hasSidecarHeader = false;
+        Map<String, String> merged = null;
+        if (reqHeaders != null && !reqHeaders.isEmpty()) {
             for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
-                if ("Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-                    parseCookieHeaderInto(entry.getValue(), merged);
+                String key = entry.getKey();
+                String val = entry.getValue();
+                if (key == null || val == null) {
+                    continue;
                 }
+                if ("Cookie".equalsIgnoreCase(key)) {
+                    if (merged == null) {
+                        merged = new HashMap<>();
+                    }
+                    parseCookieHeaderInto(val, merged);
+                    continue;
+                }
+                if ("Host".equalsIgnoreCase(key)
+                        || "Connection".equalsIgnoreCase(key)
+                        || "Accept-Encoding".equalsIgnoreCase(key)
+                        || "Content-Length".equalsIgnoreCase(key)) {
+                    continue;
+                }
+                if ("X-Sidecar-Token".equalsIgnoreCase(key)) {
+                    hasSidecarHeader = true;
+                }
+                conn.setRequestProperty(key, val);
             }
         }
         synchronized (storeLock) {
             LinkedHashMap<String, String> stored = cookiesByPort.get(port);
             if (stored != null && !stored.isEmpty()) {
+                if (merged == null) {
+                    merged = new HashMap<>();
+                }
                 merged.putAll(stored);
             }
         }
-        if (merged.isEmpty()) {
-            return;
-        }
-        StringBuilder cookieHeader = new StringBuilder();
-        for (Map.Entry<String, String> entry : merged.entrySet()) {
-            if (cookieHeader.length() > 0) {
-                cookieHeader.append("; ");
+        if (merged != null && !merged.isEmpty()) {
+            StringBuilder cookieHeader = new StringBuilder();
+            for (Map.Entry<String, String> entry : merged.entrySet()) {
+                if (cookieHeader.length() > 0) {
+                    cookieHeader.append("; ");
+                }
+                cookieHeader.append(entry.getKey()).append('=').append(entry.getValue());
             }
-            cookieHeader.append(entry.getKey()).append('=').append(entry.getValue());
+            conn.setRequestProperty("Cookie", cookieHeader.toString());
         }
-        conn.setRequestProperty("Cookie", cookieHeader.toString());
+        if (!hasSidecarHeader) {
+            String token;
+            synchronized (storeLock) {
+                token = portTokens.get(port);
+            }
+            if (token != null && !token.isEmpty()) {
+                conn.setRequestProperty("X-Sidecar-Token", token);
+            }
+        }
     }
 
-    private void captureSetCookies(HttpURLConnection conn, int port) {
-        Map<String, List<String>> headerFields = conn.getHeaderFields();
+    private void captureSetCookies(Map<String, List<String>> headerFields, int port) {
         if (headerFields == null || headerFields.isEmpty()) {
             return;
         }
@@ -396,11 +388,9 @@ public final class LoopbackSidecarProxy {
         if (rawSetCookie == null || rawSetCookie.trim().isEmpty()) {
             return;
         }
-        String[] parts = rawSetCookie.split(";");
-        if (parts.length == 0) {
-            return;
-        }
-        String pair = parts[0].trim();
+        int len = rawSetCookie.length();
+        int semi = rawSetCookie.indexOf(';');
+        String pair = (semi < 0 ? rawSetCookie : rawSetCookie.substring(0, semi)).trim();
         int eq = pair.indexOf('=');
         if (eq <= 0) {
             return;
@@ -412,17 +402,21 @@ public final class LoopbackSidecarProxy {
         }
 
         boolean expired = false;
-        for (int i = 1; i < parts.length; i++) {
-            String attr = parts[i].trim().toLowerCase(Locale.US);
-            if (attr.startsWith("max-age=")) {
+        int start = semi;
+        while (start >= 0 && start + 1 < len) {
+            int next = rawSetCookie.indexOf(';', start + 1);
+            int end = next < 0 ? len : next;
+            String attr = rawSetCookie.substring(start + 1, end).trim();
+            if (attr.length() >= 8 && attr.regionMatches(true, 0, "max-age=", 0, 8)) {
                 try {
-                    long maxAge = Long.parseLong(attr.substring("max-age=".length()).trim());
+                    long maxAge = Long.parseLong(attr.substring(8).trim());
                     if (maxAge <= 0L) {
                         expired = true;
                     }
                 } catch (NumberFormatException ignored) {
                 }
             }
+            start = next;
         }
 
         synchronized (storeLock) {
@@ -449,9 +443,12 @@ public final class LoopbackSidecarProxy {
     }
 
     private static void parseCookieHeaderInto(String rawCookieHeader, Map<String, String> target) {
-        String[] parts = rawCookieHeader.split(";");
-        for (String part : parts) {
-            String trimmed = part.trim();
+        int len = rawCookieHeader.length();
+        int start = 0;
+        while (start <= len) {
+            int semi = rawCookieHeader.indexOf(';', start);
+            int end = semi < 0 ? len : semi;
+            String trimmed = rawCookieHeader.substring(start, end).trim();
             int eq = trimmed.indexOf('=');
             if (eq > 0) {
                 String k = trimmed.substring(0, eq).trim();
@@ -460,6 +457,10 @@ public final class LoopbackSidecarProxy {
                     target.put(k, v);
                 }
             }
+            if (semi < 0) {
+                break;
+            }
+            start = semi + 1;
         }
     }
 
@@ -519,11 +520,14 @@ public final class LoopbackSidecarProxy {
 
     private static String extractCharset(String rawContentType, String mimeType) {
         if (rawContentType != null) {
-            String[] parts = rawContentType.split(";");
-            for (int i = 1; i < parts.length; i++) {
-                String part = parts[i].trim();
-                if (part.toLowerCase(Locale.US).startsWith("charset=")) {
-                    String cs = part.substring("charset=".length()).trim();
+            int len = rawContentType.length();
+            int start = rawContentType.indexOf(';');
+            while (start >= 0 && start + 1 < len) {
+                int next = rawContentType.indexOf(';', start + 1);
+                int end = next < 0 ? len : next;
+                String part = rawContentType.substring(start + 1, end).trim();
+                if (part.length() > 8 && part.regionMatches(true, 0, "charset=", 0, 8)) {
+                    String cs = part.substring(8).trim();
                     if (cs.startsWith("\"") && cs.endsWith("\"") && cs.length() >= 2) {
                         cs = cs.substring(1, cs.length() - 1);
                     }
@@ -531,18 +535,18 @@ public final class LoopbackSidecarProxy {
                         return cs;
                     }
                 }
+                start = next;
             }
         }
         return MimeTypes.isTextMime(mimeType) || "text/event-stream".equalsIgnoreCase(mimeType)
                 ? "UTF-8" : null;
     }
 
-    private static Map<String, String> extractResponseHeaders(HttpURLConnection conn) {
-        Map<String, String> out = new HashMap<>();
-        Map<String, List<String>> fields = conn.getHeaderFields();
+    private static Map<String, String> extractResponseHeaders(Map<String, List<String>> fields) {
         if (fields == null) {
-            return out;
+            return new HashMap<>();
         }
+        Map<String, String> out = new HashMap<>(fields.size() * 2);
         for (Map.Entry<String, List<String>> entry : fields.entrySet()) {
             String key = entry.getKey();
             List<String> values = entry.getValue();

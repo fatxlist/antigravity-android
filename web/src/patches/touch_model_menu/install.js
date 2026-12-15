@@ -18,6 +18,7 @@ function install() {
   scan();
 
   var onInteract = function (ev) {
+    if (state.observingRoot) return;
     var t = ev && ev.target;
     if (!t || !t.closest) return;
     if (t.closest(CONFIG.trigger) || t.closest(CONFIG.panel) || isPanelOpen()) {

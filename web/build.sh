@@ -174,9 +174,15 @@ emit_bundle
 if [ -f "$SCRIPT_DIR/compiled_tailwind.css" ] && [ -f "$SCRIPT_DIR/tools/optimize_css.py" ]; then
     PYTHON_CSS_BIN="python3"
     command -v python3 >/dev/null 2>&1 || PYTHON_CSS_BIN="python"
+    PURGE_SOURCES=("$SCRIPT_DIR/index.html" "$SCRIPT_DIR/main.js")
+    while IFS= read -r srcf; do
+        [ -n "$srcf" ] && PURGE_SOURCES+=("$srcf")
+    done < <(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/i18n" -type f \( -name '*.js' -o -name '*.json' -o -name '*.html' \) 2>/dev/null || true)
     "$PYTHON_CSS_BIN" -B "$SCRIPT_DIR/tools/optimize_css.py" \
         "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css" \
-        || cp -f "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css"
+        --split-dir "$GEN_DIR/css" \
+        --purge-files "${PURGE_SOURCES[@]}" \
+        || { cp -f "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css"; mkdir -p "$GEN_DIR/css"; cp -f "$GEN_DIR/compiled_tailwind.css" "$GEN_DIR/css/base.css"; : > "$GEN_DIR/css/deferred.css"; }
 fi
 
 MAIN_CHUNKS=12
@@ -203,7 +209,7 @@ else
 
     if command -v node >/dev/null 2>&1; then
         [ -f "$SCRIPT_DIR/tools/split_main.cjs" ] || die "split_main.cjs not found"
-        node "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
+        node --max-old-space-size=512 "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
             || die "split_main failed"
     else
         printf 'build.sh: WARNING: node not found; writing unsplit main-00.js fallback\n' >&2
@@ -215,6 +221,33 @@ else
             i=$((i + 1))
         done
     fi
+fi
+
+if [ "${AGY_MINIFY_JS:-1}" != "0" ] && command -v node >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/tools/minify_js.cjs" ]; then
+    node -e '
+const fs = require("fs");
+const path = require("path");
+const { minifyValidated } = require(process.argv[1]);
+const genDir = process.argv[2];
+let rawTotal = 0, minTotal = 0;
+for (const rel of process.argv.slice(3)) {
+  const full = path.join(genDir, rel);
+  const raw = fs.readFileSync(full, "utf8");
+  const out = minifyValidated(raw, rel);
+  if (out !== raw) fs.writeFileSync(full, out, "utf8");
+  rawTotal += raw.length;
+  minTotal += out.length;
+}
+if (rawTotal > 0) {
+  const pct = (((rawTotal - minTotal) / rawTotal) * 100).toFixed(1);
+  console.log(`web minify: ${rawTotal} -> ${minTotal} bytes (-${pct}%)`);
+}
+' "$SCRIPT_DIR/tools/minify_js.cjs" "$GEN_DIR" "${bundle_names[@]}"
+    i=0
+    while [ "$i" -lt "${#bundle_names[@]}" ]; do
+        bundle_sizes[$i]=$(wc -c < "$GEN_DIR/${bundle_names[$i]}" | tr -d ' ')
+        i=$((i + 1))
+    done
 fi
 
 printf 'web: generated %d bundle(s) from %d fragment(s)\n' \

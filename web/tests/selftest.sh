@@ -25,6 +25,16 @@ fi
 [ -s "$WEB_DIR/generated/main.js" ] || { echo "generated/main.js missing" >&2; exit 1; }
 [ -s "$WEB_DIR/generated/patches/mobile_bridge.js" ] || { echo "generated/patches/mobile_bridge.js missing" >&2; exit 1; }
 grep -Fq 'src="./generated/patches/mobile_bridge.js"' "$WEB_DIR/index.html"
+for lazy_only in back_navigation.js i18n.js; do
+    if grep -Fq "src=\"./generated/patches/$lazy_only\"" "$WEB_DIR/index.html"; then
+        echo "index.html must not eagerly load $lazy_only" >&2
+        exit 1
+    fi
+    grep -Fq "patches/$lazy_only" "$WEB_DIR/src/core/lazy-loader.js" \
+        || { echo "lazy-loader.js missing patches/$lazy_only" >&2; exit 1; }
+    grep -Fq "patches/$lazy_only" "$WEB_DIR/generated/bridge.core.js" \
+        || { echo "generated/bridge.core.js missing patches/$lazy_only" >&2; exit 1; }
+done
 if grep -Fq 'src="./generated/main.js"' "$WEB_DIR/index.html"; then
     echo "index.html still references unsplit ./generated/main.js" >&2
     exit 1
@@ -75,6 +85,7 @@ fi
 
 python3 -B "$ROOT/web/tests/test_patch_main_sandbox.py"
 python3 -B "$ROOT/web/tests/test_tablet_scale.py"
+python3 -B "$ROOT/web/tests/test_optimize_css.py"
 
 if [ "${AGY_SKIP_WEB_PATCHES_TEST:-0}" != "1" ] && command -v node >/dev/null 2>&1 && [ -f "$WEB_DIR/tests/test_web_patches.mjs" ]; then
     node "$WEB_DIR/tests/test_web_patches.mjs"

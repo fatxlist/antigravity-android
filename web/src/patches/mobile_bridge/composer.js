@@ -348,21 +348,30 @@ function installDesktopComposerErgonomics() {
   }, true);
 }
 
+var DIALOG_LEAF_SKIP = {
+  SPAN: 1, P: 1, A: 1, CODE: 1, PRE: 1, LI: 1, UL: 1, OL: 1,
+  SVG: 1, PATH: 1, G: 1, CIRCLE: 1, RECT: 1, LINE: 1, IMG: 1, BR: 1,
+  STRONG: 1, EM: 1, B: 1, I: 1, HR: 1
+};
+
 function handleDesktopMutationErgonomics(mutations) {
   if (!state.desktopErgonomicsInstalled) return;
   if (getDesktopModeState() && Array.isArray(mutations)) {
     for (var i = 0; i < mutations.length; i++) {
       var rem = mutations[i].removedNodes;
-      if (!rem) continue;
+      if (!rem || !rem.length) continue;
       for (var j = 0; j < rem.length; j++) {
         var n = rem[j];
-        if (n && n.nodeType === 1 && n.matches &&
+        if (!n || n.nodeType !== 1) continue;
+        var tag = n.tagName ? String(n.tagName).toUpperCase() : '';
+        if (DIALOG_LEAF_SKIP[tag]) continue;
+        if (n.matches &&
             (n.matches('[role="dialog"], [role="alertdialog"]') ||
              (n.querySelector && n.querySelector('[role="dialog"], [role="alertdialog"]')))) {
           if (typeof global.__agSuppressComposerFocus === 'function') {
             global.__agSuppressComposerFocus(900);
           }
-          break;
+          return;
         }
       }
     }

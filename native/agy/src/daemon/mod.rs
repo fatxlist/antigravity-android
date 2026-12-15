@@ -413,7 +413,7 @@ pub fn run(args: &[String]) -> i32 {
         "stop" => cmd_stop(&paths),
         "restart" => {
             let _ = cmd_stop(&paths);
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_millis(250));
             cmd_start(&paths, false)
         }
         "status" => cmd_status(&paths),

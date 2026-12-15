@@ -14,19 +14,10 @@
     <link rel="icon" type="image/png" href="./antigravity-icon.png" />
     <link rel="stylesheet" href="./jetbox.css" />
     <link rel="stylesheet" href="./compact_layout.css" />
-    <link rel="stylesheet" href="./generated/compiled_tailwind.css" />
-    <link rel="preload" as="script" href="./generated/main/main-00.js" />
-    <link rel="preload" as="script" href="./generated/main/main-01.js" />
-    <link rel="preload" as="script" href="./generated/main/main-02.js" />
-    <link rel="preload" as="script" href="./generated/main/main-03.js" />
-    <link rel="preload" as="script" href="./generated/main/main-04.js" />
-    <link rel="preload" as="script" href="./generated/main/main-05.js" />
-    <link rel="preload" as="script" href="./generated/main/main-06.js" />
-    <link rel="preload" as="script" href="./generated/main/main-07.js" />
-    <link rel="preload" as="script" href="./generated/main/main-08.js" />
-    <link rel="preload" as="script" href="./generated/main/main-09.js" />
-    <link rel="preload" as="script" href="./generated/main/main-10.js" />
-    <link rel="preload" as="script" href="./generated/main/main-11.js" />
+    <link rel="preload" as="style" href="./generated/css/base.css" onload="this.onload=null;this.rel='stylesheet'" />
+    <link rel="preload" as="style" href="./generated/css/deferred.css" onload="this.onload=null;this.rel='stylesheet'" />
+    <noscript><link rel="stylesheet" href="./generated/compiled_tailwind.css" /></noscript>
+    <!-- main-00..11.js are loaded sequentially via defer below without eager preload -->
 
     <!-- Boot fragments (generated from web/src/boot/**). -->
     <!-- Workaround for custom elements in overlay bundle -->
@@ -77,6 +68,7 @@
       #root {
         width: 100%;
         height: 100%;
+        min-height: 100%;
       }
       </style>
   </head>
@@ -86,8 +78,8 @@
     <!--
       Locked AGY UI load order (do not reorder):
       bridge.core.js -> web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> account_switcher.js -> mobile_bridge.js -> prism_bundle.js
-      -> main/main-00..11.js
+      -> mobile_bridge.js -> main/main-00..11.js
+      (account_switcher.js, back_navigation.js, i18n.js, prism_bundle.js, and routes/* load lazily via __agLazy)
 
       Chunk count (12) must match MAIN_CHUNKS in web/build.sh.
       All scripts use defer so HTML parsing is non-blocking while execution
@@ -100,11 +92,6 @@
     <script defer src="./generated/patches/web_optimizations.js"></script>
     <script defer src="./generated/patches/touch_model_menu.js"></script>
     <script defer src="./generated/patches/theme_sync.js"></script>
-    <script defer src="./generated/patches/account_switcher.js"></script>
-    <script defer src="./generated/patches/back_navigation.js"></script>
-    <script defer src="./generated/patches/swarm_pane_chip.js"></script>
-    <script defer src="./generated/patches/chat_ergonomics.js"></script>
-    <script defer src="./generated/patches/i18n.js"></script>
     <script defer src="./generated/patches/mobile_bridge.js"></script>
     <script defer src="./generated/main/main-00.js"></script>
     <script defer src="./generated/main/main-01.js"></script>

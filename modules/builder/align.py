@@ -370,7 +370,7 @@ def _write_precompressed_entry(arcname, dt, crc, usize, csize, data_bytes, data_
                 pass
 
 
-def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fast_store=False):
+def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fast_store=False, libs_dir=None):
     """Stream base APK entries, classes.dex, and assets directly into a 4-byte/16KB aligned APK in one pass."""
     tmp_out = out_apk + ".pkg.tmp"
     work_dir = os.path.dirname(os.path.abspath(tmp_out)) or "."
@@ -400,6 +400,19 @@ def package_aligned_apk(base_apk, out_apk, dex_path, assets_dir, alignment=4, fa
                             continue
                         seen.add(rel)
                         comp = zipfile.ZIP_STORED if (fast_store or fname.lower().endswith(_STORED_SUFFIXES)) else zipfile.ZIP_DEFLATED
+                        pending.append((full, rel, comp, os.path.getsize(full)))
+
+            if libs_dir and os.path.isdir(libs_dir):
+                libs_parent = os.path.dirname(os.path.abspath(libs_dir))
+                for root, dirs, files in os.walk(libs_dir):
+                    dirs.sort()
+                    for fname in sorted(files):
+                        full = os.path.join(root, fname)
+                        rel = os.path.relpath(full, libs_parent).replace(os.sep, "/")
+                        if rel in seen:
+                            continue
+                        seen.add(rel)
+                        comp = zipfile.ZIP_STORED if (fast_store or fname.endswith(".so")) else zipfile.ZIP_DEFLATED
                         pending.append((full, rel, comp, os.path.getsize(full)))
 
             deflated_indices = [i for i, item in enumerate(pending) if item[2] == zipfile.ZIP_DEFLATED]
@@ -484,8 +497,9 @@ def main():
         parser.add_argument("assets_dir")
         parser.add_argument("--alignment", type=int, default=4)
         parser.add_argument("--fast-store", action="store_true")
+        parser.add_argument("--libs-dir", default=None)
         args = parser.parse_args(sys.argv[2:])
-        package_aligned_apk(args.base_apk, args.out_apk, args.dex_path, args.assets_dir, args.alignment, args.fast_store)
+        package_aligned_apk(args.base_apk, args.out_apk, args.dex_path, args.assets_dir, args.alignment, args.fast_store, args.libs_dir)
         print(f"[OK] Packaged and aligned APK in single pass: {args.out_apk}")
         sys.exit(0)
 

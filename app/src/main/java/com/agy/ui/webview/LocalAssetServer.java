@@ -49,9 +49,17 @@ public final class LocalAssetServer {
         public final byte[] cachedBytes;
         public final File streamFile;
         public final boolean fromCache;
+        private final Map<String, String> immutableHeaders;
+        private final Map<String, String> noCacheHeaders;
 
         ResolvedAsset(String mime, String encoding, long length, long lastModified, byte[] cachedBytes,
                       File streamFile, boolean fromCache) {
+            this(mime, encoding, length, lastModified, cachedBytes, streamFile, fromCache, null, null);
+        }
+
+        ResolvedAsset(String mime, String encoding, long length, long lastModified, byte[] cachedBytes,
+                      File streamFile, boolean fromCache,
+                      Map<String, String> immutableHeaders, Map<String, String> noCacheHeaders) {
             this.mime = mime;
             this.encoding = encoding;
             this.length = length;
@@ -59,6 +67,13 @@ public final class LocalAssetServer {
             this.cachedBytes = cachedBytes;
             this.streamFile = streamFile;
             this.fromCache = fromCache;
+            this.immutableHeaders = immutableHeaders;
+            this.noCacheHeaders = noCacheHeaders;
+        }
+
+        Map<String, String> responseHeaders(boolean versioned) {
+            Map<String, String> pre = versioned ? immutableHeaders : noCacheHeaders;
+            return pre != null ? pre : buildResponseHeaders(length, versioned);
         }
 
         public InputStream openStream() {
@@ -78,12 +93,50 @@ public final class LocalAssetServer {
         final byte[] bytes;
         final long length;
         final long lastModified;
+        final String mime;
+        final String encoding;
+        final Map<String, String> immutableHeaders;
+        final Map<String, String> noCacheHeaders;
 
-        CachedAsset(byte[] bytes, long length, long lastModified) {
+        CachedAsset(byte[] bytes, long length, long lastModified, String mime, String encoding) {
             this.bytes = bytes;
             this.length = length;
             this.lastModified = lastModified;
+            this.mime = mime;
+            this.encoding = encoding;
+            this.immutableHeaders = buildResponseHeaders(length, true);
+            this.noCacheHeaders = buildResponseHeaders(length, false);
         }
+    }
+
+    private static Map<String, String> buildResponseHeaders(long length, boolean versioned) {
+        Map<String, String> headers = new HashMap<>(4);
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("Cache-Control", versioned
+                ? "public, max-age=31536000, immutable"
+                : "no-cache");
+        headers.put("Content-Length", String.valueOf(length));
+        return Collections.unmodifiableMap(headers);
+    }
+
+    private static boolean hasVersionQueryParam(String encodedQuery) {
+        if (encodedQuery == null || encodedQuery.isEmpty()) {
+            return false;
+        }
+        int len = encodedQuery.length();
+        int start = 0;
+        while (start < len) {
+            int amp = encodedQuery.indexOf('&', start);
+            int end = amp < 0 ? len : amp;
+            if (end - start > 2 && encodedQuery.charAt(start) == 'v' && encodedQuery.charAt(start + 1) == '=') {
+                return true;
+            }
+            if (amp < 0) {
+                break;
+            }
+            start = amp + 1;
+        }
+        return false;
     }
 
     private static final class WebRoot {
@@ -164,17 +217,10 @@ public final class LocalAssetServer {
         if (body == null) {
             return null;
         }
-        Map<String, String> headers = new HashMap<>(4);
-        headers.put("Access-Control-Allow-Origin", "*");
         // Versioned asset URLs (?v=...) allow Chromium/V8 to persist compiled bytecode cache across restarts.
-        String versionParam = uri.getQueryParameter("v");
-        headers.put("Cache-Control",
-                (versionParam != null && !versionParam.isEmpty())
-                        ? "public, max-age=31536000, immutable"
-                        : "no-cache");
-        headers.put("Content-Length", String.valueOf(asset.length));
+        boolean hasVersion = hasVersionQueryParam(uri.getEncodedQuery());
         return new WebResourceResponse(asset.mime, asset.encoding, 200, "OK",
-                Collections.unmodifiableMap(headers), body);
+                asset.responseHeaders(hasVersion), body);
     }
 
     /**
@@ -236,19 +282,19 @@ public final class LocalAssetServer {
         }
         long len = meta[0];
         long mtime = meta[1];
-        String mime = MimeTypes.getMimeType(target.getName());
-        String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
-
         synchronized (cacheLock) {
             CachedAsset hit = cache.get(canonicalTarget);
             if (hit != null && hit.length == len && hit.lastModified == mtime) {
-                return new ResolvedAsset(mime, encoding, len, mtime, hit.bytes, null, true);
+                return new ResolvedAsset(hit.mime, hit.encoding, len, mtime, hit.bytes, null, true,
+                        hit.immutableHeaders, hit.noCacheHeaders);
             }
             if (hit != null) {
                 cache.remove(canonicalTarget);
                 cacheTotalBytes -= hit.bytes.length;
             }
         }
+        String mime = MimeTypes.getMimeType(target.getName());
+        String encoding = MimeTypes.isTextMime(mime) ? "UTF-8" : null;
 
         if (len > MAX_CACHED_FILE_BYTES) {
             return new ResolvedAsset(mime, encoding, len, mtime, null, target, false);
@@ -270,12 +316,14 @@ public final class LocalAssetServer {
             return new ResolvedAsset(mime, encoding, len, mtime, null, target, false);
         }
 
+        CachedAsset entry = new CachedAsset(bytes, len, mtime, mime, encoding);
         synchronized (cacheLock) {
             evictLocked(bytes.length);
-            cache.put(canonicalTarget, new CachedAsset(bytes, len, mtime));
+            cache.put(canonicalTarget, entry);
             cacheTotalBytes += bytes.length;
         }
-        return new ResolvedAsset(mime, encoding, len, mtime, bytes, null, false);
+        return new ResolvedAsset(mime, encoding, len, mtime, bytes, null, false,
+                entry.immutableHeaders, entry.noCacheHeaders);
     }
 
     private static long[] statRegularFile(File target) {

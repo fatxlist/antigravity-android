@@ -2,6 +2,8 @@ package com.agy.core;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 
 import com.agy.bridge.AgentNotifications;
@@ -57,6 +59,14 @@ public final class NativeAgentStateObserver {
     private final Map<String, Long> recentNativeFinish = new ConcurrentHashMap<>();
     private final AgentNotifications notifications;
     private volatile boolean stopped = false;
+    private static final long PERSIST_DEBOUNCE_MS = 300L;
+    private final Handler persistHandler = new Handler(Looper.getMainLooper());
+    private final Runnable persistRunnable = new Runnable() {
+        @Override
+        public void run() {
+            persistNow();
+        }
+    };
 
     private static final class Watch {
         final String id;
@@ -112,6 +122,7 @@ public final class NativeAgentStateObserver {
 
     public void stop() {
         synchronized (this) {
+            flushPersist();
             stopped = true;
             if (instance == this) {
                 instance = null;
@@ -360,6 +371,16 @@ public final class NativeAgentStateObserver {
     }
 
     private void persist() {
+        persistHandler.removeCallbacks(persistRunnable);
+        persistHandler.postDelayed(persistRunnable, PERSIST_DEBOUNCE_MS);
+    }
+
+    private synchronized void flushPersist() {
+        persistHandler.removeCallbacks(persistRunnable);
+        persistNow();
+    }
+
+    private synchronized void persistNow() {
         try {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit()
@@ -370,15 +391,19 @@ public final class NativeAgentStateObserver {
     }
 
     private void observe(final Watch watch) {
-        int retries = 0;
+        final int[] retries = new int[]{0};
         final boolean[] sawRunning = new boolean[]{false};
+        final AtomicBoolean gotStatus = new AtomicBoolean(false);
         while (!stopped && !watch.cancelled.get()) {
             try {
+                gotStatus.set(false);
                 NativeAgentStreamClient client = new NativeAgentStreamClient(context);
                 watch.client = client;
                 client.subscribe(watch.id, new NativeAgentStreamClient.Listener() {
                     @Override
                     public boolean onState(int status, boolean fullyIdle) {
+                        gotStatus.set(true);
+                        retries[0] = 0;
                         if (stopped || watch.cancelled.get()) {
                             return false;
                         }
@@ -399,11 +424,16 @@ public final class NativeAgentStateObserver {
                         return true;
                     }
                 });
-                retries = 0;
                 if (watch.cancelled.get() || stopped) {
                     break;
                 }
-                Thread.sleep(1000L);
+                if (gotStatus.get()) {
+                    Thread.sleep(1000L);
+                } else {
+                    retries[0]++;
+                    long backoff = Math.min(15000L, 1000L * Math.min(15, retries[0]));
+                    Thread.sleep(backoff);
+                }
             } catch (InterruptedException ie) {
                 break;
             } catch (Exception e) {
@@ -415,8 +445,8 @@ public final class NativeAgentStateObserver {
                     unwatch(watch.id);
                     break;
                 }
-                retries++;
-                long backoff = Math.min(15000L, 1000L * Math.min(15, retries));
+                retries[0]++;
+                long backoff = Math.min(15000L, 1000L * Math.min(15, retries[0]));
                 try {
                     Thread.sleep(backoff);
                 } catch (InterruptedException ie) {

@@ -348,3 +348,7 @@ if (!global.__AG_CHAT_ERGONOMICS_INSTALLED__) {
     scanNow: scanNow
   };
 }
+
+if (global.__agLazy && typeof global.__agLazy.markLoaded === 'function') {
+  global.__agLazy.markLoaded('patches/chat_ergonomics.js');
+}

@@ -28,17 +28,18 @@ pub enum GitHubCheckResult {
 }
 
 pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type: &str) -> GitHubCheckResult {
-    let Some(repo) = trigger.get("repo").and_then(Value::as_str).map(str::to_string) else {
+    let Some(repo) = trigger.get("repo").and_then(Value::as_str) else {
         return GitHubCheckResult::Error;
     };
     if repo.is_empty() {
         return GitHubCheckResult::Error;
     }
-    let token = std::env::var("GITHUB_TOKEN")
+    let token: std::borrow::Cow<'_, str> = std::env::var("GITHUB_TOKEN")
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| trigger.get("token").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_default();
+        .map(std::borrow::Cow::Owned)
+        .or_else(|| trigger.get("token").and_then(Value::as_str).map(std::borrow::Cow::Borrowed))
+        .unwrap_or(std::borrow::Cow::Borrowed(""));
     let url = format!("https://api.github.com/repos/{repo}/{endpoint_type}?state=open");
     let mut req = github_trigger_agent()
         .get(&url)
@@ -53,37 +54,42 @@ pub fn check_github_repo(paths: &DaemonPaths, trigger: &mut Value, endpoint_type
             let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&txt) else {
                 return GitHubCheckResult::Error;
             };
-            let key = format!("last_{endpoint_type}_count");
-            let last_count = trigger.get(&key).and_then(Value::as_u64);
+            let key: std::borrow::Cow<'_, str> = match endpoint_type {
+                "pulls" => std::borrow::Cow::Borrowed("last_pulls_count"),
+                "issues" => std::borrow::Cow::Borrowed("last_issues_count"),
+                _ => std::borrow::Cow::Owned(format!("last_{endpoint_type}_count")),
+            };
+            let last_count = trigger.get(key.as_ref()).and_then(Value::as_u64);
             let cur_count = items.len() as u64;
+            let fired_msg = last_count.filter(|&prev| cur_count > prev).map(|_| {
+                let title = items
+                    .first()
+                    .and_then(|i| i.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("New item");
+                format!("GitHub trigger fired for {repo} ({endpoint_type}): '{title}'")
+            });
             if last_count != Some(cur_count) {
-                trigger[&key] = json!(cur_count);
+                trigger[key.as_ref()] = json!(cur_count);
             }
-            if let Some(prev) = last_count {
-                if cur_count > prev {
-                    let title = items
-                        .first()
-                        .and_then(|i| i.get("title"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("New item");
-                    log_line(paths, &format!("GitHub trigger fired for {repo} ({endpoint_type}): '{title}'"));
-                    return GitHubCheckResult::Fired;
-                }
+            if let Some(msg) = fired_msg {
+                log_line(paths, &msg);
+                return GitHubCheckResult::Fired;
             }
             GitHubCheckResult::Unchanged
         }
         Err(e) => {
-            log_line(paths, &format!("GitHub check error for {repo}: {}", redact_secrets(&e.to_string(), &[&token])));
+            log_line(paths, &format!("GitHub check error for {repo}: {}", redact_secrets(&e.to_string(), &[token.as_ref()])));
             GitHubCheckResult::Error
         }
     }
 }
 
 pub fn check_file_watcher(paths: &DaemonPaths, trigger: &mut Value) -> bool {
-    let Some(target) = trigger.get("path").and_then(Value::as_str).map(str::to_string) else {
+    let Some(target) = trigger.get("path").and_then(Value::as_str) else {
         return false;
     };
-    let Ok(meta) = std::fs::metadata(Path::new(&target)) else {
+    let Ok(meta) = std::fs::metadata(Path::new(target)) else {
         return false;
     };
     let Ok(mtime) = meta.modified() else {
@@ -96,8 +102,9 @@ pub fn check_file_watcher(paths: &DaemonPaths, trigger: &mut Value) -> bool {
         return false;
     }
     if secs > last {
+        let msg = format!("File watch trigger fired for: {target}");
         trigger["last_mtime"] = json!(secs);
-        log_line(paths, &format!("File watch trigger fired for: {target}"));
+        log_line(paths, &msg);
         return true;
     }
     false
@@ -158,12 +165,14 @@ fn reply_json(stream: &mut TcpStream, status: u16, body: &Value) {
         _ => "Error",
     };
     let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    let head = format!(
+    let mut buf = Vec::with_capacity(140 + bytes.len());
+    let _ = write!(
+        buf,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&bytes);
+    buf.extend_from_slice(&bytes);
+    let _ = stream.write_all(&buf);
     let _ = stream.flush();
 }
 

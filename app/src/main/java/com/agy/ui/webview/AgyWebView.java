@@ -6,6 +6,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.ContentInfo;
 import android.view.OnReceiveContentListener;
@@ -37,6 +38,7 @@ public final class AgyWebView extends WebView {
 
     private static final String TAG = "AgyWebView";
     private volatile ScrollActivityListener scrollActivityListener;
+    private long lastScrollNotifyMs = 0L;
     private static final String[] IMAGE_MIME_TYPES = new String[]{
             "image/png", "image/jpeg", "image/webp", "image/gif", "image/*"
     };
@@ -57,7 +59,11 @@ public final class AgyWebView extends WebView {
         super.onScrollChanged(l, t, oldl, oldt);
         ScrollActivityListener listener = this.scrollActivityListener;
         if (listener != null && (l != oldl || t != oldt)) {
-            listener.onWebViewScroll();
+            long nowMs = SystemClock.uptimeMillis();
+            if ((nowMs - lastScrollNotifyMs) >= 32L) {
+                lastScrollNotifyMs = nowMs;
+                listener.onWebViewScroll();
+            }
         }
     }
 

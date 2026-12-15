@@ -286,6 +286,7 @@ function attachMicLevelMeter(stream) {
     source.connect(analyser);
     var bins = new Uint8Array(analyser.frequencyBinCount);
     var timer = setInterval(function () {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         analyser.getByteTimeDomainData(bins);
         var sumSq = 0;

@@ -9,6 +9,7 @@ var state = {
   lastOpenAt: 0,
   opens: 0,
   observer: null,
+  observingRoot: false,
   scanTimer: 0,
   cancelPendingOpen: null
 };

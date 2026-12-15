@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -139,34 +140,17 @@ public final class CoreEventWatcher {
         if (safeLine == null || safeLine.isEmpty()) {
             return false;
         }
-        if (containsIgnoreCase(safeLine, "[lse_compat]")) {
-            return containsIgnoreCase(safeLine, "fatal:") || containsIgnoreCase(safeLine, "error:");
+        String lower = safeLine.toLowerCase(Locale.ROOT);
+        if (lower.contains("[lse_compat]")) {
+            return lower.contains("fatal:") || lower.contains("error:");
         }
-        boolean hasSig = containsIgnoreCase(safeLine, "sigill") || containsIgnoreCase(safeLine, "sigsegv");
-        if (hasSig && (containsIgnoreCase(safeLine, "installing") || containsIgnoreCase(safeLine, "handler active"))) {
+        boolean hasSig = lower.contains("sigill") || lower.contains("sigsegv");
+        if (hasSig && (lower.contains("installing") || lower.contains("handler active"))) {
             return false;
         }
-        return containsIgnoreCase(safeLine, "panic:")
-                || containsIgnoreCase(safeLine, "fatal error:")
+        return lower.contains("panic:")
+                || lower.contains("fatal error:")
                 || hasSig;
-    }
-
-    private static boolean containsIgnoreCase(String haystack, String lowerNeedle) {
-        int needleLen = lowerNeedle.length();
-        int maxStart = haystack.length() - needleLen;
-        if (maxStart < 0) {
-            return false;
-        }
-        char firstLower = lowerNeedle.charAt(0);
-        char firstUpper = Character.toUpperCase(firstLower);
-        for (int i = 0; i <= maxStart; i++) {
-            char c = haystack.charAt(i);
-            if ((c == firstLower || c == firstUpper)
-                    && haystack.regionMatches(true, i, lowerNeedle, 0, needleLen)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void handleFatalError(String safeLine) {

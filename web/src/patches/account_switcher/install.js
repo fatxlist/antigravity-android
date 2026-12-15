@@ -604,13 +604,33 @@ if (!global.__agAccountSwitcher) {
         setAccounts(readSavedAccounts());
         setAutoFailover(isAutoFailoverEnabled());
       }
+      var skippedTick = false;
       var timerId = typeof global.setInterval === 'function'
-        ? global.setInterval(function () { setAccounts(readSavedAccounts()); }, 60000)
+        ? global.setInterval(function () {
+          if (global.document && global.document.hidden) {
+            skippedTick = true;
+            return;
+          }
+          skippedTick = false;
+          setAccounts(readSavedAccounts());
+        }, 60000)
         : 0;
+      function onVisChange() {
+        if (skippedTick && global.document && !global.document.hidden) {
+          skippedTick = false;
+          setAccounts(readSavedAccounts());
+        }
+      }
+      if (global.document && typeof global.document.addEventListener === 'function') {
+        global.document.addEventListener('visibilitychange', onVisChange);
+      }
       if (typeof global.addEventListener === 'function') {
         global.addEventListener(ACCOUNTS_EVENT, onUpdated);
         return function () {
           if (timerId && typeof global.clearInterval === 'function') global.clearInterval(timerId);
+          if (global.document && typeof global.document.removeEventListener === 'function') {
+            global.document.removeEventListener('visibilitychange', onVisChange);
+          }
           if (typeof global.removeEventListener === 'function') {
             global.removeEventListener(ACCOUNTS_EVENT, onUpdated);
           }
@@ -618,6 +638,9 @@ if (!global.__agAccountSwitcher) {
       }
       return function () {
         if (timerId && typeof global.clearInterval === 'function') global.clearInterval(timerId);
+        if (global.document && typeof global.document.removeEventListener === 'function') {
+          global.document.removeEventListener('visibilitychange', onVisChange);
+        }
       };
     }, [deps.userStatus && deps.userStatus.email, deps.userStatus && deps.userStatus.userTier && deps.userStatus.userTier.description]);
 

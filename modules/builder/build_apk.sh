@@ -198,6 +198,10 @@ else
     bash "$SCRIPT_DIR/04b_build_native.sh"
 fi
 
+# Phase 04c: Build JNI Shared Library (optional fallback to CLI if compiler absent)
+echo -e "\n>>> [4c/8] Building JNI Bridge (libagy_jni.so)..."
+bash "$SCRIPT_DIR/04c_build_jni.sh" --out "$BUILD_DIR/staging/lib"
+
 # Phase 05: Stage Assets
 echo -e "\n>>> [5/8] Staging Runtime and Web Assets..."
 python3 "$SCRIPT_DIR/05_stage_assets.py" "$BUILD_DIR/staging"

@@ -3095,5 +3095,11 @@ function createMockDom() {
   capturedObserverCb([]);
   assert.equal(bodyTextReads, 0, 'lazy-loader must not scan doc.body.textContent on DOM mutations');
 
+  const webOptCheck = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  assert.ok(webOptCheck.includes('__agPauseHiddenIntervals'), 'web_optimizations.js must include __agPauseHiddenIntervals');
+  assert.ok(webOptCheck.includes('content-visibility'), 'web_optimizations.js must include content-visibility rules');
+  assert.ok(webOptCheck.includes('data-agy-long-chat'), 'web_optimizations.js must include data-agy-long-chat');
+  assert.ok(mobileBridgeSrc.includes('document.hidden'), 'mobile_bridge.js must guard voice meter with document.hidden');
+
   console.log('test android_settings & custom_provider: OK');
 }

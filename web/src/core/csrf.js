@@ -49,15 +49,15 @@ function syncCsrf() {
   var token = readCsrf();
   CONFIG.csrfToken = token;
   CONFIG.csrf_token = token;
-  try {
-    if (typeof document !== 'undefined' && document.cookie !== undefined) {
-      if (token !== lastSyncedCookieToken) {
+  if (token !== lastSyncedCookieToken) {
+    try {
+      if (typeof document !== 'undefined') {
         document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
         document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
         lastSyncedCookieToken = token;
       }
-    }
-  } catch (e) {}
+    } catch (e) {}
+  }
   return token;
 }
 

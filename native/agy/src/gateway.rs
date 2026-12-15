@@ -193,16 +193,14 @@ pub fn post_gateway_json(
 
     let body = json_body.as_bytes();
     let mut req = Vec::with_capacity(256 + body.len());
-    req.extend_from_slice(
-        format!(
-            "POST /gateway HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\n"
-        )
-        .as_bytes(),
+    let _ = write!(
+        req,
+        "POST /gateway HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\n"
     );
     if !token.is_empty() {
-        req.extend_from_slice(format!("X-Agy-Gateway-Token: {token}\r\n").as_bytes());
+        let _ = write!(req, "X-Agy-Gateway-Token: {token}\r\n");
     }
-    req.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+    let _ = write!(req, "Content-Length: {}\r\n\r\n", body.len());
     req.extend_from_slice(body);
 
     let mut reader = BufReader::new(sock);
@@ -322,19 +320,16 @@ impl GatewayClient {
 
             let body_len = body.map(|b| b.len()).unwrap_or(0);
             let mut req_buf = Vec::with_capacity(256 + body_len);
-            req_buf.extend_from_slice(
-                format!(
-                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n"
-                )
-                .as_bytes(),
+            let _ = write!(
+                req_buf,
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: keep-alive\r\n"
             );
             if !token.is_empty() {
-                req_buf.extend_from_slice(format!("X-Agy-Gateway-Token: {token}\r\n").as_bytes());
+                let _ = write!(req_buf, "X-Agy-Gateway-Token: {token}\r\n");
             }
             if let Some(b) = body {
                 req_buf.extend_from_slice(b"Content-Type: application/json; charset=utf-8\r\n");
-                req_buf.extend_from_slice(format!("Content-Length: {}\r\n", b.len()).as_bytes());
-                req_buf.extend_from_slice(b"\r\n");
+                let _ = write!(req_buf, "Content-Length: {}\r\n\r\n", b.len());
                 req_buf.extend_from_slice(b);
             } else {
                 req_buf.extend_from_slice(b"\r\n");
@@ -369,18 +364,18 @@ impl GatewayClient {
                         self.token = None;
                         continue;
                     }
-                    let text = String::from_utf8_lossy(&raw_body).trim().to_string();
                     if status >= 400 {
-                        let detail: String = text.chars().take(300).collect();
+                        let text = String::from_utf8_lossy(&raw_body);
+                        let detail: String = text.trim().chars().take(300).collect();
                         return serde_json::json!({
                             "ok": false,
                             "error": format!("Gateway HTTP {status}: {}", if detail.is_empty() { reason } else { detail })
                         });
                     }
-                    if text.is_empty() {
+                    if raw_body.iter().all(|b| b.is_ascii_whitespace()) {
                         return serde_json::json!({"ok": true});
                     }
-                    return serde_json::from_str::<serde_json::Value>(&text)
+                    return serde_json::from_slice::<serde_json::Value>(&raw_body)
                         .unwrap_or_else(|_| serde_json::json!({"ok": true}));
                 }
                 Err(e) => {
@@ -430,11 +425,13 @@ fn read_http_json_response(reader: &mut BufReader<TcpStream>) -> Result<(u16, St
             break;
         }
         if let Some((k, v)) = line.split_once(':') {
-            let lk = k.trim().to_ascii_lowercase();
+            let lk = k.trim();
             let lv = v.trim();
-            if lk == "content-length" {
+            if lk.eq_ignore_ascii_case("content-length") {
                 content_length = lv.parse::<usize>().ok();
-            } else if lk == "connection" && lv.to_ascii_lowercase().contains("close") {
+            } else if lk.eq_ignore_ascii_case("connection")
+                && lv.as_bytes().windows(5).any(|w| w.eq_ignore_ascii_case(b"close"))
+            {
                 close = true;
             }
         }
