@@ -46,7 +46,7 @@ if (!global.__AG_I18N_INSTALLED__) {
       return Promise.resolve(false);
     }
     loadedExtended[loc] = true;
-    return global.fetch('./i18n/' + loc + '.json', { cache: 'force-cache' })
+    return global.fetch('./i18n_agy/' + loc + '.json', { cache: 'force-cache' })
       .then(function (resp) {
         if (!resp || !resp.ok) {
           loadedExtended[loc] = false;

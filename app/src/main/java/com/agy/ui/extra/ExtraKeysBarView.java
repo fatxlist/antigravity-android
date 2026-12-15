@@ -177,15 +177,19 @@ public final class ExtraKeysBarView extends LinearLayout {
         this.m3Active = nextM3;
         this.m3Scheme = m3;
         int radiusDp = nextM3 ? 12 : 6;
-        int barBg = nextM3 ? m3.surfaceContainer : (dark ? 0xFF161616 : 0xFFF3F4F6);
-        int dividerColor = nextM3 ? m3.outlineVariant : (dark ? 0xFF2B2B2B : 0xFFD4D4D8);
-        int keyBg = nextM3 ? m3.surfaceContainerHighest : (dark ? 0xFF262626 : 0xFFFFFFFF);
+        int barBg = nextM3 ? m3.surfaceContainerLow : (dark ? 0xFF161616 : 0xFFF3F4F6);
+        int dividerColor = nextM3
+                ? MaterialExpressivePalette.blend(barBg, m3.outlineVariant, 0.45f)
+                : (dark ? 0xFF2B2B2B : 0xFFD4D4D8);
+        int keyBg = nextM3
+                ? (dark ? m3.surfaceContainerHigh : m3.surfaceContainerLowest)
+                : (dark ? 0xFF262626 : 0xFFFFFFFF);
         int keyPressed = nextM3
-                ? MaterialExpressivePalette.blend(m3.surfaceContainerHighest, m3.onSurface, 0.12f)
+                ? MaterialExpressivePalette.blend(keyBg, m3.onSurface, 0.10f)
                 : (dark ? 0xFF3A3A3A : 0xFFE4E4E7);
-        int keyBorder = nextM3 ? m3.outlineVariant : (dark ? 0xFF383838 : 0xFFD4D4D8);
+        int keyBorder = nextM3 ? 0 : (dark ? 0xFF383838 : 0xFFD4D4D8);
         int keyText = nextM3 ? m3.onSurface : (dark ? 0xFFF2F2F2 : 0xFF18181B);
-        int hideBg = nextM3 ? m3.surfaceContainerHigh : (dark ? 0xFF222222 : 0xFFE4E4E7);
+        int hideBg = nextM3 ? m3.surfaceContainer : (dark ? 0xFF222222 : 0xFFE4E4E7);
         int hideText = nextM3 ? m3.onSurfaceVariant : (dark ? 0xFFA1A1AA : 0xFF52525B);
 
         setBackgroundColor(barBg);
@@ -197,9 +201,9 @@ public final class ExtraKeysBarView extends LinearLayout {
         }
         int shortcutBg = nextM3 ? m3.primaryContainer : (dark ? 0xFF1E3A5F : 0xFFDBEAFE);
         int shortcutPressed = nextM3
-                ? MaterialExpressivePalette.blend(m3.primaryContainer, m3.onPrimaryContainer, 0.14f)
+                ? MaterialExpressivePalette.blend(m3.primaryContainer, m3.onPrimaryContainer, 0.12f)
                 : (dark ? 0xFF2563EB : 0xFFBFDBFE);
-        int shortcutBorder = nextM3 ? m3.primary : (dark ? 0xFF3B82F6 : 0xFF93C5FD);
+        int shortcutBorder = nextM3 ? 0 : (dark ? 0xFF3B82F6 : 0xFF93C5FD);
         int shortcutText = nextM3 ? m3.onPrimaryContainer : (dark ? 0xFFEFF6FF : 0xFF1D4ED8);
         for (TextView btn : ctrlShortcutButtons) {
             btn.setBackground(makeKeyBackground(shortcutBg, shortcutPressed, shortcutBorder, radiusDp));
@@ -225,19 +229,21 @@ public final class ExtraKeysBarView extends LinearLayout {
         int radiusDp = m3Active ? 12 : 6;
         if (ctrlActive) {
             if (m3Active && m3Scheme != null) {
-                int pressed = MaterialExpressivePalette.blend(m3Scheme.primary, m3Scheme.onPrimary, 0.16f);
-                ctrlButton.setBackground(makeKeyBackground(m3Scheme.primary, pressed, m3Scheme.primary, radiusDp));
+                int pressed = MaterialExpressivePalette.blend(m3Scheme.primary, m3Scheme.onPrimary, 0.14f);
+                ctrlButton.setBackground(makeKeyBackground(m3Scheme.primary, pressed, 0, radiusDp));
                 ctrlButton.setTextColor(m3Scheme.onPrimary);
             } else {
                 ctrlButton.setBackground(makeKeyBackground(0xFF2563EB, 0xFF1D4ED8, 0xFF60A5FA, radiusDp));
                 ctrlButton.setTextColor(Color.WHITE);
             }
         } else {
-            int keyBg = (m3Active && m3Scheme != null) ? m3Scheme.surfaceContainerHighest : (darkTheme ? 0xFF262626 : 0xFFFFFFFF);
+            int keyBg = (m3Active && m3Scheme != null)
+                    ? (darkTheme ? m3Scheme.surfaceContainerHigh : m3Scheme.surfaceContainerLowest)
+                    : (darkTheme ? 0xFF262626 : 0xFFFFFFFF);
             int keyPressed = (m3Active && m3Scheme != null)
-                    ? MaterialExpressivePalette.blend(m3Scheme.surfaceContainerHighest, m3Scheme.onSurface, 0.12f)
+                    ? MaterialExpressivePalette.blend(keyBg, m3Scheme.onSurface, 0.10f)
                     : (darkTheme ? 0xFF3A3A3A : 0xFFE4E4E7);
-            int keyBorder = (m3Active && m3Scheme != null) ? m3Scheme.outlineVariant : (darkTheme ? 0xFF383838 : 0xFFD4D4D8);
+            int keyBorder = (m3Active && m3Scheme != null) ? 0 : (darkTheme ? 0xFF383838 : 0xFFD4D4D8);
             int keyText = (m3Active && m3Scheme != null) ? m3Scheme.onSurface : (darkTheme ? 0xFFF2F2F2 : 0xFF18181B);
             ctrlButton.setBackground(makeKeyBackground(keyBg, keyPressed, keyBorder, radiusDp));
             ctrlButton.setTextColor(keyText);
@@ -302,19 +308,23 @@ public final class ExtraKeysBarView extends LinearLayout {
 
     private StateListDrawable makeKeyBackground(int normalColor, int pressedColor, int strokeColor, int radiusDp) {
         float radius = dp(radiusDp);
-        int stroke = dp(1);
+        int stroke = strokeColor != 0 ? dp(1) : 0;
 
         GradientDrawable normal = new GradientDrawable();
         normal.setShape(GradientDrawable.RECTANGLE);
         normal.setCornerRadius(radius);
         normal.setColor(normalColor);
-        normal.setStroke(stroke, strokeColor);
+        if (stroke > 0) {
+            normal.setStroke(stroke, strokeColor);
+        }
 
         GradientDrawable pressed = new GradientDrawable();
         pressed.setShape(GradientDrawable.RECTANGLE);
         pressed.setCornerRadius(radius);
         pressed.setColor(pressedColor);
-        pressed.setStroke(stroke, strokeColor);
+        if (stroke > 0) {
+            pressed.setStroke(stroke, strokeColor);
+        }
 
         StateListDrawable states = new StateListDrawable();
         states.addState(new int[]{android.R.attr.state_pressed}, pressed);

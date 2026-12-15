@@ -59,7 +59,9 @@ public final class LocalPreviewDialog extends Dialog {
         boolean hasM3 = m3 != null;
         int bgColor = hasM3 ? m3.surface : (darkTheme ? 0xFF101010 : 0xFFFFFFFF);
         int barBg = hasM3 ? m3.surfaceContainer : (darkTheme ? 0xFF1A1A1A : 0xFFF4F4F5);
-        int dividerColor = hasM3 ? m3.outlineVariant : (darkTheme ? 0xFF2D2D2D : 0xFFE4E4E7);
+        int dividerColor = hasM3
+                ? MaterialExpressivePalette.blend(barBg, m3.outlineVariant, 0.45f)
+                : (darkTheme ? 0xFF2D2D2D : 0xFFE4E4E7);
         int textColor = hasM3 ? m3.onSecondaryContainer : (darkTheme ? 0xFFF4F4F5 : 0xFF18181B);
         int subTextColor = hasM3 ? m3.onSurfaceVariant : (darkTheme ? 0xFFA1A1AA : 0xFF52525B);
         int btnBg = hasM3 ? m3.secondaryContainer : (darkTheme ? 0xFF27272A : 0xFFE4E4E7);

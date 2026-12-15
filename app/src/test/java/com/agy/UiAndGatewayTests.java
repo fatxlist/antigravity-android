@@ -198,10 +198,10 @@ final class UiAndGatewayTests {
                         && ThemeColors.isDarkColor(ThemeColors.COLOR_OLED_BLACK));
 
         check("M3 Expressive fallback light/dark surfaces & primary",
-                MaterialExpressivePalette.DEFAULT_LIGHT.surface == 0xFFFCF8FF
-                        && MaterialExpressivePalette.DEFAULT_DARK.surface == 0xFF131218
-                        && "#5641c6".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_LIGHT.primary))
-                        && "#c8bfff".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_DARK.primary)));
+                MaterialExpressivePalette.DEFAULT_LIGHT.surface == 0xFFFAF8FF
+                        && MaterialExpressivePalette.DEFAULT_DARK.surface == 0xFF141218
+                        && "#5d53b4".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_LIGHT.primary))
+                        && "#c9bfff".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_DARK.primary)));
         check("M3 Expressive blend clamps and interpolates",
                 MaterialExpressivePalette.blend(0xFF000000, 0xFFFFFFFF, -0.5f) == 0xFF000000
                         && MaterialExpressivePalette.blend(0xFF000000, 0xFFFFFFFF, 1.5f) == 0xFFFFFFFF
@@ -210,8 +210,8 @@ final class UiAndGatewayTests {
         JSONObject dualObj = new JSONObject(dualJson);
         check("M3 Expressive dualJson contains light/dark tokens",
                 !dualObj.optBoolean("dynamic", true)
-                        && "#5641c6".equals(dualObj.getJSONObject("light").optString("--md-sys-color-primary"))
-                        && "#131218".equals(dualObj.getJSONObject("dark").optString("--md-sys-color-surface")));
+                        && "#5d53b4".equals(dualObj.getJSONObject("light").optString("--md-sys-color-primary"))
+                        && "#141218".equals(dualObj.getJSONObject("dark").optString("--md-sys-color-surface")));
     }
 
     private static void testHostActivityResolverCascadeId() {

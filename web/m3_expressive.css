@@ -1,44 +1,52 @@
 /* Material 3 Expressive Theme for Antigravity WebView UI
  * Scoped strictly under html.agy-m3-expressive so the default theme is untouched when off.
- * Uses solid opaque tonal surfaces, M3 Expressive corner scale, tactile spring press morphs,
+ * Uses solid opaque tonal surfaces, calm tonal elevation instead of heavy borders,
+ * M3 Expressive corner scale, tactile spring press morphs on primary CTAs,
  * zero backdrop-filter/blur, and full compatibility with AMOLED Pure Black & Reduce Animations.
  */
 
 html.agy-m3-expressive {
-  /* M3 Expressive Dark Palette (Indigo / Violet fallback; overridden by #agy-m3-dynamic-tokens when Dynamic Color is active) */
-  --md-sys-color-primary: #c8bfff;
-  --md-sys-color-on-primary: #2a1288;
-  --md-sys-color-primary-container: #402aa8;
-  --md-sys-color-on-primary-container: #e4dfff;
-  --md-sys-color-secondary: #c8c3dd;
-  --md-sys-color-on-secondary: #302d44;
-  --md-sys-color-secondary-container: #47435b;
-  --md-sys-color-on-secondary-container: #e4dff9;
-  --md-sys-color-tertiary: #f4b2d7;
-  --md-sys-color-on-tertiary: #4d1f3d;
-  --md-sys-color-tertiary-container: #673554;
-  --md-sys-color-on-tertiary-container: #ffd8ec;
-  --md-sys-color-surface: #131218;
-  --md-sys-color-surface-dim: #131218;
-  --md-sys-color-surface-bright: #393740;
-  --md-sys-color-surface-container-lowest: #0e0d13;
-  --md-sys-color-surface-container-low: #1b1a21;
-  --md-sys-color-surface-container: #201e26;
-  --md-sys-color-surface-container-high: #2a2831;
-  --md-sys-color-surface-container-highest: #35333c;
-  --md-sys-color-on-surface: #e5e1ec;
-  --md-sys-color-on-surface-variant: #c8c4d4;
-  --md-sys-color-outline: #918f9d;
-  --md-sys-color-outline-variant: #474651;
+  /* M3 Expressive Dark Palette (Indigo / Violet Tone 6 fallback; overridden by #agy-m3-dynamic-tokens when Dynamic Color is active) */
+  --md-sys-color-primary: #c9bfff;
+  --md-sys-color-on-primary: #2e2283;
+  --md-sys-color-primary-container: #453a9b;
+  --md-sys-color-on-primary-container: #e5deff;
+  --md-sys-color-secondary: #c9c4dc;
+  --md-sys-color-on-secondary: #312e41;
+  --md-sys-color-secondary-container: #474459;
+  --md-sys-color-on-secondary-container: #e5e0f9;
+  --md-sys-color-tertiary: #ecb8cf;
+  --md-sys-color-on-tertiary: #482538;
+  --md-sys-color-tertiary-container: #613b4f;
+  --md-sys-color-on-tertiary-container: #ffd8e9;
+  --md-sys-color-surface: #141218;
+  --md-sys-color-surface-dim: #141218;
+  --md-sys-color-surface-bright: #3b383e;
+  --md-sys-color-surface-container-lowest: #0f0d13;
+  --md-sys-color-surface-container-low: #1d1b20;
+  --md-sys-color-surface-container: #211f26;
+  --md-sys-color-surface-container-high: #2b2930;
+  --md-sys-color-surface-container-highest: #36343b;
+  --md-sys-color-on-surface: #e6e0e9;
+  --md-sys-color-on-surface-variant: #cac4d0;
+  --md-sys-color-outline: #938f99;
+  --md-sys-color-outline-variant: #49454f;
   --md-sys-color-error: #ffb4ab;
   --md-sys-color-on-error: #690005;
   --md-sys-color-error-container: #93000a;
   --md-sys-color-on-error-container: #ffdad6;
-  --md-sys-color-inverse-surface: #e5e1ec;
-  --md-sys-color-inverse-on-surface: #302f36;
-  --md-sys-color-inverse-primary: #5641c6;
+  --md-sys-color-inverse-surface: #e6e0e9;
+  --md-sys-color-inverse-on-surface: #313036;
+  --md-sys-color-inverse-primary: #5d53b4;
   --md-sys-color-success: #8bd69b;
   --md-sys-color-warning: #f5bc6f;
+
+  /* Derived calm hierarchy & elevation tokens */
+  --md-agy-hairline: color-mix(in srgb, var(--md-sys-color-outline-variant) 58%, transparent);
+  --md-agy-muted-fg: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 80%, var(--md-sys-color-surface));
+  --md-agy-placeholder-fg: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 64%, var(--md-sys-color-surface));
+  --md-agy-elev-1: 0 2px 10px rgba(0, 0, 0, 0.26);
+  --md-agy-elev-2: 0 8px 24px rgba(0, 0, 0, 0.36);
 
   /* M3 Expressive Shape Scale */
   --md-sys-shape-corner-xs: 4px;
@@ -55,40 +63,46 @@ html.agy-m3-expressive {
 }
 
 html.agy-m3-expressive.light {
-  /* M3 Expressive Light Palette */
-  --md-sys-color-primary: #5641c6;
+  /* M3 Expressive Light Palette (Tone 98 surface) */
+  --md-sys-color-primary: #5d53b4;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #e4dfff;
-  --md-sys-color-on-primary-container: #170065;
-  --md-sys-color-secondary: #5e5b74;
+  --md-sys-color-primary-container: #e5deff;
+  --md-sys-color-on-primary-container: #190a66;
+  --md-sys-color-secondary: #5f5c71;
   --md-sys-color-on-secondary: #ffffff;
-  --md-sys-color-secondary-container: #e4dff9;
-  --md-sys-color-on-secondary-container: #1b192e;
-  --md-sys-color-tertiary: #824c6d;
+  --md-sys-color-secondary-container: #e5e0f9;
+  --md-sys-color-on-secondary-container: #1c192b;
+  --md-sys-color-tertiary: #7c5267;
   --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #ffd8ec;
-  --md-sys-color-on-tertiary-container: #350927;
-  --md-sys-color-surface: #fcf8ff;
-  --md-sys-color-surface-dim: #dcd8e4;
-  --md-sys-color-surface-bright: #fcf8ff;
+  --md-sys-color-tertiary-container: #ffd8e9;
+  --md-sys-color-on-tertiary-container: #301122;
+  --md-sys-color-surface: #faf8ff;
+  --md-sys-color-surface-dim: #dad7e2;
+  --md-sys-color-surface-bright: #faf8ff;
   --md-sys-color-surface-container-lowest: #ffffff;
-  --md-sys-color-surface-container-low: #f6f2fc;
-  --md-sys-color-surface-container: #f0ecf7;
-  --md-sys-color-surface-container-high: #eae6f1;
-  --md-sys-color-surface-container-highest: #e4e0ec;
-  --md-sys-color-on-surface: #1b1b21;
-  --md-sys-color-on-surface-variant: #474651;
-  --md-sys-color-outline: #777582;
-  --md-sys-color-outline-variant: #c8c4d4;
+  --md-sys-color-surface-container-low: #f4f2fa;
+  --md-sys-color-surface-container: #eeebf4;
+  --md-sys-color-surface-container-high: #e8e5ee;
+  --md-sys-color-surface-container-highest: #e2dfe9;
+  --md-sys-color-on-surface: #1c1b20;
+  --md-sys-color-on-surface-variant: #49454f;
+  --md-sys-color-outline: #7a757f;
+  --md-sys-color-outline-variant: #cac4d0;
   --md-sys-color-error: #ba1a1a;
   --md-sys-color-on-error: #ffffff;
   --md-sys-color-error-container: #ffdad6;
   --md-sys-color-on-error-container: #410002;
-  --md-sys-color-inverse-surface: #302f36;
+  --md-sys-color-inverse-surface: #313036;
   --md-sys-color-inverse-on-surface: #f3effa;
-  --md-sys-color-inverse-primary: #c8bfff;
+  --md-sys-color-inverse-primary: #c9bfff;
   --md-sys-color-success: #2e6c3e;
   --md-sys-color-warning: #8a5300;
+
+  --md-agy-hairline: color-mix(in srgb, var(--md-sys-color-outline-variant) 48%, transparent);
+  --md-agy-muted-fg: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 80%, var(--md-sys-color-surface));
+  --md-agy-placeholder-fg: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 64%, var(--md-sys-color-surface));
+  --md-agy-elev-1: 0 2px 8px rgba(0, 0, 0, 0.08);
+  --md-agy-elev-2: 0 6px 20px rgba(0, 0, 0, 0.12);
 }
 
 /* Map upstream app & Tailwind CSS variables (!important beats inline Onyx styles from main.js) */
@@ -96,16 +110,16 @@ html.agy-m3-expressive,
 html.agy-m3-expressive body[data-agy-theme],
 html.agy-m3-expressive .theme-standalone {
   --bg-main: var(--md-sys-color-surface) !important;
-  --bg-card: var(--md-sys-color-surface-container) !important;
+  --bg-card: var(--md-sys-color-surface-container-low) !important;
   --background: var(--md-sys-color-surface) !important;
   --shell: var(--md-sys-color-surface) !important;
   --shell-canvas: var(--md-sys-color-surface) !important;
   --sidebar: var(--md-sys-color-surface-container-low) !important;
-  --sidebar-muted: var(--md-sys-color-surface-container) !important;
+  --sidebar-muted: var(--md-sys-color-surface-container-low) !important;
   --sidebar-secondary: var(--md-sys-color-secondary-container) !important;
-  --muted: var(--md-sys-color-surface-container) !important;
-  --muted-foreground: var(--md-sys-color-on-surface-variant) !important;
-  --placeholder: var(--md-sys-color-on-surface-variant) !important;
+  --muted: var(--md-sys-color-surface-container-low) !important;
+  --muted-foreground: var(--md-agy-muted-fg) !important;
+  --placeholder: var(--md-agy-placeholder-fg) !important;
   --foreground: var(--md-sys-color-on-surface) !important;
   --text-primary: var(--md-sys-color-on-surface) !important;
   --text-secondary: var(--md-sys-color-on-surface-variant) !important;
@@ -115,21 +129,22 @@ html.agy-m3-expressive .theme-standalone {
   --cta-foreground: var(--md-sys-color-on-primary) !important;
   --link: var(--md-sys-color-primary) !important;
   --accent-glow: var(--md-sys-color-primary) !important;
-  --secondary: var(--md-sys-color-secondary-container) !important;
-  --secondary-foreground: var(--md-sys-color-on-secondary-container) !important;
-  --card: var(--md-sys-color-surface-container) !important;
-  --glass: var(--md-sys-color-surface-container) !important;
+  --secondary: var(--md-sys-color-surface-container) !important;
+  --secondary-foreground: var(--md-sys-color-on-surface-variant) !important;
+  --card: var(--md-sys-color-surface-container-low) !important;
+  --glass: var(--md-sys-color-surface-container-low) !important;
   --onyx-frame: var(--md-sys-color-surface-container-low) !important;
   --onyx-well: var(--md-sys-color-surface-container-low) !important;
-  --onyx-raised: var(--md-sys-color-surface-container) !important;
+  --onyx-raised: var(--md-sys-color-surface-container-low) !important;
   --onyx-selected: var(--md-sys-color-secondary-container) !important;
-  --onyx-key: var(--md-sys-color-surface-container-highest) !important;
-  --border: var(--md-sys-color-outline-variant) !important;
-  --card-border: var(--md-sys-color-outline-variant) !important;
-  --glass-border: var(--md-sys-color-outline-variant) !important;
+  --onyx-key: var(--md-sys-color-surface-container-high) !important;
+  --border: var(--md-agy-hairline) !important;
+  --card-border: var(--md-agy-hairline) !important;
+  --glass-border: var(--md-agy-hairline) !important;
   --glass-highlight: transparent !important;
   --glass-shadow: none !important;
   --nux-chip-shadow: none !important;
+  --scrim: rgb(0 0 0 / 0.32) !important;
   --error: var(--md-sys-color-error) !important;
   --warning: var(--md-sys-color-warning) !important;
   --success: var(--md-sys-color-success) !important;
@@ -161,8 +176,8 @@ html.dark.agy-m3-expressive.agy-oled-black body[data-agy-theme] {
   --onyx-frame: #000000 !important;
   --card: var(--md-sys-color-surface-container-low) !important;
   --glass: var(--md-sys-color-surface-container-low) !important;
-  --muted: var(--md-sys-color-surface-container) !important;
-  --onyx-raised: var(--md-sys-color-surface-container) !important;
+  --muted: var(--md-sys-color-surface-container-low) !important;
+  --onyx-raised: var(--md-sys-color-surface-container-low) !important;
   --sdk-color-canvas: #000000 !important;
   --sdk-background-viewport: #000000 !important;
   --sdk-background-base: #000000 !important;
@@ -194,9 +209,11 @@ html.agy-m3-expressive .quick-input-widget.surface-glass {
   backdrop-filter: none !important;
 }
 
-/* Primary Send button & CTAs: pill resting shape morphing to md (12px) on active press */
+/* Primary Send button & Voice Live CTA: tonal/primary pill morphing to md (12px) on active press */
 html.agy-m3-expressive .agy-send-button,
-html.agy-m3-expressive body[data-agy-theme] .agy-send-button {
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button,
+html.agy-m3-expressive [data-testid="voice-live-pill"],
+html.agy-m3-expressive body[data-agy-theme] [data-testid="voice-live-pill"] {
   border-radius: var(--md-sys-shape-corner-full) !important;
   box-shadow: none !important;
   transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
@@ -209,30 +226,55 @@ html.agy-m3-expressive body[data-agy-theme] .agy-send-button:not(:disabled) {
   box-shadow: none !important;
 }
 
+html.agy-m3-expressive .agy-send-button:disabled,
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button:disabled {
+  background-color: var(--md-sys-color-surface-container-highest) !important;
+  color: var(--md-agy-placeholder-fg) !important;
+  box-shadow: none !important;
+}
+
 html.agy-m3-expressive .agy-send-button:not(:disabled):active,
-html.agy-m3-expressive body[data-agy-theme] .agy-send-button:not(:disabled):active {
+html.agy-m3-expressive body[data-agy-theme] .agy-send-button:not(:disabled):active,
+html.agy-m3-expressive [data-testid="voice-live-pill"]:active,
+html.agy-m3-expressive body[data-agy-theme] [data-testid="voice-live-pill"]:active {
   border-radius: var(--md-sys-shape-corner-md) !important;
 }
 
-/* Composer dock: tonal surface-container-high, 28px expressive shape, crisp focus outline */
+html.agy-m3-expressive [data-testid="voice-live-pill"]:not(.bg-red-600),
+html.agy-m3-expressive body[data-agy-theme] [data-testid="voice-live-pill"]:not(.bg-red-600) {
+  background-color: var(--md-sys-color-primary-container) !important;
+  color: var(--md-sys-color-on-primary-container) !important;
+}
+
+html.agy-m3-expressive [data-testid="voice-live-pill"].bg-red-600,
+html.agy-m3-expressive body[data-agy-theme] [data-testid="voice-live-pill"].bg-red-600 {
+  background-color: var(--md-sys-color-error) !important;
+  color: var(--md-sys-color-on-error) !important;
+}
+
+/* Composer dock: calm tonal surface-container, 28px expressive shape, zero border/shadow, crisp inset focus */
 html.agy-m3-expressive .surface-composer,
-html.agy-m3-expressive body[data-agy-theme] .surface-composer {
-  background-color: var(--md-sys-color-surface-container-high) !important;
+html.agy-m3-expressive body[data-agy-theme] .surface-composer,
+html.agy-m3-expressive .agy-floating-composer-pill,
+html.agy-m3-expressive body[data-agy-theme] .agy-floating-composer-pill {
+  background-color: var(--md-sys-color-surface-container) !important;
   border-radius: var(--md-sys-shape-corner-xl) !important;
-  box-shadow: 0 0 0 1px var(--md-sys-color-outline-variant) !important;
+  border: none !important;
+  box-shadow: none !important;
   transition: box-shadow var(--md-sys-motion-effects-fast) !important;
 }
 
 html.agy-m3-expressive .surface-composer > .surface-composer-card,
 html.agy-m3-expressive body[data-agy-theme] .surface-composer > .surface-composer-card {
-  background-color: var(--md-sys-color-surface-container-high) !important;
-  border-radius: calc(var(--md-sys-shape-corner-xl) - 1px) !important;
+  background-color: var(--md-sys-color-surface-container) !important;
+  border-radius: var(--md-sys-shape-corner-xl) !important;
+  border: none !important;
   box-shadow: none !important;
 }
 
 html.agy-m3-expressive .surface-composer:focus-within,
 html.agy-m3-expressive body[data-agy-theme] .surface-composer:focus-within {
-  box-shadow: 0 0 0 2px var(--md-sys-color-primary) !important;
+  box-shadow: inset 0 0 0 1.5px var(--md-sys-color-primary) !important;
 }
 
 html.agy-m3-expressive .surface-composer:focus-within > .surface-composer-card,
@@ -240,21 +282,49 @@ html.agy-m3-expressive body[data-agy-theme] .surface-composer:focus-within > .su
   box-shadow: none !important;
 }
 
-/* User message bubbles: tonal container with directional expressive tail corner */
+/* M3 Search Bars & Swarm Chip */
+html.agy-m3-expressive input[type="search"],
+html.agy-m3-expressive input.agy-field,
+html.agy-m3-expressive body[data-agy-theme] input[type="search"],
+html.agy-m3-expressive body[data-agy-theme] input.agy-field {
+  background-color: var(--md-sys-color-surface-container-high) !important;
+  color: var(--md-sys-color-on-surface) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+html.agy-m3-expressive input[type="search"]:focus,
+html.agy-m3-expressive input[type="search"]:focus-visible,
+html.agy-m3-expressive input.agy-field:focus,
+html.agy-m3-expressive input.agy-field:focus-visible,
+html.agy-m3-expressive body[data-agy-theme] input[type="search"]:focus,
+html.agy-m3-expressive body[data-agy-theme] input.agy-field:focus {
+  box-shadow: inset 0 0 0 1.5px var(--md-sys-color-primary) !important;
+  outline: none !important;
+}
+
+html.agy-m3-expressive [data-agy-swarm-chip="true"] {
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  border-color: transparent !important;
+  border-radius: var(--md-sys-shape-corner-full) !important;
+}
+
+/* User message bubbles: calm tonal container with directional expressive tail corner */
 html.agy-m3-expressive .agy-user-bubble,
 html.agy-m3-expressive body[data-agy-theme] .agy-user-bubble {
-  background-color: var(--md-sys-color-surface-container-high) !important;
+  background-color: var(--md-sys-color-surface-container) !important;
   color: var(--md-sys-color-on-surface) !important;
   border-radius: var(--md-sys-shape-corner-lg-inc) var(--md-sys-shape-corner-lg-inc) var(--md-sys-shape-corner-sm) var(--md-sys-shape-corner-lg-inc) !important;
   box-shadow: none !important;
-  border: 1px solid var(--md-sys-color-outline-variant) !important;
+  border: none !important;
 }
 
 html.agy-m3-expressive .agy-user-bubble.agy-user-bubble-tinted,
 html.agy-m3-expressive body[data-agy-theme] .agy-user-bubble.agy-user-bubble-tinted {
   background-color: var(--md-sys-color-primary-container) !important;
   color: var(--md-sys-color-on-primary-container) !important;
-  border-color: transparent !important;
+  border: none !important;
   box-shadow: none !important;
 }
 
@@ -292,9 +362,9 @@ html.agy-m3-expressive .artifact-card,
 html.agy-m3-expressive .agy-callout,
 html.agy-m3-expressive body[data-agy-theme] .agy-card,
 html.agy-m3-expressive body[data-agy-theme] .artifact-card {
-  background-color: var(--md-sys-color-surface-container) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
-  border-radius: var(--md-sys-shape-corner-lg-inc) !important;
+  background-color: var(--md-sys-color-surface-container-low) !important;
+  border-color: var(--md-agy-hairline) !important;
+  border-radius: var(--md-sys-shape-corner-lg) !important;
   box-shadow: none !important;
 }
 
@@ -303,7 +373,8 @@ html.agy-m3-expressive body[data-agy-theme] .agy-dialog:not([class*="rounded-non
 html.agy-m3-expressive .agy-takeover-card {
   background-color: var(--md-sys-color-surface-container-high) !important;
   border-radius: var(--md-sys-shape-corner-xl) !important;
-  box-shadow: 0 0 0 1px var(--md-sys-color-outline-variant) !important;
+  border: none !important;
+  box-shadow: var(--md-agy-elev-2) !important;
 }
 
 html.agy-m3-expressive [data-testid="bottom-sheet"],
@@ -311,14 +382,14 @@ html.agy-m3-expressive .aux-drawer-popup {
   background-color: var(--md-sys-color-surface-container-low) !important;
   border-top-left-radius: var(--md-sys-shape-corner-xl) !important;
   border-top-right-radius: var(--md-sys-shape-corner-xl) !important;
-  box-shadow: 0 -1px 0 var(--md-sys-color-outline-variant) !important;
+  box-shadow: var(--md-agy-elev-2) !important;
 }
 
 /* Segmented Toggle Groups & Switches */
 html.agy-m3-expressive [data-slot="toggle-group"],
 html.agy-m3-expressive body[data-agy-theme] [data-slot="toggle-group"] {
-  background-color: var(--md-sys-color-surface-container-highest) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
+  background-color: var(--md-sys-color-surface-container) !important;
+  border-color: transparent !important;
   border-radius: var(--md-sys-shape-corner-full) !important;
   box-shadow: none !important;
 }
@@ -356,33 +427,34 @@ html.agy-m3-expressive #agy-native-settings-pane.light {
 
 html.agy-m3-expressive #agy-native-settings-pane .agy-set-group {
   background: var(--md-sys-color-surface-container-low);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   border-radius: var(--md-sys-shape-corner-lg-inc);
   padding: 12px 14px;
 }
 
 html.agy-m3-expressive .agy-set-heading,
 html.agy-m3-expressive .ag-mb-sec-heading {
-  color: var(--md-sys-color-primary) !important;
+  color: var(--md-sys-color-on-surface-variant) !important;
+  font-weight: 600;
   opacity: 1 !important;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 html.agy-m3-expressive .agy-set-row {
-  border-bottom-color: var(--md-sys-color-outline-variant) !important;
+  border-bottom-color: var(--md-agy-hairline) !important;
 }
 
 html.agy-m3-expressive .agy-pane-hdr {
-  border-bottom-color: var(--md-sys-color-outline-variant) !important;
+  border-bottom-color: var(--md-agy-hairline) !important;
 }
 
 html.agy-m3-expressive .agy-pane-back,
 html.agy-m3-expressive .agy-set-btn,
 html.agy-m3-expressive .ag-mb-btn-secondary {
   border-radius: var(--md-sys-shape-corner-full) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
-  background: var(--md-sys-color-surface-container-high) !important;
-  color: var(--md-sys-color-on-surface) !important;
+  border-color: transparent !important;
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
   transition: border-radius var(--md-sys-motion-spatial-fast), background-color var(--md-sys-motion-effects-fast) !important;
 }
 
@@ -395,8 +467,8 @@ html.agy-m3-expressive .ag-mb-btn:active {
 
 html.agy-m3-expressive .agy-seg {
   border-radius: var(--md-sys-shape-corner-full) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
-  background: var(--md-sys-color-surface-container-highest) !important;
+  border-color: transparent !important;
+  background: var(--md-sys-color-surface-container) !important;
 }
 
 html.agy-m3-expressive .agy-seg-btn.active {
@@ -429,13 +501,13 @@ html.agy-m3-expressive .ag-mb-toggle[aria-checked="true"]::after {
 
 html.agy-m3-expressive .ag-mb-card {
   background: var(--md-sys-color-surface-container-low) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
+  border: none !important;
   border-radius: var(--md-sys-shape-corner-lg-inc) !important;
 }
 
 html.agy-m3-expressive .ag-mb-row,
 html.agy-m3-expressive .ag-mb-row-col {
-  border-top-color: var(--md-sys-color-outline-variant) !important;
+  border-top-color: var(--md-agy-hairline) !important;
 }
 
 html.agy-m3-expressive .ag-mb-btn {
@@ -461,7 +533,7 @@ html.agy-m3-expressive .ag-mb-input,
 html.agy-m3-expressive .ag-mb-select {
   background: var(--md-sys-color-surface-container-highest) !important;
   color: var(--md-sys-color-on-surface) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
+  border-color: transparent !important;
   border-radius: var(--md-sys-shape-corner-md) !important;
 }
 
@@ -469,17 +541,17 @@ html.agy-m3-expressive #ag-mb-drawer,
 html.agy-m3-expressive #ag-mb-path-card {
   background: var(--md-sys-color-surface-container-high) !important;
   color: var(--md-sys-color-on-surface) !important;
-  border-color: var(--md-sys-color-outline-variant) !important;
+  border: none !important;
   border-radius: var(--md-sys-shape-corner-xl) !important;
-  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.24) !important;
+  box-shadow: var(--md-agy-elev-2) !important;
 }
 
 html.agy-m3-expressive #ag-mb-share-banner {
   background: var(--md-sys-color-primary-container) !important;
   color: var(--md-sys-color-on-primary-container) !important;
-  border-color: var(--md-sys-color-primary) !important;
+  border-color: transparent !important;
   border-radius: var(--md-sys-shape-corner-lg) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18) !important;
+  box-shadow: var(--md-agy-elev-1) !important;
 }
 
 html.agy-m3-expressive #ag-mb-toast {
@@ -487,7 +559,7 @@ html.agy-m3-expressive #ag-mb-toast {
   color: var(--md-sys-color-inverse-on-surface) !important;
   border-color: transparent !important;
   border-radius: var(--md-sys-shape-corner-full) !important;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22) !important;
+  box-shadow: var(--md-agy-elev-1) !important;
 }
 
 /* Expressive Typography Hierarchy */
@@ -500,6 +572,7 @@ html.agy-m3-expressive h2 {
 /* Reduced motion & no-animations guard: keep state clarity without spatial morphing */
 @media (prefers-reduced-motion: reduce) {
   html.agy-m3-expressive .agy-send-button,
+  html.agy-m3-expressive [data-testid="voice-live-pill"],
   html.agy-m3-expressive .agy-sidebar-row,
   html.agy-m3-expressive .surface-composer,
   html.agy-m3-expressive .agy-pane-back,
@@ -511,6 +584,7 @@ html.agy-m3-expressive h2 {
 }
 
 html.no-animations.agy-m3-expressive .agy-send-button,
+html.no-animations.agy-m3-expressive [data-testid="voice-live-pill"],
 html.no-animations.agy-m3-expressive .agy-sidebar-row,
 html.no-animations.agy-m3-expressive .surface-composer,
 html.no-animations.agy-m3-expressive .agy-pane-back,

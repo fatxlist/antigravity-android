@@ -31,25 +31,39 @@ class TestAutoUpdate(unittest.TestCase):
             zf.writestr("main.js", "console.log('new');")
             zf.writestr("compiled_tailwind.css", "body{}")
             zf.writestr("index.html", "<html>upstream</html>")
+            zf.writestr("m3_expressive.css", "/* upstream */")
+            zf.writestr("i18n/en.json", '{"4526237089526874200":{"message":"Account"}}')
+            zf.writestr("i18n/en-XA.json", '{"pseudo":true}')
             zf.writestr("prism/components/prism-latex.min.js", "/*latex*/")
 
         fake_bin = b"\x7fELF" + b"\x00" * 128 + buf.getvalue() + b"\x7fELF" + b"\x00" * 64
         with tempfile.TemporaryDirectory() as tmp:
             ext_dir = os.path.join(tmp, "ext")
             web_dir = os.path.join(tmp, "web")
-            os.makedirs(web_dir)
+            os.makedirs(os.path.join(web_dir, "i18n_agy"))
             with open(os.path.join(web_dir, "index.html"), "w", encoding="utf-8") as f:
                 f.write("<html>custom-android</html>")
             with open(os.path.join(web_dir, "patch_main.py"), "w", encoding="utf-8") as f:
                 f.write("# custom")
+            with open(os.path.join(web_dir, "m3_expressive.css"), "w", encoding="utf-8") as f:
+                f.write("/* custom-m3 */")
+            with open(os.path.join(web_dir, "i18n_agy", "ru.json"), "w", encoding="utf-8") as f:
+                f.write('{"Ask anything":"custom-ru"}')
 
             n = auto_update.extract_embedded_web_zip(fake_bin, ext_dir)
-            self.assertEqual(n, 4)
+            self.assertEqual(n, 7)
             synced = auto_update.sync_web_assets(ext_dir, web_dir)
-            self.assertEqual(synced, 3)
+            self.assertEqual(synced, 4)
 
             with open(os.path.join(web_dir, "index.html"), "r", encoding="utf-8") as f:
                 self.assertEqual(f.read(), "<html>custom-android</html>")
+            with open(os.path.join(web_dir, "m3_expressive.css"), "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "/* custom-m3 */")
+            with open(os.path.join(web_dir, "i18n_agy", "ru.json"), "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), '{"Ask anything":"custom-ru"}')
+            with open(os.path.join(web_dir, "i18n", "en.json"), "r", encoding="utf-8") as f:
+                self.assertIn("Account", f.read())
+            self.assertFalse(os.path.exists(os.path.join(web_dir, "i18n", "en-XA.json")))
             with open(os.path.join(web_dir, "main.js"), "r", encoding="utf-8") as f:
                 self.assertEqual(f.read(), "console.log('new');")
             self.assertTrue(os.path.isfile(os.path.join(web_dir, "prism", "components", "prism-latex.min.js")))

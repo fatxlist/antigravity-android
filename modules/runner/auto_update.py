@@ -38,11 +38,12 @@ CUSTOM_WEB_FILES = {
     "build.sh",
     "compact_layout.css",
     "custom_provider.css",
+    "m3_expressive.css",
     "patch_main.py",
     "src.manifest",
     "test_harness.html",
 }
-CUSTOM_WEB_DIRS = {"src", "tests", "generated", "i18n"}
+CUSTOM_WEB_DIRS = {"src", "tests", "generated", "i18n_agy"}
 
 
 def sha256_file(path: str) -> str:
@@ -139,6 +140,9 @@ def sync_web_assets(extracted_dir: str, web_dir: str) -> int:
             dirs[:] = [d for d in dirs if d not in CUSTOM_WEB_DIRS]
         for fname in files:
             rel_path = fname if rel_root == "." else os.path.join(rel_root, fname)
+            norm_rel = rel_path.replace(os.sep, "/")
+            if norm_rel == "i18n/en-XA.json":
+                continue
             if rel_path in CUSTOM_WEB_FILES or rel_path.split(os.sep)[0] in CUSTOM_WEB_DIRS:
                 continue
             src = os.path.join(root, fname)
