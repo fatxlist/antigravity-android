@@ -131,12 +131,14 @@ if [ "$HOST_TRIPLE" != "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ]
         export CFLAGS_aarch64_linux_android="-march=armv8-a"
     fi
 fi
-if [ "$HOST_TRIPLE" = "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ] && [ -n "$TARGET_CPU" ]; then
+if [ "$HOST_TRIPLE" = "$TARGET" ] && [ -z "${CFLAGS_aarch64_linux_android:-}" ]; then
     HOST_CC="${CC:-clang}"
-    if "$HOST_CC" -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
-        export CFLAGS_aarch64_linux_android="-mcpu=${TARGET_CPU}+crypto -O3"
-    elif "$HOST_CC" -march=armv8.2-a+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
-        export CFLAGS_aarch64_linux_android="-march=armv8.2-a+crypto -O3"
+    if [ -n "$TARGET_CPU" ] && "$HOST_CC" --target=aarch64-linux-android24 -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="--target=aarch64-linux-android24 -mcpu=${TARGET_CPU}+crypto -O3"
+    elif [ -n "$TARGET_CPU" ] && "$HOST_CC" --target=aarch64-linux-android24 -march=armv8.2-a+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        export CFLAGS_aarch64_linux_android="--target=aarch64-linux-android24 -march=armv8.2-a+crypto -O3"
+    else
+        export CFLAGS_aarch64_linux_android="--target=aarch64-linux-android24 -O3"
     fi
 fi
 if [ -n "$TARGET_CPU" ]; then
