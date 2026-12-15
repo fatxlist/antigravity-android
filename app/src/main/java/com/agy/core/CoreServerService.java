@@ -764,6 +764,7 @@ public final class CoreServerService extends Service {
                 CoreIdleController.getShared().setUiForeground(fg);
                 boolean hasActive = NativeAgentStateObserver.hasActiveAgents();
                 CoreProcessSupervisor.setCoreBackgroundPriority(!fg, hasActive, getFilesDir());
+                getOrCreateAgentNotifications();
                 AgentNotifications.setForegroundState(fg);
                 mainHandler.removeCallbacks(bgTrimTask);
                 mainHandler.removeCallbacks(postLoadAssetTrimTask);

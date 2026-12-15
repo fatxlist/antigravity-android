@@ -1718,6 +1718,46 @@ function createMockDom() {
   }
   assert.equal(summaryCalls.length, 13, 'Repeated identical summaries must be deduplicated');
 
+  // Pending idle title is flushed immediately when that conversation transitions to RUNNING
+  notifEnv.windowObj.__AGY_NOTIFY_SUMMARIES__([['conv-bg-start', { summary: 'Queued Title', notFullyIdle: false }]]);
+  assert.equal(summaryCalls.length, 13, 'Idle summary stays queued before running/bg');
+  notifEnv.windowObj.__AGY_NOTIFY_AGENT_STATE__({ conversationId: 'conv-bg-start', status: 2, fullyIdle: false });
+  assert.equal(summaryCalls.length, 14, 'Transitioning to RUNNING flushes queued summary immediately');
+  assert.deepEqual(summaryCalls[13], ['tok-notif', 'conv-bg-start', 'Queued Title']);
+
+  // Background memory-trim flushes any remaining queued titles synchronously
+  notifEnv.windowObj.__AGY_NOTIFY_SUMMARIES__([['conv-bg-trim', { summary: 'Trim Flush Title', notFullyIdle: false }]]);
+  assert.equal(summaryCalls.length, 14);
+  notifEnv.document.hidden = true;
+  // Trigger visibilitychange via real listener if registered
+  const visEnv = createMockDom();
+  const visSummaries = [];
+  const visVisible = [];
+  const visWinListeners = new Map();
+  visEnv.windowObj.HTMLElement = visEnv.windowObj.HTMLInputElement;
+  visEnv.windowObj.addEventListener = (t, fn) => {
+    if (!visWinListeners.has(t)) visWinListeners.set(t, []);
+    visWinListeners.get(t).push(fn);
+  };
+  visEnv.windowObj.requestAnimationFrame = () => 1;
+  visEnv.windowObj.cancelAnimationFrame = () => {};
+  visEnv.windowObj.setTimeout = () => 1;
+  visEnv.windowObj.clearTimeout = () => {};
+  visEnv.windowObj.location.pathname = '/c/11111111-2222-3333-4444-555555555555';
+  visEnv.windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-vis';
+  visEnv.windowObj.Android = {
+    onConversationSummary: (tok, id, title) => visSummaries.push([tok, id, title]),
+    setVisibleConversation: (tok, id) => visVisible.push([tok, id])
+  };
+  vm.runInContext(webOptCode, vm.createContext(visEnv.windowObj));
+  visEnv.windowObj.__AGY_NOTIFY_SUMMARIES__([['11111111-2222-3333-4444-555555555555', { summary: 'Before Minimize', notFullyIdle: false }]]);
+  visEnv.windowObj.__AGY_NOTIFY_SUMMARIES__([['22222222-3333-4444-5555-666666666666', { summary: 'Pending Background', notFullyIdle: false }]]);
+  for (const fn of (visWinListeners.get('agy:memory-trim') || [])) {
+    fn({ detail: { reason: 'bg' } });
+  }
+  assert.deepEqual(visVisible, [['tok-vis', '11111111-2222-3333-4444-555555555555']]);
+  assert.equal(visSummaries.length, 2, 'agy:memory-trim(bg) must flush all pending titles before WebView pauses');
+
   // 15c. resume-stream-recovery enqueues chunks before deferred sniffing and handles multi-chunk frames
   const sEnv = createMockDom();
   sEnv.windowObj.location = { search: '?port=45123', href: 'https://127.0.0.1:45123/?port=45123' };
