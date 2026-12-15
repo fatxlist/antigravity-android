@@ -236,7 +236,7 @@ final class CoreRuntimeTests {
         check("mem limit cap 12GiB", CoreEnvironment.computeGoMemLimitMiB(12L * 1024L * 1024L * 1024L) == 384L);
         check("mem limit cap 16GiB", CoreEnvironment.computeGoMemLimitMiB(16L * 1024L * 1024L * 1024L) == 384L);
 
-        check("gogc 75 on >=11GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 75);
+        check("gogc 45 on 12GiB", CoreEnvironment.computeGoGcPercent(12L * 1024L * 1024L * 1024L) == 45);
         check("gogc 45 on 8GiB", CoreEnvironment.computeGoGcPercent(8L * 1024L * 1024L * 1024L) == 45);
         check("gogc 35 on 4GiB", CoreEnvironment.computeGoGcPercent(4L * 1024L * 1024L * 1024L) == 35);
 

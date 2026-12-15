@@ -24,12 +24,9 @@ public final class UiReclaimPolicy {
     private UiReclaimPolicy() {
     }
 
-    /** Scales default UI reclaim timeout with device RAM (5m >=11GiB, 2m >=7GiB, else 1m). */
+    /** Scales default UI reclaim timeout with device RAM (2m >=10GiB, else 1m). */
     public static long defaultTimeoutForRamBytes(long totalMemBytes) {
-        if (totalMemBytes >= 11L * 1024L * 1024L * 1024L) {
-            return 300_000L;
-        }
-        if (totalMemBytes >= 7L * 1024L * 1024L * 1024L) {
+        if (totalMemBytes >= 10L * 1024L * 1024L * 1024L) {
             return 120_000L;
         }
         return DEFAULT_RECLAIM_TIMEOUT_MS;
