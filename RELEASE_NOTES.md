@@ -1,4 +1,4 @@
-# Antigravity for Android v2.11.0
+# Antigravity for Android v2.10.4
 
 ## Пакеты релиза
 
@@ -32,4 +32,4 @@
 * Устранено зависание WebView при возврате в приложение и случайное вытеснение процесса при нажатии на уведомления.
 * Усилены OAuth Account Vault (атомарная запись токенов, строгое сопоставление email) и аллокационно-свободная редакция секретов в логах (`SensitiveDataRedactor`).
 
-**Полный список изменений:** https://github.com/fatxlist/antigravity-android/compare/v2.10.3...v2.11.0
+**Полный список изменений:** https://github.com/fatxlist/antigravity-android/compare/v2.10.3...v2.10.4
