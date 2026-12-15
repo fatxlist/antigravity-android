@@ -9,6 +9,7 @@ import com.agy.gateway.SystemGatewayServer;
 import com.agy.gateway.handlers.DoctorHandler;
 import com.agy.log.CommandRecord;
 import com.agy.theme.EdgeToEdge;
+import com.agy.theme.MaterialExpressivePalette;
 import com.agy.theme.ThemeColors;
 import com.agy.ui.MainActivity;
 import com.agy.ui.UpdateChecker;
@@ -176,7 +177,7 @@ final class UiAndGatewayTests {
         check("all activity/permission request codes are distinct", unique.size() == codes.length);
     }
 
-    private static void testThemeColors() {
+    private static void testThemeColors() throws Exception {
         Integer dark = ThemeColors.parseHexColor("#101010");
         check("parse #101010", dark != null && dark.intValue() == 0xFF101010);
         Integer whiteShort = ThemeColors.parseHexColor("#fff");
@@ -195,6 +196,22 @@ final class UiAndGatewayTests {
                 ThemeColors.COLOR_OLED_BLACK == 0xFF000000
                         && "#000000".equals(ThemeColors.BG_OLED_BLACK_HEX)
                         && ThemeColors.isDarkColor(ThemeColors.COLOR_OLED_BLACK));
+
+        check("M3 Expressive fallback light/dark surfaces & primary",
+                MaterialExpressivePalette.DEFAULT_LIGHT.surface == 0xFFFCF8FF
+                        && MaterialExpressivePalette.DEFAULT_DARK.surface == 0xFF131218
+                        && "#5641c6".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_LIGHT.primary))
+                        && "#c8bfff".equals(MaterialExpressivePalette.toHex(MaterialExpressivePalette.DEFAULT_DARK.primary)));
+        check("M3 Expressive blend clamps and interpolates",
+                MaterialExpressivePalette.blend(0xFF000000, 0xFFFFFFFF, -0.5f) == 0xFF000000
+                        && MaterialExpressivePalette.blend(0xFF000000, 0xFFFFFFFF, 1.5f) == 0xFFFFFFFF
+                        && MaterialExpressivePalette.blend(0xFF000000, 0xFFFEFEFE, 0.5f) == 0xFF7F7F7F);
+        String dualJson = MaterialExpressivePalette.toDualJsonString(null, true);
+        JSONObject dualObj = new JSONObject(dualJson);
+        check("M3 Expressive dualJson contains light/dark tokens",
+                !dualObj.optBoolean("dynamic", true)
+                        && "#5641c6".equals(dualObj.getJSONObject("light").optString("--md-sys-color-primary"))
+                        && "#131218".equals(dualObj.getJSONObject("dark").optString("--md-sys-color-surface")));
     }
 
     private static void testHostActivityResolverCascadeId() {
@@ -233,6 +250,7 @@ final class UiAndGatewayTests {
     private static void testAppHtmlInjectorAssetVersioning() {
         String html = "<head>"
                 + "<link rel=\"stylesheet\" href=\"./compiled_tailwind.css\">"
+                + "<link rel=\"stylesheet\" href=\"./m3_expressive.css\">"
                 + "<script src=\"./generated/main.js\"></script>"
                 + "<script src=\"./cached.js?v=1\"></script>"
                 + "<script src=\"https://example.com/ext.js\"></script>"
@@ -242,6 +260,7 @@ final class UiAndGatewayTests {
         String versioned = AppHtmlInjector.appendAssetVersion(html, "20502_2.35.2_99");
         String expected = "<head>"
                 + "<link rel=\"stylesheet\" href=\"./compiled_tailwind.css?v=20502_2.35.2_99\">"
+                + "<link rel=\"stylesheet\" href=\"./m3_expressive.css?v=20502_2.35.2_99\">"
                 + "<script src=\"./generated/main.js?v=20502_2.35.2_99\"></script>"
                 + "<script src=\"./cached.js?v=1\"></script>"
                 + "<script src=\"https://example.com/ext.js\"></script>"
@@ -250,6 +269,7 @@ final class UiAndGatewayTests {
         String gwRewritten = AppHtmlInjector.rewriteLocalAssetsToGateway(expected, 45160);
         check("rewriteLocalAssetsToGateway rewrites css/js to 127.0.0.1:45160/assets/",
                 gwRewritten.contains("href=\"http://127.0.0.1:45160/assets/compiled_tailwind.css?v=20502_2.35.2_99\"")
+                        && gwRewritten.contains("href=\"http://127.0.0.1:45160/assets/m3_expressive.css?v=20502_2.35.2_99\"")
                         && gwRewritten.contains("src=\"http://127.0.0.1:45160/assets/generated/main.js?v=20502_2.35.2_99\"")
                         && gwRewritten.contains("https://example.com/ext.js"));
 

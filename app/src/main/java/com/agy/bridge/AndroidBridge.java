@@ -990,6 +990,46 @@ public final class AndroidBridge {
     }
 
     @JavascriptInterface
+    public boolean isM3Expressive(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return themeBridge != null && themeBridge.isM3Expressive();
+    }
+
+    @JavascriptInterface
+    public boolean setM3Expressive(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return themeBridge != null ? themeBridge.setM3Expressive(enabled) : enabled;
+    }
+
+    @JavascriptInterface
+    public boolean isM3DynamicColor(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return true;
+        }
+        return themeBridge == null || themeBridge.isM3DynamicColor();
+    }
+
+    @JavascriptInterface
+    public boolean setM3DynamicColor(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return themeBridge != null ? themeBridge.setM3DynamicColor(enabled) : enabled;
+    }
+
+    @JavascriptInterface
+    public String getM3PaletteJson(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "{}";
+        }
+        return themeBridge != null ? themeBridge.getM3PaletteJson() : "{}";
+    }
+
+    @JavascriptInterface
     public void onWebScrollState(String token, final boolean scrolling) {
         if (!matchesNativeBridgeToken(token)) {
             return;

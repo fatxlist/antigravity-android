@@ -51,6 +51,7 @@ public final class SplashController {
 
         this.nativeDotsView = new NativeSplashDotsView(context);
         this.nativeDotsView.setDark(isDark());
+        this.nativeDotsView.setAccentColor(splashAccentColor());
         FrameLayout.LayoutParams dotsParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -176,6 +177,7 @@ public final class SplashController {
         }
         container.setBackgroundColor(backgroundInt());
         nativeDotsView.setDark(isDark());
+        nativeDotsView.setAccentColor(splashAccentColor());
         if (errorWebView != null && !dismissed && (mode == MODE_TRANSIENT || mode == MODE_ERROR)) {
             SplashOverlayHtml.show(errorWebView, lastTitle, lastMessage,
                     foreground(), background(), lastRetryable);
@@ -215,6 +217,7 @@ public final class SplashController {
     private void showNativeDots() {
         container.setBackgroundColor(backgroundInt());
         nativeDotsView.setDark(isDark());
+        nativeDotsView.setAccentColor(splashAccentColor());
         nativeDotsView.setVisibility(View.VISIBLE);
         nativeDotsView.startAnimation();
         if (errorWebView != null) {
@@ -272,6 +275,16 @@ public final class SplashController {
 
     private boolean isDark() {
         return theme == null || theme.isDark();
+    }
+
+    private Integer splashAccentColor() {
+        if (theme != null && theme.isM3Expressive()) {
+            com.agy.theme.MaterialExpressivePalette.Scheme s = theme.getM3Scheme();
+            if (s != null) {
+                return Integer.valueOf(s.primary);
+            }
+        }
+        return null;
     }
 
     private int backgroundInt() {

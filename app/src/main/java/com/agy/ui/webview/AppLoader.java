@@ -106,7 +106,7 @@ public final class AppLoader {
                 + bridge.getEngineBaseUrl() + "|" + bridge.getCsrfToken() + "|"
                 + tok + "|" + bridge.getConfig() + "|"
                 + bridge.isDesktopMode() + "|" + bridge.isExtraKeysVisible() + "|"
-                + bridge.isOledBlack(tok) + "|" + bridge.isSidecarsEnabled(tok) + "|"
+                + bridge.isOledBlack(tok) + "|" + bridge.isM3Expressive(tok) + "|" + bridge.isM3DynamicColor(tok) + "|" + bridge.isSidecarsEnabled(tok) + "|"
                 + bridge.getCoreIdleStopTimeoutMs(tok) + "|"
                 + bridge.isVoiceServiceActive(tok) + "|" + bridge.isVoiceMuted(tok) + "|"
                 + bridge.isVoiceDictating(tok);

@@ -523,6 +523,105 @@ function installStyles(documentRef) {
     applyOledBlack(oledEnabled);
     global.__agSetOledBlack = function (enabled) {
       applyOledBlack(!!enabled);
+      if (global.__agThemeSync && typeof global.__agThemeSync.syncSurface === 'function') {
+        global.__agThemeSync.syncSurface();
+      }
+    };
+
+    function isM3ExpressiveEnabled() {
+      try {
+        var stored = global.localStorage ? global.localStorage.getItem('ag_m3_expressive') : null;
+        if (stored === 'true' || stored === '1') return true;
+        if (stored === 'false' || stored === '0') return false;
+        if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.m3Expressive === 'boolean') {
+          return global.__AG_HOST_FLAGS__.m3Expressive;
+        }
+        if (global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+            && typeof global.Android.isM3Expressive === 'function') {
+          return !!global.Android.isM3Expressive(String(global.__AG_NATIVE_BRIDGE_TOKEN__));
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function isM3DynamicColorEnabled() {
+      try {
+        var stored = global.localStorage ? global.localStorage.getItem('ag_m3_dynamic_color') : null;
+        if (stored === 'false' || stored === '0') return false;
+        if (stored === 'true' || stored === '1') return true;
+        if (global.__AG_HOST_FLAGS__ && typeof global.__AG_HOST_FLAGS__.m3DynamicColor === 'boolean') {
+          return global.__AG_HOST_FLAGS__.m3DynamicColor;
+        }
+        if (global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+            && typeof global.Android.isM3DynamicColor === 'function') {
+          return global.Android.isM3DynamicColor(String(global.__AG_NATIVE_BRIDGE_TOKEN__)) !== false;
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    function refreshDynamicPalette(dynOn) {
+      try {
+        if (typeof global.__agApplyM3Palette !== 'function') return;
+        if (!dynOn) {
+          global.__agApplyM3Palette(null, false);
+          return;
+        }
+        var pal = (global.__AG_HOST_FLAGS__ && global.__AG_HOST_FLAGS__.m3Palette) || null;
+        if (global.Android && global.__AG_NATIVE_BRIDGE_TOKEN__
+            && typeof global.Android.getM3PaletteJson === 'function') {
+          var raw = global.Android.getM3PaletteJson(String(global.__AG_NATIVE_BRIDGE_TOKEN__));
+          if (raw && raw !== '{}') {
+            pal = JSON.parse(raw);
+            if (global.__AG_HOST_FLAGS__) global.__AG_HOST_FLAGS__.m3Palette = pal;
+          }
+        }
+        if (pal) global.__agApplyM3Palette(pal, true);
+      } catch (_) {}
+    }
+
+    function applyM3Expressive(enabled) {
+      try {
+        var root = documentRef.documentElement;
+        if (!root || !root.classList) return;
+        root.classList.toggle('agy-m3-expressive', !!enabled);
+        if (enabled) {
+          refreshDynamicPalette(isM3DynamicColorEnabled());
+        } else if (typeof global.__agApplyM3Palette === 'function') {
+          global.__agApplyM3Palette(null, false);
+        }
+      } catch (_) {}
+    }
+
+    applyM3Expressive(isM3ExpressiveEnabled());
+    global.__agIsM3Expressive = isM3ExpressiveEnabled;
+    global.__agSetM3Expressive = function (enabled) {
+      var on = !!enabled;
+      try {
+        if (global.localStorage) global.localStorage.setItem('ag_m3_expressive', on ? 'true' : 'false');
+      } catch (_) {}
+      if (global.__AG_HOST_FLAGS__) global.__AG_HOST_FLAGS__.m3Expressive = on;
+      applyM3Expressive(on);
+      if (global.__agThemeSync) {
+        if (typeof global.__agThemeSync.sync === 'function') global.__agThemeSync.sync();
+        if (typeof global.__agThemeSync.syncSurface === 'function') global.__agThemeSync.syncSurface();
+      }
+      return on;
+    };
+    global.__agIsM3DynamicColor = isM3DynamicColorEnabled;
+    global.__agSetM3DynamicColor = function (enabled) {
+      var on = !!enabled;
+      try {
+        if (global.localStorage) global.localStorage.setItem('ag_m3_dynamic_color', on ? 'true' : 'false');
+      } catch (_) {}
+      if (global.__AG_HOST_FLAGS__) global.__AG_HOST_FLAGS__.m3DynamicColor = on;
+      if (isM3ExpressiveEnabled()) {
+        refreshDynamicPalette(on);
+      }
+      if (global.__agThemeSync && typeof global.__agThemeSync.syncSurface === 'function') {
+        global.__agThemeSync.syncSurface();
+      }
+      return on;
     };
 
     var style = documentRef.createElement('style');

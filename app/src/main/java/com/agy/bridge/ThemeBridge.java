@@ -45,4 +45,32 @@ public final class ThemeBridge {
         }
         return enabled;
     }
+
+    public boolean isM3Expressive() {
+        return theme != null && theme.isM3Expressive();
+    }
+
+    public boolean setM3Expressive(boolean enabled) {
+        if (theme != null) {
+            theme.setM3Expressive(enabled);
+            return theme.isM3Expressive();
+        }
+        return enabled;
+    }
+
+    public boolean isM3DynamicColor() {
+        return theme == null || theme.isM3DynamicColor();
+    }
+
+    public boolean setM3DynamicColor(boolean enabled) {
+        if (theme != null) {
+            theme.setM3DynamicColor(enabled);
+            return theme.isM3DynamicColor();
+        }
+        return enabled;
+    }
+
+    public String getM3PaletteJson() {
+        return theme != null ? theme.getM3PaletteJson() : "{}";
+    }
 }

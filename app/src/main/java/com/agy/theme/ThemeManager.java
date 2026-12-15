@@ -61,8 +61,44 @@ public final class ThemeManager {
         controller.setOledBlack(enabled);
     }
 
+    public boolean isM3Expressive() {
+        return controller.isM3Expressive();
+    }
+
+    public void setM3Expressive(boolean enabled) {
+        controller.setM3Expressive(enabled);
+    }
+
+    public boolean isM3DynamicColor() {
+        return controller.isM3DynamicColor();
+    }
+
+    public void setM3DynamicColor(boolean enabled) {
+        controller.setM3DynamicColor(enabled);
+    }
+
+    public MaterialExpressivePalette.Scheme getM3Scheme() {
+        return controller.getM3Scheme();
+    }
+
+    public MaterialExpressivePalette.Scheme getM3Scheme(boolean dark) {
+        return controller.getM3Scheme(dark);
+    }
+
+    public String getM3PaletteJson() {
+        return controller.getM3PaletteJson();
+    }
+
     public int getDarkBackgroundColor() {
         return controller.getDarkBackgroundColor();
+    }
+
+    public int getLightBackgroundColor() {
+        return controller.getLightBackgroundColor();
+    }
+
+    public int getBackgroundColor(boolean dark) {
+        return controller.getBackgroundColor(dark);
     }
 
     public int getBackgroundColor() {

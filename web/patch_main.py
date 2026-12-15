@@ -123,12 +123,27 @@ def _inject_desktop_mode(content):
         if theme_match:
             react_id = theme_match.group(1)
 
+    if not theme_match:
+        theme_idx_v241 = content.find("jj.THEME_MODE)&&")
+        if theme_idx_v241 != -1:
+            theme_idx = theme_idx_v241
+            window_start = max(0, theme_idx - 100)
+            window_end = min(len(content), theme_idx + 500)
+            window_text = content[window_start:window_end]
+            theme_pattern_v241 = re.compile(
+                r"(" + IDENT_RE + r')\.createElement\("div",\{ref:' + IDENT_RE + r"\},\1\.createElement\((" + IDENT_RE + r"),\s*\{label:" + IDENT_RE + r",.*?resolveOptionToIconName:" + IDENT_RE + r",onSelect:" + IDENT_RE + r"\}\)\)",
+                re.DOTALL,
+            )
+            theme_match = theme_pattern_v241.search(window_text)
+            if theme_match:
+                react_id = theme_match.group(1)
+
     hook_anchor = None
     if react_id and theme_idx != -1:
-        app_window_start = max(0, theme_idx - 400)
+        app_window_start = max(0, theme_idx - 1600)
         app_window = content[app_window_start:theme_idx]
         ret_pattern = re.compile(
-            r"(;return\s+" + re.escape(react_id) + r"\.createElement\([^;]{0,160}\{title:\"Appearance\"[,}])"
+            r"(;return\s+" + re.escape(react_id) + r'\.createElement\([^;]{0,200}(?:\{title:"Appearance"[,}]|\{title:' + IDENT_RE + r',id:"theme"[,}]))'
         )
         ret_match = ret_pattern.search(app_window)
         if ret_match:
@@ -205,6 +220,91 @@ def _inject_desktop_mode(content):
     return patched, True
 
 
+def _inject_m3_expressive(content):
+    """Inject Material 3 Expressive toggle into Appearance settings, returning (content, changed)."""
+    if "Material 3 Expressive" in content or "ag_m3_expressive" in content:
+        print("[web-patch] Material 3 Expressive toggle already present in main.js")
+        return content, False
+
+    theme_idx = content.find('{label:"Theme"')
+    theme_match = None
+    react_id = None
+    if theme_idx != -1:
+        window_start = max(0, theme_idx - 100)
+        window_end = min(len(content), theme_idx + 500)
+        window_text = content[window_start:window_end]
+        theme_pattern = re.compile(
+            r"(" + IDENT_RE + r")\.createElement\((" + IDENT_RE + r'),\{label:"Theme",.*?onSelect:' + IDENT_RE + r"\}\)",
+            re.DOTALL,
+        )
+        theme_match = theme_pattern.search(window_text)
+        if theme_match:
+            react_id = theme_match.group(1)
+
+    if not theme_match:
+        theme_idx_v241 = content.find("jj.THEME_MODE)&&")
+        if theme_idx_v241 != -1:
+            theme_idx = theme_idx_v241
+            window_start = max(0, theme_idx - 100)
+            window_end = min(len(content), theme_idx + 500)
+            window_text = content[window_start:window_end]
+            theme_pattern_v241 = re.compile(
+                r"(" + IDENT_RE + r')\.createElement\("div",\{ref:' + IDENT_RE + r"\},\1\.createElement\((" + IDENT_RE + r"),\s*\{label:" + IDENT_RE + r",.*?resolveOptionToIconName:" + IDENT_RE + r",onSelect:" + IDENT_RE + r"\}\)\)",
+                re.DOTALL,
+            )
+            theme_match = theme_pattern_v241.search(window_text)
+            if theme_match:
+                react_id = theme_match.group(1)
+
+    hook_anchor = None
+    if react_id and theme_idx != -1:
+        app_window_start = max(0, theme_idx - 1600)
+        app_window = content[app_window_start:theme_idx]
+        ret_pattern = re.compile(
+            r"(;return\s+" + re.escape(react_id) + r'\.createElement\([^;]{0,200}(?:\{title:"Appearance"[,}]|\{title:' + IDENT_RE + r',id:"theme"[,}]))'
+        )
+        ret_match = ret_pattern.search(app_window)
+        if ret_match:
+            hook_anchor = ret_match.group(1)
+
+    item_comp, switch_comp = (
+        _detect_setting_components(content, react_id) if react_id else (None, None)
+    )
+
+    if not hook_anchor or not theme_match or not react_id or not item_comp or not switch_comp:
+        print(
+            "[web-patch] WARNING: upstream main.js signatures not matched for Material 3 Expressive "
+            f"(hook={bool(hook_anchor)}, theme={bool(theme_match)}, "
+            f"item={item_comp}, switch={switch_comp}); skipping M3 Expressive patch.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    hook_code = (
+        f"var [isM3Expr,setIsM3Expr]=(0,{react_id}.useState)(()=>{{"
+        "try{if(window.__agMobileBridge&&typeof window.__agMobileBridge.isM3Expressive==='function')return !!window.__agMobileBridge.isM3Expressive();"
+        "if(typeof window.__agIsM3Expressive==='function')return !!window.__agIsM3Expressive();"
+        "var s=localStorage.getItem('ag_m3_expressive');return s==='true'||s==='1'}catch(_){return !1}});"
+        f"var onM3ExprToggle=(0,{react_id}.useCallback)(v=>{{"
+        "var n=!!v;setIsM3Expr(n);try{localStorage.setItem('ag_m3_expressive',String(n));"
+        "if(window.__agMobileBridge&&typeof window.__agMobileBridge.setM3Expressive==='function')window.__agMobileBridge.setM3Expressive(n);"
+        "else{if(window.Android&&typeof window.Android.setM3Expressive==='function')window.Android.setM3Expressive(window.__AG_NATIVE_BRIDGE_TOKEN__||'',n);"
+        "if(typeof window.__agSetM3Expressive==='function')window.__agSetM3Expressive(n)}}catch(_){}},[]);"
+    )
+    injected_hook = ";" + hook_code + hook_anchor[1:]
+    orig_theme = theme_match.group(0)
+    injected_theme = (
+        orig_theme
+        + f',{react_id}.createElement({item_comp},{{label:"Material 3 Expressive",description:"Tonal surfaces, expressive shapes, and tactile motion.",'
+        + f"rightElement:{react_id}.createElement({switch_comp},{{checked:isM3Expr,onCheckedChange:onM3ExprToggle}})}})"
+    )
+
+    patched = content.replace(hook_anchor, injected_hook, 1)
+    patched = patched.replace(orig_theme, injected_theme, 1)
+    print(f"[web-patch] Patched Material 3 Expressive toggle (react={react_id}, item={item_comp}, switch={switch_comp})")
+    return patched, True
+
+
 def _inject_account_switcher(content):
     """Inject Persistent Account Vault & Switcher into Settings -> Accounts and Account."""
     if "__agAccountSwitcher" in content or "AgAccountsScreen" in content:
@@ -213,10 +313,12 @@ def _inject_account_switcher(content):
 
     gob_idx = content.find("Manage your plan, credentials, and general preferences.")
     if gob_idx == -1:
+        gob_idx = content.find('"g1-referral-invite-button"')
+    if gob_idx == -1:
         print("[web-patch] WARNING: account switcher anchor not found; skipping.", file=sys.stderr)
         return content, False
 
-    gob_win_start = max(0, gob_idx - 4200)
+    gob_win_start = max(0, gob_idx - 7500)
     gob_win = content[gob_win_start : min(len(content), gob_idx + 4500)]
     gob_m = re.search(
         rf"var\s+({IDENT_RE})=\(\{{isActive:{IDENT_RE}\}}=\{{\}}\)=>\{{var\s+({IDENT_RE})=(?:({IDENT_RE})\(\)\.core\.authService|({IDENT_RE})\(\)),.*?"
@@ -243,16 +345,16 @@ def _inject_account_switcher(content):
     if ol_m and f"{ol_m.group(1)}.useCloseSettings()" in gob_m.group(0):
         close_call = f"{ol_m.group(2)}().useCloseSettings()"
     else:
-        mo_m = re.search(rf",\s*{IDENT_RE}=({IDENT_RE})\(\)", gob_win[gob_m.end() : gob_m.end() + 220])
+        mo_m = re.search(rf",\s*{IDENT_RE}=({IDENT_RE})\(\)", gob_win[gob_m.end() : gob_m.end() + 260])
         if not mo_m:
             print("[web-patch] WARNING: account switcher closeSettings hook not matched; skipping.", file=sys.stderr)
             return content, False
         close_call = f"{mo_m.group(1)}()"
 
     lu_m = re.search(
-        rf"({IDENT_RE})\.createElement\(({IDENT_RE}),\{{title:\"Account\",description:\"Manage your plan, credentials, and general preferences\.\"\}},.*?"
-        rf"\1\.createElement\(({IDENT_RE}),\{{title:\"Account\"\}},.*?"
-        rf"\1\.createElement\(({IDENT_RE}),null,{IDENT_RE}&&(?:\1\.createElement\(\"div\",\{{id:\"account-plan\",[^}}]*\}},)?\1\.createElement\(({IDENT_RE}),",
+        rf'({IDENT_RE})\.createElement\(({IDENT_RE}),\{{title:(?:"Account"|{IDENT_RE}),(?:titleAction:.*?,)?description:(?:"Manage your plan, credentials, and general preferences\."|{IDENT_RE})\}},.*?'
+        rf'\1\.createElement\(({IDENT_RE}),\{{title:(?:"Account"|{IDENT_RE})\}},.*?'
+        rf'\1\.createElement\(({IDENT_RE}),null,{IDENT_RE}&&(?:\1\.createElement\("div",\{{id:"account-plan",[^}}]*\}},)?\1\.createElement\(({IDENT_RE}),',
         gob_win,
         re.DOTALL,
     )
@@ -322,7 +424,7 @@ def _inject_account_switcher(content):
     )
     oxb_m = oxb_matches[0] if oxb_matches else None
     gob_tail_m = re.search(
-        rf'("Sign In"\)\}}\)\)\)\)),({IDENT_RE}&&{IDENT_RE}&&{re.escape(react_id)}\.createElement\({IDENT_RE},\{{deleteAllUserData:{IDENT_RE}\}}\))',
+        rf'((?:"Sign In"|{IDENT_RE}\.showLoginFlow\(\)\}}\}},{IDENT_RE})\)\}}\)\)\)\)),({IDENT_RE}&&{IDENT_RE}&&{re.escape(react_id)}\.createElement\({IDENT_RE},\{{deleteAllUserData:{IDENT_RE}\}}\))',
         content[gob_idx : min(len(content), gob_idx + 5200)],
         re.DOTALL,
     )
@@ -352,7 +454,9 @@ def _inject_account_switcher(content):
 
     # Re-locate GOb header after earlier replacement shifted offsets minimally
     gob_idx2 = patched.find("Manage your plan, credentials, and general preferences.")
-    gob_win2_start = max(0, gob_idx2 - 4200)
+    if gob_idx2 == -1:
+        gob_idx2 = patched.find('"g1-referral-invite-button"')
+    gob_win2_start = max(0, gob_idx2 - 7500)
     gob_win2 = patched[gob_win2_start : min(len(patched), gob_idx2 + 4500)]
     gob_m2 = re.search(re.escape(gob_m.group(0)), gob_win2)
     if not gob_m2:
@@ -692,23 +796,27 @@ def _inject_external_models(content):
         return content, False
 
     pattern = re.compile(
-        rf"({IDENT_RE})\.createElement\(({IDENT_RE}),null\),((?:{IDENT_RE}\.createElement\([^;{{}}]*(?:\{{[^}}]*\}})?\),\s*)*)({IDENT_RE})\?\1\.createElement\(({IDENT_RE}),\{{title:\"Model Quota\",[^}}]*\}},\1\.createElement\(({IDENT_RE}),null,"
+        rf'({IDENT_RE})\.createElement\(({IDENT_RE}),null\),((?:{IDENT_RE}\.createElement\([^;{{}}]*(?:\{{[^}}]*\}})?\),\s*)*)({IDENT_RE})\?\1\.createElement\(({IDENT_RE}),\{{(?:title:"Model Quota"|title:[^,}}]+,id:"models-quota"),[^}}]*\}},(?:{IDENT_RE}&&\1\.createElement\([^;]*?\),\s*)?\1\.createElement\(({IDENT_RE}),null,',
+        re.DOTALL,
     )
     m = None
     m_offset = 0
-    pos = 0
-    while True:
-        idx = content.find('title:"Model Quota"', pos)
-        if idx == -1:
+    for anchor in ('title:"Model Quota"', 'id:"models-quota"'):
+        pos = 0
+        while True:
+            idx = content.find(anchor, pos)
+            if idx == -1:
+                break
+            win_start = max(0, idx - 320)
+            win = content[win_start : min(len(content), idx + 320)]
+            cand = pattern.search(win)
+            if cand:
+                m = cand
+                m_offset = win_start
+                break
+            pos = idx + len(anchor)
+        if m:
             break
-        win_start = max(0, idx - 320)
-        win = content[win_start : min(len(content), idx + 200)]
-        cand = pattern.search(win)
-        if cand:
-            m = cand
-            m_offset = win_start
-            break
-        pos = idx + 19
 
     if not m:
         print("[web-patch] WARNING: external models Settings -> Models anchor not matched; skipping.", file=sys.stderr)
@@ -846,22 +954,42 @@ def _fix_stop_button_already_stopped(content):
         rf'catch\(({IDENT_RE})\)\{{({IDENT_RE})\(\),({IDENT_RE})\(({IDENT_RE})\.CONVERSATION_STOP_FAILED,\1\),({IDENT_RE})\(\{{title:"Failed to stop agent",\s*message:({IDENT_RE})\(\1\),tag:"stop-conversation-error"\}}\)\}}'
     )
     matches = _find_in_windows(content, '.CONVERSATION_STOP_FAILED,', pat, 120, 220)
-    if len(matches) != 1:
+    if len(matches) == 1:
+        m = matches[0]
+        err, clr, rec, enum_id, toast, fmt = m.groups()
+        repl = (
+            f'catch({err}){{{clr}();var _m={fmt}({err});'
+            f'if(/executor is not currently running/i.test(String(_m||{err}))){{'
+            f'{toast}({{title:"Agent already stopped",message:_m,tag:"stop-conversation-error"}});'
+            f'try{{window.dispatchEvent(new CustomEvent("agy:host-resume",{{detail:{{reason:"stop_already_stopped"}}}}))}}catch(_){{}}'
+            f'}}else{{{rec}({enum_id}.CONVERSATION_STOP_FAILED,{err}),'
+            f'{toast}({{title:"Failed to stop agent",message:_m,tag:"stop-conversation-error"}})}}}}'
+        )
+        patched = content[: m.start()] + repl + content[m.end() :]
+        print("[web-patch] Patched Stop button already-stopped recovery in main.js")
+        return patched, True
+
+    pat_v241 = re.compile(
+        rf'catch\(({IDENT_RE})\)\{{({IDENT_RE})\(\);({IDENT_RE})\(({IDENT_RE})\.CONVERSATION_STOP_FAILED,\1\);let\s+({IDENT_RE})=chrome\.i18n\.getMessage\("([^"]+)"\);({IDENT_RE})\(\{{title:\5,tag:"stop-conversation-error"\}}\)\}}'
+    )
+    matches_v241 = _find_in_windows(content, '.CONVERSATION_STOP_FAILED,', pat_v241, 120, 260)
+    if len(matches_v241) != 1:
         print(
-            f"[web-patch] WARNING: expected 1 stop-button catch match, got {len(matches)}; skipping.",
+            f"[web-patch] WARNING: expected 1 stop-button catch match, got {len(matches_v241)}; skipping.",
             file=sys.stderr,
         )
         return content, False
 
-    m = matches[0]
-    err, clr, rec, enum_id, toast, fmt = m.groups()
+    m = matches_v241[0]
+    err, clr, rec, enum_id, title_var, msg_id, toast = m.groups()
     repl = (
-        f'catch({err}){{{clr}();var _m={fmt}({err});'
-        f'if(/executor is not currently running/i.test(String(_m||{err}))){{'
+        f'catch({err}){{{clr}();var _m=String({err}?.message||{err}||"");'
+        f'if(/executor is not currently running/i.test(_m)){{'
         f'{toast}({{title:"Agent already stopped",message:_m,tag:"stop-conversation-error"}});'
         f'try{{window.dispatchEvent(new CustomEvent("agy:host-resume",{{detail:{{reason:"stop_already_stopped"}}}}))}}catch(_){{}}'
-        f'}}else{{{rec}({enum_id}.CONVERSATION_STOP_FAILED,{err}),'
-        f'{toast}({{title:"Failed to stop agent",message:_m,tag:"stop-conversation-error"}})}}}}'
+        f'}}else{{{rec}({enum_id}.CONVERSATION_STOP_FAILED,{err});'
+        f'let {title_var}=chrome.i18n.getMessage("{msg_id}");'
+        f'{toast}({{title:{title_var},tag:"stop-conversation-error"}})}}}}'
     )
     patched = content[: m.start()] + repl + content[m.end() :]
     print("[web-patch] Patched Stop button already-stopped recovery in main.js")
@@ -1142,7 +1270,7 @@ def _optimize_pagination_and_scroll_anchor(content):
         rf'(?P<eff>var\s+(?P<E>{IDENT_RE})=\(\)=>\{{var\s+(?P<H>{IDENT_RE})=(?P=m)\.current;if\((?P=H)\)\{{'
         rf'var\s+(?P<J>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\),'
         rf'(?P<L>{IDENT_RE})=(?P=I)-(?P=J)<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?P=I)<(?P<r>{IDENT_RE})\.current&&(?P=J)>=(?P=I)-1,'
-        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=(?P=I)-(?P=r)\.current;'
+        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=\s*(?P=I)-(?P=r)\.current;'
         rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&\s*(?P=P)>0&&(?P=N)<=(?P=P)\+1(?:.*?);var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
         rf'.*?(?P=N)<0&&!(?P=M)(?:&&![A-Za-z0-9_$]+)?&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
         rf'(?P=L)&&!(?P=y)\.current&&!(?P=P)&&\((?P=p)\.current=!0\);(?P=Q)!==(?P=p)\.current&&\((?P=z)\(\),(?P<w>{IDENT_RE})\.current\?\.\((?P=p)\.current\)\);'
@@ -1260,8 +1388,8 @@ def _optimize_pagination_and_scroll_anchor(content):
 
 
 def _unlock_generative_ui(content):
-    target = 'generativeUi:{feature:{enabled:!1},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]}'
-    replacement = 'generativeUi:{feature:{enabled:!0},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]}'
+    target = 'generativeUi:{feature:{enabled:!1},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]'
+    replacement = 'generativeUi:{feature:{enabled:!0},applyAll:[{runtimeGating:{customFlag:"jetski-generative-ui"},feature:{enabled:!0}}]'
     if replacement in content:
         return content, False
     if target not in content:
@@ -1317,15 +1445,27 @@ def _patch_voice_abort_error_message(content):
         rf'case "NotReadableError":case "AbortError":return ({IDENT_RE})\("Microphone is in use or unavailable\."\);',
         err_win,
     )
-    if not err_m:
-        print("[web-patch] WARNING: voice NotReadableError/AbortError return not matched; skipping.", file=sys.stderr)
-        return content, False
-    err_fn = err_m.group(1)
-    repl = (
-        f'case "NotReadableError":return {err_fn}("Microphone is in use or unavailable.");'
-        f'case "AbortError":return {err_fn}("Microphone connection was aborted. Please retry.");'
-    )
-    patched = content.replace(err_m.group(0), repl, 1)
+    if err_m:
+        err_fn = err_m.group(1)
+        repl = (
+            f'case "NotReadableError":return {err_fn}("Microphone is in use or unavailable.");'
+            f'case "AbortError":return {err_fn}("Microphone connection was aborted. Please retry.");'
+        )
+        patched = content.replace(err_m.group(0), repl, 1)
+    else:
+        err_m2 = re.search(
+            rf'case "NotReadableError":case "AbortError":return ({IDENT_RE})=chrome\.i18n\.getMessage\("([^"]+)"\),({IDENT_RE})\(\1\);',
+            err_win,
+        )
+        if not err_m2:
+            print("[web-patch] WARNING: voice NotReadableError/AbortError return not matched; skipping.", file=sys.stderr)
+            return content, False
+        v, msg_id, err_fn = err_m2.groups()
+        repl = (
+            f'case "NotReadableError":return {v}=chrome.i18n.getMessage("{msg_id}"),{err_fn}({v});'
+            f'case "AbortError":return {err_fn}("Microphone connection was aborted. Please retry.");'
+        )
+        patched = content.replace(err_m2.group(0), repl, 1)
     print("[web-patch] Patched voice AbortError message")
     return patched, True
 
@@ -1396,7 +1536,27 @@ def _inject_quota_telemetry(content):
         patched = patched[: m.start()] + repl + patched[m.end() :]
         changed = True
     else:
-        print(f"[web-patch] WARNING: Ucb quota summary hook matched {len(ucb_matches)} times; skipping.", file=sys.stderr)
+        ucb_re_v241 = re.compile(
+            rf"function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})\)\{{\2=\{{groups:\2\?\.groups\?\?\[\],"
+            rf"bankedResets:\2\?\.bankedResets\?\?\[\],description:\2\?\.description,"
+            rf"modelAvailabilities:\2\?\.modelAvailabilities\?\?\{{\}},isInitialized:!0\}};\s*\3&&\(\2\.overageEnabled=!0\);return\s+\2\}}"
+        )
+        ucb_matches_v241 = _find_in_windows(patched, "modelAvailabilities:", ucb_re_v241, 200, 160)
+        if len(ucb_matches_v241) == 1:
+            m = ucb_matches_v241[0]
+            fn, arg, arg2 = m.groups()
+            repl = (
+                f'function {fn}({arg},{arg2}){{void "__agQuotaTelemetry";'
+                f'var _r={{groups:{arg}?.groups??[],bankedResets:{arg}?.bankedResets??[],'
+                f'description:{arg}?.description,modelAvailabilities:{arg}?.modelAvailabilities??{{}},isInitialized:!0}};'
+                f'{arg2}&&(_r.overageEnabled=!0);'
+                f'try{{{arg}&&window.__agReportModelQuota&&window.__agReportModelQuota(_r,"summary")}}catch(_){{}}'
+                f'return _r}}'
+            )
+            patched = patched[: m.start()] + repl + patched[m.end() :]
+            changed = True
+        else:
+            print(f"[web-patch] WARNING: Ucb quota summary hook matched {len(ucb_matches)} times; skipping.", file=sys.stderr)
 
     # 2. Hook ConnectRPC WebSocket onRpcError (ene) for code === 8 (RESOURCE_EXHAUSTED)
     ws_re = re.compile(
@@ -1424,7 +1584,7 @@ def _inject_quota_telemetry(content):
         rf"\[\1\?\.kind,\5,({IDENT_RE}),({IDENT_RE})\]\)",
         re.DOTALL,
     )
-    jlc_matches = _find_in_windows(patched, "cortex_error-", jlc_re, 900, 40)
+    jlc_matches = _find_in_windows(patched, "cortex_error-", jlc_re, 900, 1200)
     if len(jlc_matches) == 1:
         m = jlc_matches[0]
         y_v, k_v, p_v, react_v, b_v, g_v, l_v = m.groups()
@@ -1946,7 +2106,7 @@ def _optimize_markdown_slug_effect(content):
     pat = re.compile(
         rf'\(0,({IDENT_RE})\.useLayoutEffect\)\(\(\)=>\{{\s*'
         rf'if\(({IDENT_RE})&&!({IDENT_RE})&&({IDENT_RE})\.current\)\{{'
-        rf'var\s+({IDENT_RE})=\4\.current;let\s+({IDENT_RE})=new\s+Map;'
+        rf'var\s+({IDENT_RE})=\4\.current;\s*let\s+({IDENT_RE})=new\s+Map;'
         rf'for\(let\s+({IDENT_RE})\s+of\s+\5\.querySelectorAll\("\[data-slug-base\]"\)\)\{{'
         rf'if\(\7\.closest\("\[data-markdown-root\]"\)\!==\5\)continue;'
         rf'var\s+({IDENT_RE})=\7\.getAttribute\("data-slug-base"\)\?\?"";'
@@ -2003,6 +2163,12 @@ def _disable_hidden_overlay_scrollbar_and_mask(content):
         rf'if\(\(({IDENT_RE})\|\|\4!==0\)&&\2\)\{{var\s+({IDENT_RE}),({IDENT_RE})=({IDENT_RE})=>\{{\9!==\7&&\(\7=\9,\2\.style\.maskImage=\9,\2\.style\.webkitMaskImage=\9\)\}}'
     )
     yqd_matches = _find_in_windows(patched, "webkitMaskImage", yqd_re, 220, 40)
+    if len(yqd_matches) != 1:
+        yqd_re2 = re.compile(
+            rf'\(0,({IDENT_RE})\.useEffect\)\(\(\)=>\{{(?:\s*)var\s+({IDENT_RE})=({IDENT_RE})\.current,[^\n;]{{0,200}};'
+            rf'if\([^\n{{]{{0,120}}\)\{{?[^\n]{{0,240}}\2\.style\.maskImage=({IDENT_RE}),\2\.style\.webkitMaskImage=\4\)\}}'
+        )
+        yqd_matches = _find_in_windows(patched, "webkitMaskImage", yqd_re2, 360, 40)
     if len(yqd_matches) == 1:
         ym = yqd_matches[0]
         react_id = ym.group(1)
@@ -2175,6 +2341,8 @@ def _inject_mobile_settings_search(content):
 
     uac_idx = content.find('text:"Settings"')
     if uac_idx == -1:
+        uac_idx = content.find('.setHost,className:"relative h-full w-full overflow-hidden"')
+    if uac_idx == -1:
         print("[web-patch] WARNING: mobile Settings root anchor not found", file=sys.stderr)
         return content, False
     win_start = max(0, uac_idx - 1200)
@@ -2190,7 +2358,7 @@ def _inject_mobile_settings_search(content):
     m2 = re.search(
         r'return ([A-Za-z0-9_$]+)\.createElement\("div",\{ref:([A-Za-z0-9_$]+)\.setHost,className:"relative h-full w-full overflow-hidden"\},'
         r'\1\.createElement\(([A-Za-z0-9_$]+),\{offset:-[A-Za-z0-9_$]+,active:[A-Za-z0-9_$]+,depth:0,footer:(.*?)\},'
-        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:"Settings"\}\))',
+        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$]+)\}\))',
         win,
         re.DOTALL,
     )
@@ -2252,6 +2420,7 @@ def patch_main(file_path):
     any_changed = False
     for fn in (
         _inject_desktop_mode,
+        _inject_m3_expressive,
         _inject_account_switcher,
         _inject_any_file_attachments,
         _disable_desktop_sandbox,

@@ -199,6 +199,14 @@ function syncDrawerState() {
   if (oledBtn && typeof getOledBlackState === 'function') {
     oledBtn.setAttribute('aria-checked', getOledBlackState() ? 'true' : 'false');
   }
+  var m3Btn = doc.getElementById('ag-mb-toggle-m3-expressive');
+  if (m3Btn && typeof getM3ExpressiveState === 'function') {
+    m3Btn.setAttribute('aria-checked', getM3ExpressiveState() ? 'true' : 'false');
+  }
+  var m3DynBtn = doc.getElementById('ag-mb-toggle-m3-dynamic-color');
+  if (m3DynBtn && typeof getM3DynamicColorState === 'function') {
+    m3DynBtn.setAttribute('aria-checked', getM3DynamicColorState() ? 'true' : 'false');
+  }
   var reduceAnimBtn = doc.getElementById('ag-mb-toggle-reduce-anim');
   if (reduceAnimBtn && typeof getReduceAnimationsState === 'function') {
     reduceAnimBtn.setAttribute('aria-checked', getReduceAnimationsState() ? 'true' : 'false');
@@ -380,6 +388,26 @@ function buildAndroidToolsCard(onActionDone) {
     function (next) {
       var saved = setOledBlackState(next);
       showBridgeToast(saved ? 'AMOLED Pure Black enabled' : 'AMOLED Pure Black disabled');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-m3-expressive',
+    'Material 3 Expressive',
+    'Tonal surfaces, expressive shapes & tactile motion',
+    function (next) {
+      var saved = setM3ExpressiveState(next);
+      showBridgeToast(saved ? 'Material 3 Expressive enabled' : 'Material 3 Expressive disabled');
+    }
+  ));
+
+  card.appendChild(createToggleRow(
+    'ag-mb-toggle-m3-dynamic-color',
+    'Dynamic Color (Material You)',
+    'Adapt palette to Android 12+ wallpaper colors',
+    function (next) {
+      var saved = setM3DynamicColorState(next);
+      showBridgeToast(saved ? 'Dynamic Color enabled' : 'Dynamic Color disabled');
     }
   ));
 

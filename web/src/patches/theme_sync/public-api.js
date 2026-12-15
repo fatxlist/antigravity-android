@@ -5,6 +5,7 @@ window.__agThemeSync = {
   __installed: true,
   getTheme: resolveTheme,
   sync: notify,
+  syncSurface: syncSurfaceColor,
   probe: function () {
     return {
       installed: state.installed,
@@ -16,6 +17,18 @@ window.__agThemeSync = {
       observers: state.observer ? 1 : 0
     };
   }
+};
+
+window.__agOnSystemThemeChanged = function () {
+  try {
+    if (typeof window.__agIsM3Expressive === 'function' && window.__agIsM3Expressive()
+        && typeof window.__agSetM3DynamicColor === 'function'
+        && typeof window.__agIsM3DynamicColor === 'function') {
+      window.__agSetM3DynamicColor(window.__agIsM3DynamicColor());
+    }
+  } catch (_) {}
+  notify();
+  syncSurfaceColor();
 };
 
 install();
