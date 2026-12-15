@@ -16,6 +16,10 @@
 
 ### Material 3 Expressive и интерфейс
 * Добавлена тема **Material 3 Expressive** (`MaterialExpressivePalette`, `m3_expressive.css`) с поддержкой динамической палитры (`isM3DynamicColor` / `isM3Expressive`), обновлением нативных экранов (`ExtraKeysBarView`, `LocalPreviewDialog`, `NativeSplashDotsView`, `SplashController`) и переключателями в `Settings → Android Tools`.
+* Уточнена динамическая палитра через системные роли Android 14+ / API 34 (`resolveDynamicApi34`), доработаны бесрамочные клавиши и стили M3 (`MaterialExpressivePalette`, `ExtraKeysBarView`, `LocalPreviewDialog`, `m3_expressive.css`).
+
+### Локализация (i18n)
+* Включены 15 upstream-каталогов Chrome i18n (`web/i18n/*.json`), пользовательские RU/ZH-переопределения вынесены в `web/i18n_agy/` и сохраняются при OTA-обновлениях (`auto_update.py`).
 
 ### Уведомления и Live Island
 * Добавлен `AgentProgressSnapshot` и обновления Live Island / уведомлений о ходе выполнения агента в реальном времени (`AgentNotifications`, `AgentTaskTracker`, `NativeAgentStreamClient`, `agent-notifications.js`), а также интеграционные тесты `IslandIntegrationTests`.

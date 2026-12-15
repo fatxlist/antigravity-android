@@ -13,7 +13,7 @@ else
     TMP="$(mktemp -d "$TMP_DIR/agy-web-test.XXXXXX")"
     WEB_DIR="$TMP/web"
     mkdir -p "$WEB_DIR"
-    for item in main.js compiled_tailwind.css src.manifest index.html build.sh patch_main.py compact_layout.css custom_provider.css m3_expressive.css src tools tests i18n; do
+    for item in main.js compiled_tailwind.css src.manifest index.html build.sh patch_main.py compact_layout.css custom_provider.css m3_expressive.css src tools tests i18n i18n_agy; do
         [ -e "$ROOT/web/$item" ] && cp -a "$ROOT/web/$item" "$WEB_DIR/"
     done
     before="$(sha256sum "$WEB_DIR/main.js" | cut -d' ' -f1)"
@@ -23,6 +23,7 @@ else
 fi
 
 [ -s "$WEB_DIR/generated/main.js" ] || { echo "generated/main.js missing" >&2; exit 1; }
+[ -s "$WEB_DIR/i18n/en.json" ] || { echo "i18n/en.json missing" >&2; exit 1; }
 [ -s "$WEB_DIR/generated/patches/mobile_bridge.js" ] || { echo "generated/patches/mobile_bridge.js missing" >&2; exit 1; }
 grep -Fq 'src="./generated/patches/mobile_bridge.js"' "$WEB_DIR/index.html"
 for lazy_only in back_navigation.js i18n.js; do

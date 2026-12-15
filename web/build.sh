@@ -177,7 +177,7 @@ if [ -f "$SCRIPT_DIR/compiled_tailwind.css" ] && [ -f "$SCRIPT_DIR/tools/optimiz
     PURGE_SOURCES=("$SCRIPT_DIR/index.html" "$SCRIPT_DIR/main.js")
     while IFS= read -r srcf; do
         [ -n "$srcf" ] && PURGE_SOURCES+=("$srcf")
-    done < <(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/i18n" -type f \( -name '*.js' -o -name '*.json' -o -name '*.html' \) 2>/dev/null || true)
+    done < <(find "$SCRIPT_DIR/src" "$SCRIPT_DIR/i18n_agy" -type f \( -name '*.js' -o -name '*.json' -o -name '*.html' \) 2>/dev/null || true)
     "$PYTHON_CSS_BIN" -B "$SCRIPT_DIR/tools/optimize_css.py" \
         "$SCRIPT_DIR/compiled_tailwind.css" "$GEN_DIR/compiled_tailwind.css" \
         --split-dir "$GEN_DIR/css" \

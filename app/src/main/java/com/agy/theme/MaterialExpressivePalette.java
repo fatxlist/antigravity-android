@@ -101,26 +101,26 @@ public final class MaterialExpressivePalette {
 
     public static final Scheme DEFAULT_LIGHT = new Scheme(
             false, false,
-            0xFF5641C6, 0xFFFFFFFF, 0xFFE4DFFF, 0xFF170065,
-            0xFF5E5B74, 0xFFFFFFFF, 0xFFE4DFF9, 0xFF1B192E,
-            0xFF824C6D, 0xFFFFFFFF, 0xFFFFD8EC, 0xFF350927,
-            0xFFFCF8FF, 0xFFDCD8E4, 0xFFFCF8FF,
-            0xFFFFFFFF, 0xFFF6F2FC, 0xFFF0ECF7, 0xFFEAE6F1, 0xFFE4E0EC,
-            0xFF1B1B21, 0xFF474651, 0xFF777582, 0xFFC8C4D4,
+            0xFF5D53B4, 0xFFFFFFFF, 0xFFE5DEFF, 0xFF190A66,
+            0xFF5F5C71, 0xFFFFFFFF, 0xFFE5E0F9, 0xFF1C192B,
+            0xFF7C5267, 0xFFFFFFFF, 0xFFFFD8E9, 0xFF301122,
+            0xFFFAF8FF, 0xFFDAD7E2, 0xFFFAF8FF,
+            0xFFFFFFFF, 0xFFF4F2FA, 0xFFEEEBF4, 0xFFE8E5EE, 0xFFE2DFE9,
+            0xFF1C1B20, 0xFF49454F, 0xFF7A757F, 0xFFCAC4D0,
             0xFFBA1A1A, 0xFFFFFFFF, 0xFFFFDAD6, 0xFF410002,
-            0xFF302F36, 0xFFF3EFFA, 0xFFC8BFFF,
+            0xFF313036, 0xFFF3EFFA, 0xFFC9BFFF,
             0xFF2E6C3E, 0xFF8A5300);
 
     public static final Scheme DEFAULT_DARK = new Scheme(
             true, false,
-            0xFFC8BFFF, 0xFF2A1288, 0xFF402AA8, 0xFFE4DFFF,
-            0xFFC8C3DD, 0xFF302D44, 0xFF47435B, 0xFFE4DFF9,
-            0xFFF4B2D7, 0xFF4D1F3D, 0xFF673554, 0xFFFFD8EC,
-            0xFF131218, 0xFF131218, 0xFF393740,
-            0xFF0E0D13, 0xFF1B1A21, 0xFF201E26, 0xFF2A2831, 0xFF35333C,
-            0xFFE5E1EC, 0xFFC8C4D4, 0xFF918F9D, 0xFF474651,
+            0xFFC9BFFF, 0xFF2E2283, 0xFF453A9B, 0xFFE5DEFF,
+            0xFFC9C4DC, 0xFF312E41, 0xFF474459, 0xFFE5E0F9,
+            0xFFECB8CF, 0xFF482538, 0xFF613B4F, 0xFFFFD8E9,
+            0xFF141218, 0xFF141218, 0xFF3B383E,
+            0xFF0F0D13, 0xFF1D1B20, 0xFF211F26, 0xFF2B2930, 0xFF36343B,
+            0xFFE6E0E9, 0xFFCAC4D0, 0xFF938F99, 0xFF49454F,
             0xFFFFB4AB, 0xFF690005, 0xFF93000A, 0xFFFFDAD6,
-            0xFFE5E1EC, 0xFF302F36, 0xFF5641C6,
+            0xFFE6E0E9, 0xFF313036, 0xFF5D53B4,
             0xFF8BD69B, 0xFFF5BC6F);
 
     private MaterialExpressivePalette() {
@@ -160,7 +160,72 @@ public final class MaterialExpressivePalette {
         return 0xFF000000 | context.getResources().getColor(resId, context.getTheme());
     }
 
+    private static int sysRoleId(Context context, String role, String suffix) {
+        return context.getResources().getIdentifier("system_" + role + "_" + suffix, "color", "android");
+    }
+
+    private static int sysRoleOrFallback(Context context, String role, String suffix, int fallback) {
+        int id = sysRoleId(context, role, suffix);
+        return id != 0 ? sysColor(context, id) : fallback;
+    }
+
+    private static Scheme resolveDynamicApi34(Context context, boolean dark) {
+        String suffix = dark ? "dark" : "light";
+        String opp = dark ? "light" : "dark";
+        String[] reqRoles = {
+            "primary", "on_primary", "primary_container", "on_primary_container",
+            "secondary", "on_secondary", "secondary_container", "on_secondary_container",
+            "tertiary", "on_tertiary", "tertiary_container", "on_tertiary_container",
+            "surface", "surface_dim", "surface_bright",
+            "surface_container_lowest", "surface_container_low", "surface_container",
+            "surface_container_high", "surface_container_highest",
+            "on_surface", "on_surface_variant", "outline", "outline_variant"
+        };
+        int[] c = new int[reqRoles.length];
+        for (int i = 0; i < reqRoles.length; i++) {
+            int id = sysRoleId(context, reqRoles[i], suffix);
+            if (id == 0) {
+                return null;
+            }
+            c[i] = sysColor(context, id);
+        }
+        Scheme def = dark ? DEFAULT_DARK : DEFAULT_LIGHT;
+        int error = sysRoleOrFallback(context, "error", suffix, def.error);
+        int onError = sysRoleOrFallback(context, "on_error", suffix, def.onError);
+        int errorContainer = sysRoleOrFallback(context, "error_container", suffix, def.errorContainer);
+        int onErrorContainer = sysRoleOrFallback(context, "on_error_container", suffix, def.onErrorContainer);
+
+        int invSurfaceFallback = sysColor(context, dark
+                ? android.R.color.system_neutral1_100 : android.R.color.system_neutral1_800);
+        int invOnSurfaceFallback = sysColor(context, dark
+                ? android.R.color.system_neutral1_800 : android.R.color.system_neutral1_50);
+        int invPrimaryFallback = sysColor(context, dark
+                ? android.R.color.system_accent1_600 : android.R.color.system_accent1_200);
+
+        int inverseSurface = sysRoleOrFallback(context, "surface", opp, invSurfaceFallback);
+        int inverseOnSurface = sysRoleOrFallback(context, "on_surface", opp, invOnSurfaceFallback);
+        int inversePrimary = sysRoleOrFallback(context, "primary", opp, invPrimaryFallback);
+
+        return new Scheme(
+                dark, true,
+                c[0], c[1], c[2], c[3],
+                c[4], c[5], c[6], c[7],
+                c[8], c[9], c[10], c[11],
+                c[12], c[13], c[14],
+                c[15], c[16], c[17], c[18], c[19],
+                c[20], c[21], c[22], c[23],
+                error, onError, errorContainer, onErrorContainer,
+                inverseSurface, inverseOnSurface, inversePrimary,
+                def.success, def.warning);
+    }
+
     private static Scheme resolveDynamic(Context context, boolean dark) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            Scheme api34 = resolveDynamicApi34(context, dark);
+            if (api34 != null) {
+                return api34;
+            }
+        }
         int a1_100 = sysColor(context, android.R.color.system_accent1_100);
         int a1_200 = sysColor(context, android.R.color.system_accent1_200);
         int a1_600 = sysColor(context, android.R.color.system_accent1_600);
@@ -198,13 +263,13 @@ public final class MaterialExpressivePalette {
         int n2_700 = sysColor(context, android.R.color.system_neutral2_700);
 
         if (!dark) {
-            int surface = blend(n1_10, n1_0, 0.35f);
-            int surfaceDim = blend(n1_100, n1_200, 0.35f);
+            int surface = blend(n1_10, n1_50, 0.25f);
+            int surfaceDim = blend(n1_100, n1_200, 0.30f);
             int surfaceBright = surface;
             int surfaceContainerLowest = n1_0;
-            int surfaceContainerLow = blend(n1_10, n1_50, 0.55f);
-            int surfaceContainer = blend(n1_50, n1_100, 0.30f);
-            int surfaceContainerHigh = blend(n1_50, n1_100, 0.65f);
+            int surfaceContainerLow = blend(n1_10, n1_50, 0.75f);
+            int surfaceContainer = blend(n1_50, n1_100, 0.20f);
+            int surfaceContainerHigh = blend(n1_50, n1_100, 0.60f);
             int surfaceContainerHighest = n1_100;
             return new Scheme(
                     false, true,
@@ -221,14 +286,14 @@ public final class MaterialExpressivePalette {
                     DEFAULT_LIGHT.success, DEFAULT_LIGHT.warning);
         }
 
-        int surface = blend(n1_900, n1_1000, 0.35f);
+        int surface = blend(n1_900, n1_1000, 0.40f);
         int surfaceDim = surface;
-        int surfaceBright = blend(n1_800, n1_700, 0.30f);
-        int surfaceContainerLowest = blend(n1_900, n1_1000, 0.65f);
+        int surfaceBright = blend(n1_800, n1_700, 0.40f);
+        int surfaceContainerLowest = blend(n1_900, n1_1000, 0.60f);
         int surfaceContainerLow = n1_900;
-        int surfaceContainer = blend(n1_900, n1_800, 0.25f);
-        int surfaceContainerHigh = blend(n1_900, n1_800, 0.60f);
-        int surfaceContainerHighest = blend(n1_800, n1_700, 0.15f);
+        int surfaceContainer = blend(n1_900, n1_800, 0.20f);
+        int surfaceContainerHigh = blend(n1_900, n1_800, 0.70f);
+        int surfaceContainerHighest = blend(n1_800, n1_700, 0.20f);
         return new Scheme(
                 true, true,
                 a1_200, a1_800, a1_700, a1_100,

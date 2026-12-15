@@ -2691,19 +2691,24 @@ function createMockDom() {
   assert.equal(detected2[0].code, 'resource_exhausted');
 
   // Extended RU/ZH i18n JSON parity & lazy loadExtendedDict merge
-  const ruDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n', 'ru.json'), 'utf8'));
-  const zhDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n', 'zh.json'), 'utf8'));
+  const ruDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n_agy', 'ru.json'), 'utf8'));
+  const zhDict = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n_agy', 'zh.json'), 'utf8'));
   const ruKeys = Object.keys(ruDict).sort();
   const zhKeys = Object.keys(zhDict).sort();
   assert.ok(ruKeys.length >= 150, 'ru.json must have >= 150 curated keys');
   assert.deepEqual(ruKeys, zhKeys, 'ru.json and zh.json must have exact key parity');
+
+  // Upstream Chrome i18n catalog presence & message schema
+  const enCatalog = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'i18n', 'en.json'), 'utf8'));
+  assert.ok(Object.keys(enCatalog).length >= 5000, 'upstream i18n/en.json must have >= 5000 keys');
+  assert.equal(enCatalog['4526237089526874200'].message, 'Account');
 
   const lazyCtx = createMockDom();
   const extBtn = lazyCtx.document.createElement('button');
   extBtn.textContent = 'Ask anything';
   lazyCtx.body.appendChild(extBtn);
   lazyCtx.windowObj.fetch = async (url) => {
-    assert.equal(url, './i18n/ru.json');
+    assert.equal(url, './i18n_agy/ru.json');
     return { ok: true, async json() { return ruDict; } };
   };
   vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'i18n.js'), 'utf8'), lazyCtx.windowObj);
