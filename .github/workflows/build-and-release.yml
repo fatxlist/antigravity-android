@@ -173,6 +173,20 @@ jobs:
             echo "AGY_HOME=$PWD/vendor" >> "$GITHUB_ENV"
           fi
 
+      - name: Install Android cmdline-tools (profgen)
+        continue-on-error: true
+        run: |
+          if ! command -v profgen >/dev/null 2>&1 && [ -n "${ANDROID_HOME:-}" ] && [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/profgen" ]; then
+            SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+            if [ ! -x "$SDKM" ]; then
+              SDKM="$(command -v sdkmanager 2>/dev/null || true)"
+            fi
+            if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
+              yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+              "$SDKM" "cmdline-tools;latest" >/dev/null 2>&1 || true
+            fi
+          fi
+
       - name: Build Standard Release APK (dist/antigravity.apk)
         env:
           AGY_RELEASE_KEYSTORE_B64: ${{ secrets.AGY_RELEASE_KEYSTORE_B64 }}
@@ -222,16 +236,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.refresh_baseline_profile == true
         continue-on-error: true
         run: |
-          if ! command -v profgen >/dev/null 2>&1 && [ -n "${ANDROID_HOME:-}" ] && [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/profgen" ]; then
-            SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-            if [ ! -x "$SDKM" ]; then
-              SDKM="$(command -v sdkmanager 2>/dev/null || true)"
-            fi
-            if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
-              yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-              "$SDKM" "cmdline-tools;latest" >/dev/null 2>&1 || true
-            fi
-          fi
           bash tools/gen_baseline_prof.sh "dist/$OUT_NAME"
 
       - name: Upload Baseline Profile Artifact

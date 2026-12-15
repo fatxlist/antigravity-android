@@ -115,7 +115,11 @@ fi
 DUMP_ABS="$TMP_DIR/dump.hrf"
 "$PROFGEN_BIN" dumpProfile -p "$OUT_PROF_ABS" -a "$APK_ABS" -o "$DUMP_ABS" >/dev/null 2>&1 || true
 if [ -s "$DUMP_ABS" ] && ! grep -q "com/agy" "$DUMP_ABS"; then
-    echo "[WARNING] Dumped profile did not match com/agy classes; check HRF against APK dex." >&2
+    if [ ${#MAP_ARGS[@]} -gt 0 ]; then
+        echo "[INFO] dump uses obfuscated names (R8 mapping applied)"
+    else
+        echo "[WARNING] Dumped profile did not match com/agy classes; check HRF against APK dex." >&2
+    fi
 fi
 
 echo "[OK] Generated $OUT_PROF_ABS ($(stat -c%s "$OUT_PROF_ABS") bytes) and $OUT_PROFM_ABS ($(stat -c%s "$OUT_PROFM_ABS" 2>/dev/null || echo 0) bytes)"
