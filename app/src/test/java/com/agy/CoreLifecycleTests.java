@@ -698,7 +698,11 @@ final class CoreLifecycleTests {
             check("AdaptiveFrameRateController webScrolling & headroom",
                     com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, true, false, 0, 0.5f) == 0f
                             && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, true, false, 0, 0.90f) == 60f
-                            && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, true, 0, 0.5f) == 0f);
+                            && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, true, 0, 0.5f) == 60f);
+            check("AdaptiveFrameRateController agentStreaming never returns 0f",
+                    com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, true, 0, 0f) != 0f
+                            && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, true, 0, 0.5f) != 0f
+                            && com.agy.ui.AdaptiveFrameRateController.computeTargetFrameRate(false, false, false, true, 0, 0.8f) != 0f);
 
             com.agy.core.CoreRuntimeState.resetCsrfToken();
             String seeded = com.agy.core.CoreRuntimeState.adoptSeedCsrfToken("seed-csrf-token-123");
