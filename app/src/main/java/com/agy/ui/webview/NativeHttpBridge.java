@@ -58,6 +58,11 @@ public final class NativeHttpBridge {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile WebMessagePort messagePort;
 
+    private static final ThreadLocal<DirectByteArrayOutputStream> BATCH_BUF =
+            ThreadLocal.withInitial(() -> new DirectByteArrayOutputStream(32768));
+    private static final ThreadLocal<byte[]> READ_BUF =
+            ThreadLocal.withInitial(() -> new byte[16384]);
+
     private static final class DirectByteArrayOutputStream extends ByteArrayOutputStream {
         DirectByteArrayOutputStream(int size) {
             super(size);
@@ -277,8 +282,13 @@ public final class NativeHttpBridge {
             try (InputStream input = status >= 400
                     ? connection.getErrorStream() : connection.getInputStream()) {
                 if (input != null) {
-                    byte[] buffer = new byte[16384];
-                    DirectByteArrayOutputStream batch = new DirectByteArrayOutputStream(32768);
+                    byte[] buffer = READ_BUF.get();
+                    DirectByteArrayOutputStream batch = BATCH_BUF.get();
+                    if (batch.rawBuf().length > 65536) {
+                        batch = new DirectByteArrayOutputStream(32768);
+                        BATCH_BUF.set(batch);
+                    }
+                    batch.reset();
                     long lastFlushMs = SystemClock.uptimeMillis();
                     while (!request.aborted.get() && !closed.get()) {
                         int count = input.read(buffer);
@@ -290,16 +300,16 @@ public final class NativeHttpBridge {
                         }
                         batch.write(buffer, 0, count);
                         long nowMs = SystemClock.uptimeMillis();
-                        if (batch.size() >= 32768 || (nowMs - lastFlushMs) >= 12L) {
+                        if (batch.size() >= 32768 || (nowMs - lastFlushMs) >= 8L) {
                             String chunk = Base64.encodeToString(batch.rawBuf(), 0, batch.size(), Base64.NO_WRAP);
                             batch.reset();
                             lastFlushMs = nowMs;
-                            emit(request, "chunk", JSONObject.quote(chunk), false);
+                            emit(request, "chunk", "\"" + chunk + "\"", false);
                         }
                     }
                     if (batch.size() > 0 && !request.aborted.get() && !closed.get()) {
                         String chunk = Base64.encodeToString(batch.rawBuf(), 0, batch.size(), Base64.NO_WRAP);
-                        emit(request, "chunk", JSONObject.quote(chunk), false);
+                        emit(request, "chunk", "\"" + chunk + "\"", false);
                     }
                 }
             }

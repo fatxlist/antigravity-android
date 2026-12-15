@@ -22,6 +22,10 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -82,7 +86,9 @@ public final class CoreServerService extends Service {
     private volatile int lastStartId = -1;
     private volatile boolean idleStopping = false;
     private CoreIdleController.Host idleHost;
-    private volatile Thread daemonStarterThread;
+    private volatile Future<?> daemonStarterFuture;
+    private ExecutorService bgExecutor;
+    private ScheduledExecutorService schedExecutor;
     private volatile boolean supervisorStarted = false;
     private BroadcastReceiver ipcCommandReceiver;
     private volatile AgentNotifications agentNotifications;
@@ -97,6 +103,22 @@ public final class CoreServerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        bgExecutor = Executors.newFixedThreadPool(2, r -> {
+            Thread t = new Thread(() -> {
+                NativeProcessBridge.setTimerslack(10_000_000L);
+                r.run();
+            }, "CoreSvcBg");
+            t.setDaemon(true);
+            return t;
+        });
+        schedExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(() -> {
+                NativeProcessBridge.setTimerslack(10_000_000L);
+                r.run();
+            }, "CoreSvcSched");
+            t.setDaemon(true);
+            return t;
+        });
         idleStopping = false;
         CoreRuntimeState.idleStopping = false;
         ForegroundNotification.start(this);
@@ -142,7 +164,7 @@ public final class CoreServerService extends Service {
         });
         registerIpcCommandReceiver();
 
-        Thread observerInit = new Thread(() -> {
+        bgExecutor.execute(() -> {
             com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this);
             if (destroyed) {
                 return;
@@ -154,9 +176,7 @@ public final class CoreServerService extends Service {
                 return;
             }
             obs.start();
-        }, "NativeAgentObserverInit");
-        observerInit.setDaemon(true);
-        observerInit.start();
+        });
 
         startBackgroundDaemon();
         nudgeShizukuIfStopped();
@@ -345,9 +365,8 @@ public final class CoreServerService extends Service {
      * reachable; if not and Shizuku is installed, broadcasts moe.shizuku.privileged.api.START.
      */
     private void nudgeShizukuIfStopped() {
-        Thread t = new Thread(() -> {
+        schedExecutor.schedule(() -> {
             try {
-                Thread.sleep(8000);
                 if (destroyed) {
                     return;
                 }
@@ -389,13 +408,11 @@ public final class CoreServerService extends Service {
             } catch (Throwable err) {
                 Log.w(TAG, "Shizuku auto-start nudge skipped: " + err.getMessage());
             }
-        }, "ShizukuBootNudge");
-        t.setDaemon(true);
-        t.start();
+        }, 8, TimeUnit.SECONDS);
     }
 
     private void startBackgroundDaemon() {
-        Thread t = new Thread(() -> {
+        daemonStarterFuture = bgExecutor.submit(() -> {
             // Env install (phase 2) can take longer on first run; retry with backoff until the
             // native binary or python daemon appears or the service is destroyed.
             final int maxAttempts = 10;
@@ -460,10 +477,7 @@ public final class CoreServerService extends Service {
             if (CoreRuntimeState.serviceActive && !destroyed) {
                 Log.w(TAG, "agy-daemon not started: binary missing or failed after retries");
             }
-        }, "AgyDaemonStarter");
-        t.setDaemon(true);
-        daemonStarterThread = t;
-        t.start();
+        });
     }
 
     private static void stopBackgroundDaemon(File filesDir, String packageName, int gatewayPort) {
@@ -487,9 +501,7 @@ public final class CoreServerService extends Service {
 
     private void pruneStaleHubFilesAsync() {
         final File daemonDir = new File(runtime.getAppDataDir(), "daemon");
-        Thread t = new Thread(() -> pruneStaleHubFiles(daemonDir), "AgyHubPruner");
-        t.setDaemon(true);
-        t.start();
+        bgExecutor.execute(() -> pruneStaleHubFiles(daemonDir));
     }
 
     /** Removes stale {@code hub_*.json} files whose recorded PID is no longer a live core process. */
@@ -592,10 +604,10 @@ public final class CoreServerService extends Service {
         unregisterIpcCommandReceiver();
         CoreIdleController.getShared().detachService(idleHost);
         CoreRuntimeState.serviceActive = false;
-        Thread starter = daemonStarterThread;
-        daemonStarterThread = null;
+        Future<?> starter = daemonStarterFuture;
+        daemonStarterFuture = null;
         if (starter != null) {
-            starter.interrupt();
+            starter.cancel(true);
         }
         if (gatewayServer != null) {
             gatewayServer.stop();
@@ -637,6 +649,13 @@ public final class CoreServerService extends Service {
         }, "AgyServiceTeardown");
         teardown.setDaemon(true);
         teardown.start();
+        if (bgExecutor != null) {
+            bgExecutor.shutdownNow();
+        }
+        if (schedExecutor != null) {
+            schedExecutor.shutdownNow();
+        }
+        NativeProcessBridge.cleanup();
         super.onDestroy();
     }
 
@@ -818,10 +837,7 @@ public final class CoreServerService extends Service {
                 break;
             }
             case CoreIpc.CMD_CHECK_QUOTA_RESETS: {
-                Thread t = new Thread(() -> com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this),
-                        "AgyQuotaResetCheck");
-                t.setDaemon(true);
-                t.start();
+                bgExecutor.execute(() -> com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this));
                 break;
             }
             default:

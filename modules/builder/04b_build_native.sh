@@ -97,7 +97,7 @@ else
     echo "[*] Cross-compiling native agy ($HOST_TRIPLE -> $TARGET, linker=$NDK_CLANG)..."
 fi
 
-RUSTFLAGS_VAL="-C link-arg=-Wl,-z,max-page-size=16384"
+RUSTFLAGS_VAL="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--icf=all -C link-arg=-Wl,-O2 -C link-arg=-Wl,--as-needed"
 TARGET_FEATURES=""
 CARGO_TARGET_DIR_ARGS=()
 BUILT_BIN="$PROJECT_ROOT/native/agy/target/$TARGET/release/agy"
@@ -144,15 +144,17 @@ if [ -n "$TARGET_CPU" ]; then
     if [ -n "$TARGET_FEATURES" ]; then
         RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C target-feature=$TARGET_FEATURES"
     fi
-    if [ -n "${AGY_PGO_PROFILE:-}" ] && [ -f "${AGY_PGO_PROFILE:-}" ]; then
-        RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C profile-use=$AGY_PGO_PROFILE"
-    fi
     if [ "${GITHUB_ACTIONS:-false}" != "true" ] && [ -z "${CARGO_TARGET_DIR:-}" ]; then
         NATIVE_TARGET_DIR="$PROJECT_ROOT/native/agy/target-native"
         CARGO_TARGET_DIR_ARGS=(--target-dir "$NATIVE_TARGET_DIR")
         BUILT_BIN="$NATIVE_TARGET_DIR/$TARGET/release/agy"
     fi
     echo "[*] Enabling device-specific optimization (-C target-cpu=$TARGET_CPU${TARGET_FEATURES:+ -C target-feature=$TARGET_FEATURES})..."
+fi
+if [ -n "${AGY_PGO_PROFILE:-}" ] && [ -f "${AGY_PGO_PROFILE:-}" ]; then
+    RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C profile-use=$AGY_PGO_PROFILE -C llvm-args=-pgo-warn-mismatch"
+elif [ -f "$PROJECT_ROOT/native/agy/pgo.profdata" ]; then
+    RUSTFLAGS_VAL="$RUSTFLAGS_VAL -C profile-use=$PROJECT_ROOT/native/agy/pgo.profdata -C llvm-args=-pgo-warn-mismatch"
 fi
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$RUSTFLAGS_VAL"
 

@@ -29,11 +29,12 @@ fi
 
 if [ "$USE_R8" = "1" ]; then
     echo "[*] [04_dex] Running R8 optimizer & dexer..."
-    java -Xmx512m -cp "$R8_JAR" com.android.tools.r8.R8 \
+    java -Xmx1g -cp "$R8_JAR" com.android.tools.r8.R8 \
         --release \
         --min-api "$MIN_API" \
         --lib "$ANDROID_JAR" \
         --pg-conf "$PROGUARD_RULES" \
+        --pg-map-output "$BUILD_DIR/mapping.txt" \
         --output "$DEX_DIR" \
         "@$CLASS_LIST"
 else
@@ -47,7 +48,7 @@ else
         D8_ARGS+=(--release)
     fi
 
-    java -Xmx512m -cp "$R8_JAR" com.android.tools.r8.D8 \
+    java -Xmx1g -cp "$R8_JAR" com.android.tools.r8.D8 \
         "${D8_ARGS[@]}" \
         "@$CLASS_LIST"
 fi

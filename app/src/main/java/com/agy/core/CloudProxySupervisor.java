@@ -113,6 +113,7 @@ public final class CloudProxySupervisor {
             env.put("TMPDIR", ctx.getCacheDir().getAbsolutePath());
             env.put("SSL_CERT_FILE", rm.getCertFile().getAbsolutePath());
             env.put("AGY_PROXY_TOKEN", authToken);
+            env.put("RUST_BACKTRACE", "0");
             env.remove("LD_PRELOAD");
             env.remove("LD_LIBRARY_PATH");
 

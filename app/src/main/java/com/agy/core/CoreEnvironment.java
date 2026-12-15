@@ -147,10 +147,15 @@ public final class CoreEnvironment {
             env.put("TCMALLOC_MAX_TOTAL_THREAD_CACHE_BYTES", "4194304");
         }
         if (!env.containsKey("NODE_OPTIONS") || env.get("NODE_OPTIONS").isEmpty()) {
-            env.put("NODE_OPTIONS", "--max-old-space-size=64");
+            int nodeMaxMb = (totalMemBytes >= 11L * 1024L * 1024L * 1024L) ? 256
+                    : (totalMemBytes >= 7L * 1024L * 1024L * 1024L ? 128 : 64);
+            env.put("NODE_OPTIONS", "--max-old-space-size=" + nodeMaxMb);
         }
-        if (!env.containsKey("GOTRACEBACK") || env.get("GOTRACEBACK").isEmpty()) {
-            env.put("GOTRACEBACK", "none");
+        if (!env.containsKey("UV_THREADPOOL_SIZE") || env.get("UV_THREADPOOL_SIZE").isEmpty()) {
+            env.put("UV_THREADPOOL_SIZE", "2");
+        }
+        if (!env.containsKey("RUST_BACKTRACE") || env.get("RUST_BACKTRACE").isEmpty()) {
+            env.put("RUST_BACKTRACE", "0");
         }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
@@ -193,9 +198,12 @@ public final class CoreEnvironment {
         return Math.max(224L, Math.min(384L, sliceMiB));
     }
 
-    /** Returns GOGC=45 on >=8 GiB devices, or 35 on tighter RAM devices. */
+    /** Returns GOGC=75 on >=11 GiB devices (bounded by GOMEMLIMIT), 45 on >=7 GiB/unknown, else 35. */
     public static int computeGoGcPercent(long totalMemBytes) {
-        if (totalMemBytes <= 0L || totalMemBytes >= 8L * 1024L * 1024L * 1024L) {
+        if (totalMemBytes >= 11L * 1024L * 1024L * 1024L) {
+            return 75;
+        }
+        if (totalMemBytes <= 0L || totalMemBytes >= 7L * 1024L * 1024L * 1024L) {
             return 45;
         }
         return 35;
@@ -213,6 +221,9 @@ public final class CoreEnvironment {
     }
 
     private static long queryTotalDeviceMemoryBytes(Context context) {
+        if (cachedMemResolved) {
+            return cachedTotalMem;
+        }
         if (context == null) {
             return 0L;
         }
@@ -221,6 +232,9 @@ public final class CoreEnvironment {
             if (am != null) {
                 ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
+                cachedLowRam = am.isLowRamDevice();
+                cachedTotalMem = mi.totalMem;
+                cachedMemResolved = true;
                 return mi.totalMem;
             }
         } catch (Throwable ignored) {

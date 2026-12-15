@@ -71,25 +71,58 @@ public final class SensitiveDataRedactor {
             redacted = SECRET_FIELD.matcher(redacted).replaceAll("$1<redacted>");
             redacted = SENSITIVE_HEADER.matcher(redacted).replaceAll("$1<redacted>");
         }
-        if (redacted.length() >= 6) {
-            String lower = redacted.toLowerCase(Locale.ROOT);
-            if (lower.contains("bearer")) {
-                redacted = BEARER.matcher(redacted).replaceAll("$1<redacted>");
-            }
+        if (redacted.length() >= 6 && containsAsciiIgnoreCase(redacted, "bearer")) {
+            redacted = BEARER.matcher(redacted).replaceAll("$1<redacted>");
         }
         return redacted;
     }
 
+    private static boolean containsAsciiIgnoreCase(String s, String needleLower) {
+        int nLen = needleLower.length();
+        int sLen = s.length();
+        if (nLen == 0) {
+            return true;
+        }
+        if (sLen < nLen) {
+            return false;
+        }
+        int max = sLen - nLen;
+        char first = needleLower.charAt(0);
+        for (int i = 0; i <= max; i++) {
+            char c = s.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + 32);
+            }
+            if (c != first) {
+                continue;
+            }
+            boolean match = true;
+            for (int j = 1; j < nLen; j++) {
+                char sc = s.charAt(i + j);
+                if (sc >= 'A' && sc <= 'Z') {
+                    sc = (char) (sc + 32);
+                }
+                if (sc != needleLower.charAt(j)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean mightContainKeyValueSecret(String s) {
-        String lower = s.toLowerCase(Locale.ROOT);
-        return lower.contains("token")
-                || lower.contains("secret")
-                || lower.contains("pass")
-                || lower.contains("key")
-                || lower.contains("device")
-                || lower.contains("verif")
-                || lower.contains("session")
-                || lower.contains("auth")
-                || lower.contains("cookie");
+        return containsAsciiIgnoreCase(s, "token")
+                || containsAsciiIgnoreCase(s, "secret")
+                || containsAsciiIgnoreCase(s, "pass")
+                || containsAsciiIgnoreCase(s, "key")
+                || containsAsciiIgnoreCase(s, "device")
+                || containsAsciiIgnoreCase(s, "verif")
+                || containsAsciiIgnoreCase(s, "session")
+                || containsAsciiIgnoreCase(s, "auth")
+                || containsAsciiIgnoreCase(s, "cookie");
     }
 }

@@ -5,6 +5,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
@@ -38,18 +39,21 @@ public final class AdaptiveFrameRateController {
     private final Activity activity;
     private WebView webView;
     private final Handler handler;
+    private final int uiTid;
     private final Runnable decayRunnable;
 
-    private boolean touchingOrFlinging = false;
-    private boolean imeAnimating = false;
-    private boolean webScrolling = false;
-    private boolean agentStreaming = false;
+    private volatile boolean touchingOrFlinging = false;
+    private volatile boolean imeAnimating = false;
+    private volatile boolean webScrolling = false;
+    private volatile boolean agentStreaming = false;
     private int thermalStatus = 0;
     private float thermalHeadroom = 0f;
     private long lastHeadroomSampleMs = 0L;
     private float lastAppliedFps = -1f;
+    private boolean windowRefreshRateOverridden = false;
     private long lastTouchScheduleMs = 0L;
     private boolean decayScheduled = false;
+    private boolean headroomPolling = false;
     private PowerManager powerManager;
     private PowerManager.OnThermalStatusChangedListener thermalListener;
     private Object perfHintSession;
@@ -58,11 +62,26 @@ public final class AdaptiveFrameRateController {
     private HandlerThread frameMetricsThread;
     private Handler frameMetricsHandler;
     private Window.OnFrameMetricsAvailableListener frameMetricsListener;
+    private final Runnable headroomRunnable = new Runnable() {
+        @Override
+        public void run() {
+            sampleThermalHeadroomIfDue(true);
+            applyIfChanged();
+            if (shouldPollHeadroom()) {
+                handler.postDelayed(this, HEADROOM_SAMPLE_INTERVAL_MS);
+            } else {
+                headroomPolling = false;
+            }
+        }
+    };
 
     public AdaptiveFrameRateController(Activity activity, WebView webView, Handler handler) {
         this.activity = activity;
         this.webView = webView;
         this.handler = handler;
+        this.uiTid = (Looper.getMainLooper().getThread() == Thread.currentThread())
+                ? Process.myTid()
+                : Process.myPid();
         this.decayRunnable = new Runnable() {
             @Override
             public void run() {
@@ -168,6 +187,9 @@ public final class AdaptiveFrameRateController {
                                     @Override
                                     public void run() {
                                         thermalStatus = status;
+                                        if (status > 0) {
+                                            ensureHeadroomPolling();
+                                        }
                                         applyIfChanged();
                                     }
                                 });
@@ -180,7 +202,7 @@ public final class AdaptiveFrameRateController {
             }
         }
         if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession == null) {
-            int[] tids = discoverUiAndRenderTids();
+            int[] tids = discoverUiAndRenderTids(uiTid);
             renderThreadAttached = tids.length > 1;
             perfHintSession = Api31PerfHintHelper.open(activity, tids, 16_666_667L);
         }
@@ -190,6 +212,9 @@ public final class AdaptiveFrameRateController {
         touchingOrFlinging = false;
         webScrolling = false;
         sampleThermalHeadroomIfDue(true);
+        handler.removeCallbacks(headroomRunnable);
+        headroomPolling = false;
+        ensureHeadroomPolling();
         applyIfChanged();
     }
 
@@ -198,7 +223,9 @@ public final class AdaptiveFrameRateController {
         webScrolling = false;
         agentStreaming = false;
         handler.removeCallbacks(decayRunnable);
+        handler.removeCallbacks(headroomRunnable);
         decayScheduled = false;
+        headroomPolling = false;
         uninstallFrameMetricsListener();
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -233,6 +260,7 @@ public final class AdaptiveFrameRateController {
         webScrolling = active;
         if (active) {
             Api31PerfHintHelper.sendCpuLoadUp(perfHintSession);
+            ensureHeadroomPolling();
             handler.removeCallbacks(decayRunnable);
             decayScheduled = false;
             applyIfChanged();
@@ -246,6 +274,9 @@ public final class AdaptiveFrameRateController {
             return;
         }
         agentStreaming = active;
+        if (active) {
+            ensureHeadroomPolling();
+        }
         applyIfChanged();
     }
 
@@ -255,6 +286,7 @@ public final class AdaptiveFrameRateController {
         }
         imeAnimating = active;
         if (active) {
+            ensureHeadroomPolling();
             handler.removeCallbacks(decayRunnable);
             decayScheduled = false;
             applyIfChanged();
@@ -274,9 +306,23 @@ public final class AdaptiveFrameRateController {
             touchingOrFlinging = true;
             Api31PerfHintHelper.sendCpuLoadUp(perfHintSession);
             sampleThermalHeadroomIfDue(false);
+            ensureHeadroomPolling();
             applyIfChanged();
         }
         scheduleDecay();
+    }
+
+    private boolean shouldPollHeadroom() {
+        return touchingOrFlinging || imeAnimating || webScrolling || agentStreaming
+                || thermalStatus > 0 || thermalHeadroom >= 0.70f;
+    }
+
+    private void ensureHeadroomPolling() {
+        if (!headroomPolling && shouldPollHeadroom()) {
+            headroomPolling = true;
+            handler.removeCallbacks(headroomRunnable);
+            handler.postDelayed(headroomRunnable, HEADROOM_SAMPLE_INTERVAL_MS);
+        }
     }
 
     private void scheduleDecay() {
@@ -324,18 +370,22 @@ public final class AdaptiveFrameRateController {
                 Api31PerfHintHelper.setPreferPowerEfficiency(perfHintSession, powerEfficient);
             }
         }
-        if ((SET_REQUESTED_FRAME_RATE == null || thermalStatus >= 2)
-                && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                Window window = activity.getWindow();
-                if (window != null) {
-                    WindowManager.LayoutParams lp = window.getAttributes();
-                    if (lp != null && lp.preferredRefreshRate != target) {
-                        lp.preferredRefreshRate = target;
-                        window.setAttributes(lp);
+        if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            boolean shouldOverrideWindow = (SET_REQUESTED_FRAME_RATE == null || thermalStatus >= 2);
+            if (shouldOverrideWindow || windowRefreshRateOverridden) {
+                try {
+                    Window window = activity.getWindow();
+                    if (window != null) {
+                        WindowManager.LayoutParams lp = window.getAttributes();
+                        float desired = shouldOverrideWindow ? target : 0f;
+                        if (lp != null && lp.preferredRefreshRate != desired) {
+                            lp.preferredRefreshRate = desired;
+                            window.setAttributes(lp);
+                        }
+                        windowRefreshRateOverridden = (desired != 0f);
                     }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
         }
     }
@@ -367,7 +417,7 @@ public final class AdaptiveFrameRateController {
             return;
         }
         if (frameMetricsThread == null || !frameMetricsThread.isAlive()) {
-            frameMetricsThread = new HandlerThread("AgyFrameMetrics", Process.THREAD_PRIORITY_BACKGROUND);
+            frameMetricsThread = new HandlerThread("AgyFrameMetrics", Process.THREAD_PRIORITY_DEFAULT);
             frameMetricsThread.start();
             frameMetricsHandler = new Handler(frameMetricsThread.getLooper());
         } else if (frameMetricsHandler == null) {
@@ -380,11 +430,15 @@ public final class AdaptiveFrameRateController {
                     return;
                 }
                 if (!renderThreadAttached) {
-                    int[] tids = discoverUiAndRenderTids();
+                    int[] tids = discoverUiAndRenderTids(uiTid);
                     if (tids.length > 1) {
                         renderThreadAttached = true;
                         Api31PerfHintHelper.setThreads(perfHintSession, tids);
                     }
+                }
+                boolean active = touchingOrFlinging || imeAnimating || webScrolling || agentStreaming;
+                if (!active) {
+                    return;
                 }
                 long totalNs = fm.getMetric(FrameMetrics.TOTAL_DURATION);
                 if (totalNs <= 0L) {
@@ -424,9 +478,9 @@ public final class AdaptiveFrameRateController {
         }
     }
 
-    private static int[] discoverUiAndRenderTids() {
+    private static int[] discoverUiAndRenderTids(int mainTid) {
         List<Integer> tids = new ArrayList<>(2);
-        tids.add(Process.myTid());
+        tids.add(mainTid);
         File taskDir = new File("/proc/self/task");
         File[] entries = taskDir.listFiles();
         if (entries != null) {

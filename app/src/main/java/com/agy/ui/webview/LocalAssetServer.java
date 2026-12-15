@@ -159,6 +159,8 @@ public final class LocalAssetServer {
     private long cacheTotalBytes;
 
     private volatile WebRoot cachedWebRoot;
+    private volatile File cachedWebDir;
+    private volatile String cachedCanonicalWeb;
 
     private WebRoot resolveWebRoot(Context context) {
         File filesDir = context.getFilesDir();
@@ -202,10 +204,12 @@ public final class LocalAssetServer {
         if (root == null) {
             return null;
         }
+        // Versioned asset URLs (?v=...) allow Chromium/V8 to persist compiled bytecode cache across restarts.
+        boolean hasVersion = hasVersionQueryParam(uri.getEncodedQuery());
         String relPath = path.startsWith("/") ? path.substring(1) : path;
         ResolvedAsset asset;
         try {
-            asset = resolveAsset(root.webDir, root.canonicalWeb, relPath);
+            asset = resolveAsset(root.webDir, root.canonicalWeb, relPath, hasVersion);
         } catch (Exception e) {
             Log.w(TAG, "intercept failed for " + path, e);
             return null;
@@ -217,8 +221,6 @@ public final class LocalAssetServer {
         if (body == null) {
             return null;
         }
-        // Versioned asset URLs (?v=...) allow Chromium/V8 to persist compiled bytecode cache across restarts.
-        boolean hasVersion = hasVersionQueryParam(uri.getEncodedQuery());
         return new WebResourceResponse(asset.mime, asset.encoding, 200, "OK",
                 asset.responseHeaders(hasVersion), body);
     }
@@ -232,16 +234,24 @@ public final class LocalAssetServer {
         if (webDir == null) {
             return null;
         }
-        String canonicalWeb;
-        try {
-            canonicalWeb = webDir.getCanonicalPath();
-        } catch (Exception e) {
-            return null;
+        String canonicalWeb = webDir.equals(cachedWebDir) ? cachedCanonicalWeb : null;
+        if (canonicalWeb == null) {
+            try {
+                canonicalWeb = webDir.getCanonicalPath();
+                cachedWebDir = webDir;
+                cachedCanonicalWeb = canonicalWeb;
+            } catch (Exception e) {
+                return null;
+            }
         }
-        return resolveAsset(webDir, canonicalWeb, relPath);
+        return resolveAsset(webDir, canonicalWeb, relPath, false);
     }
 
     public ResolvedAsset resolveAsset(File webDir, String canonicalWeb, String relPath) {
+        return resolveAsset(webDir, canonicalWeb, relPath, false);
+    }
+
+    public ResolvedAsset resolveAsset(File webDir, String canonicalWeb, String relPath, boolean immutable) {
         if (webDir == null || canonicalWeb == null || relPath == null || relPath.isEmpty()
                 || relPath.contains("..") || relPath.indexOf('\0') >= 0) {
             return null;
@@ -270,6 +280,15 @@ public final class LocalAssetServer {
                     }
                 }
                 pathCache.put(pathKey, canonicalTarget);
+            }
+        }
+        if (immutable) {
+            synchronized (cacheLock) {
+                CachedAsset hit = cache.get(canonicalTarget);
+                if (hit != null) {
+                    return new ResolvedAsset(hit.mime, hit.encoding, hit.length, hit.lastModified,
+                            hit.bytes, null, true, hit.immutableHeaders, hit.noCacheHeaders);
+                }
             }
         }
         File target = new File(canonicalTarget);

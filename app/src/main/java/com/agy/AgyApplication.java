@@ -39,6 +39,11 @@ public final class AgyApplication extends Application {
                         WebView.getCurrentWebViewPackage();
                     } catch (Throwable ignored) {
                     }
+                    ClassLoader cl = AgyApplication.class.getClassLoader();
+                    try {
+                        Class.forName("android.webkit.CookieManager", false, cl);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }, "AgyWebViewPrewarm");
             prewarm.setDaemon(true);

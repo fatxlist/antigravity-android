@@ -22,6 +22,12 @@ import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -40,6 +46,24 @@ public final class CoreProcessSupervisor {
     private static final AtomicLong LAST_RECLAIM_ELAPSED_MS = new AtomicLong(0L);
     private static final Object PRIORITY_CACHE_LOCK = new Object();
     private static String lastPriorityKey = null;
+    private static volatile ScheduledFuture<?> coldReclaimFuture;
+    private static volatile long lastNicePid = -1L;
+    private static volatile int lastNiceVal = 0;
+    private static volatile long lastNiceAtNs = 0L;
+    private static final ScheduledExecutorService BG = Executors.newScheduledThreadPool(2, new ThreadFactory() {
+        @Override
+        public Thread newThread(final Runnable r) {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    NativeProcessBridge.setTimerslack(10_000_000L);
+                    r.run();
+                }
+            }, "CoreBgWorker");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     private final Context appContext;
     private final RuntimeManager runtime;
@@ -396,7 +420,7 @@ public final class CoreProcessSupervisor {
             }
             lastPriorityKey = priorityKey;
         }
-        Thread t = new Thread(new Runnable() {
+        BG.execute(new Runnable() {
             @Override
             public void run() {
                 int targetNice = throttle ? 10 : 0;
@@ -411,9 +435,7 @@ public final class CoreProcessSupervisor {
                 }
                 setProcessThreadsNice(pid, targetNice);
             }
-        }, "CorePriorityAdjust");
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     /** Runs `agy mem-reclaim <pid> --mode pageout --anon-only` on core (and optionally child node MCPs) off-thread. */
@@ -434,7 +456,7 @@ public final class CoreProcessSupervisor {
         if (agyBin == null && !NativeProcessBridge.isAvailable()) {
             return;
         }
-        Thread t = new Thread(new Runnable() {
+        BG.execute(new Runnable() {
             @Override
             public void run() {
                 if (!NativeProcessBridge.tryMemReclaim(corePid, "pageout", true, 0) && agyBin != null) {
@@ -445,9 +467,7 @@ public final class CoreProcessSupervisor {
                     reclaimNodeChildren(agyBin, corePid);
                 }
             }
-        }, "CoreMemReclaim");
-        t.setDaemon(true);
-        t.start();
+        });
     }
 
     private static void scheduleColdReclaim(final File filesDir, final int corePid) {
@@ -455,10 +475,13 @@ public final class CoreProcessSupervisor {
         if ((agyBin == null && !NativeProcessBridge.isAvailable()) || corePid <= 1) {
             return;
         }
-        Thread t = new Thread(new Runnable() {
+        ScheduledFuture<?> prev = coldReclaimFuture;
+        if (prev != null) {
+            prev.cancel(false);
+        }
+        coldReclaimFuture = BG.schedule(new Runnable() {
             @Override
             public void run() {
-                ProcessUtils.sleep(8_000L);
                 if (CoreRuntimeState.corePid == corePid
                         && !CoreIdleController.getShared().isUiForeground()
                         && !NativeAgentStateObserver.hasActiveAgents()) {
@@ -468,9 +491,7 @@ public final class CoreProcessSupervisor {
                     }
                 }
             }
-        }, "CoreColdReclaim");
-        t.setDaemon(true);
-        t.start();
+        }, 8_000L, TimeUnit.MILLISECONDS);
     }
 
     private static File resolveNativeAgy(File filesDir) {
@@ -513,6 +534,13 @@ public final class CoreProcessSupervisor {
     }
 
     private static void setProcessThreadsNice(int pid, int targetNice) {
+        long nowNs = System.nanoTime();
+        if (pid == lastNicePid && targetNice == lastNiceVal && (nowNs - lastNiceAtNs) < 500_000_000L) {
+            return;
+        }
+        lastNicePid = pid;
+        lastNiceVal = targetNice;
+        lastNiceAtNs = nowNs;
         File taskDir = new File("/proc/" + pid + "/task");
         String[] tids = taskDir.list();
         if (tids == null) {
@@ -542,12 +570,60 @@ public final class CoreProcessSupervisor {
     }
 
     private static void reclaimNodeChildren(File agyBin, int parentPid) {
+        File taskDir = new File("/proc/" + parentPid + "/task");
+        File[] tasks = taskDir.listFiles();
+        boolean readAnyChildren = false;
+        int processed = 0;
+        if (tasks != null) {
+            Set<Integer> seen = new HashSet<>();
+            for (File tDir : tasks) {
+                if (processed >= MAX_RECLAIM_CHILDREN) {
+                    break;
+                }
+                File childrenFile = new File(tDir, "children");
+                try (FileInputStream in = new FileInputStream(childrenFile)) {
+                    readAnyChildren = true;
+                    byte[] cbuf = new byte[512];
+                    StringBuilder sb = new StringBuilder();
+                    int cn;
+                    while ((cn = in.read(cbuf)) > 0) {
+                        sb.append(new String(cbuf, 0, cn, StandardCharsets.US_ASCII));
+                    }
+                    String trimmed = sb.toString().trim();
+                    if (!trimmed.isEmpty()) {
+                        String[] tokens = trimmed.split("\\s+");
+                        for (String tok : tokens) {
+                            if (!isAllDigits(tok)) {
+                                continue;
+                            }
+                            int childPid = Integer.parseInt(tok);
+                            if (childPid <= 1 || !seen.add(childPid)) {
+                                continue;
+                            }
+                            if (isNodeProcess(new File("/proc/" + childPid))) {
+                                if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
+                                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
+                                            "--mode", "pageout", "--anon-only");
+                                }
+                                processed++;
+                                if (processed >= MAX_RECLAIM_CHILDREN) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (readAnyChildren) {
+            return;
+        }
         File[] entries = new File("/proc").listFiles();
         if (entries == null) {
             return;
         }
         byte[] buf = new byte[256];
-        int processed = 0;
         for (File entry : entries) {
             if (processed >= MAX_RECLAIM_CHILDREN) {
                 break;

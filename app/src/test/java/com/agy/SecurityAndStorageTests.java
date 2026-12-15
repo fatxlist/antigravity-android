@@ -114,6 +114,12 @@ final class SecurityAndStorageTests {
         checkEquals("redactLine bearer token",
                 "Header Bearer <redacted>",
                 SensitiveDataRedactor.redactLine("Header Bearer tok_999+abc="));
+        checkEquals("redactLine mixed case field",
+                "API_KEY=<redacted>&ok=1",
+                SensitiveDataRedactor.redactLine("API_KEY=secret123&ok=1"));
+        checkEquals("redactLine lowercase bearer",
+                "Header bearer <redacted>",
+                SensitiveDataRedactor.redactLine("Header bearer tok_999+abc="));
     }
 
     private static void testAccountVaultStore() throws Exception {

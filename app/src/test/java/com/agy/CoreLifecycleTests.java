@@ -760,6 +760,11 @@ final class CoreLifecycleTests {
                                     false, true, false, false, false, 180_000L, true)
                             && !com.agy.ui.lifecycle.UiReclaimPolicy.shouldReclaimUi(
                                     false, false, false, false, false, 180_000L, false));
+            check("UiReclaimPolicy.defaultTimeoutForRamBytes scales by RAM tier",
+                    com.agy.ui.lifecycle.UiReclaimPolicy.defaultTimeoutForRamBytes(0L) == 60_000L
+                            && com.agy.ui.lifecycle.UiReclaimPolicy.defaultTimeoutForRamBytes(4L * 1024L * 1024L * 1024L) == 60_000L
+                            && com.agy.ui.lifecycle.UiReclaimPolicy.defaultTimeoutForRamBytes(8L * 1024L * 1024L * 1024L) == 120_000L
+                            && com.agy.ui.lifecycle.UiReclaimPolicy.defaultTimeoutForRamBytes(12L * 1024L * 1024L * 1024L) == 300_000L);
 
             File tokenFile = new File(tmp, "oauth_token.json");
             File vaultFile = new File(tmp, "account_vault.json");

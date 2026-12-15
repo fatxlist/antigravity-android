@@ -8,6 +8,8 @@ SRC_FILE="$PROJECT_ROOT/app/src/main/jni/agy_jni.c"
 JNI_INC_DIR="$PROJECT_ROOT/app/src/main/jni"
 OUT_BASE="${BUILD_DIR:-$PROJECT_ROOT/build}/native/jni"
 REQUIRE_JNI="${REQUIRE_JNI:-0}"
+NATIVE_CPU="${NATIVE_CPU:-0}"
+TARGET_CPU="${TARGET_CPU:-}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -18,6 +20,14 @@ while [ $# -gt 0 ]; do
         --require-jni)
             REQUIRE_JNI=1
             shift
+            ;;
+        --native-cpu)
+            NATIVE_CPU=1
+            shift
+            ;;
+        --target-cpu)
+            TARGET_CPU="$2"
+            shift 2
             ;;
         *)
             shift
@@ -79,11 +89,31 @@ OUT_DIR="$OUT_BASE/arm64-v8a"
 OUT_SO="$OUT_DIR/libagy_jni.so"
 mkdir -p "$OUT_DIR"
 
+CPU_FLAG="-march=armv8-a"
+if [ "$TARGET_CPU" = "pixel10" ]; then
+    if "$CC_BIN" "${TARGET_FLAGS[@]}" -mcpu=cortex-a725+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        CPU_FLAG="-mcpu=cortex-a725+crypto"
+    elif "$CC_BIN" "${TARGET_FLAGS[@]}" -march=armv8.2-a+crypto -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        CPU_FLAG="-march=armv8.2-a+crypto"
+    fi
+elif [ "$NATIVE_CPU" = "1" ] && [ -z "$TARGET_CPU" ] && { [ "$HOST_ARCH" = "aarch64" ] || [ "$HOST_ARCH" = "arm64" ]; }; then
+    if "$CC_BIN" "${TARGET_FLAGS[@]}" -mcpu=native -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        CPU_FLAG="-mcpu=native"
+    fi
+elif [ -n "$TARGET_CPU" ]; then
+    if "$CC_BIN" "${TARGET_FLAGS[@]}" -mcpu="${TARGET_CPU}+crypto" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        CPU_FLAG="-mcpu=${TARGET_CPU}+crypto"
+    elif "$CC_BIN" "${TARGET_FLAGS[@]}" -mcpu="$TARGET_CPU" -x c -c /dev/null -o /dev/null 2>/dev/null; then
+        CPU_FLAG="-mcpu=$TARGET_CPU"
+    fi
+fi
+
 "$CC_BIN" "${TARGET_FLAGS[@]}" \
-    -shared -fPIC -O2 -march=armv8-a \
+    -shared -fPIC -O3 "$CPU_FLAG" \
+    -fvisibility=hidden -ffunction-sections -fdata-sections \
     -Wall -Wextra -Werror \
     -idirafter "$JNI_INC_DIR" \
-    -Wl,-z,max-page-size=16384 \
+    -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--as-needed -Wl,--strip-all \
     -o "$OUT_SO" \
     "$SRC_FILE"
 

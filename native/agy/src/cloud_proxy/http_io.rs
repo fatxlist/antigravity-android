@@ -63,7 +63,7 @@ pub fn read_http_request_from_reader<R: BufRead>(reader: &mut R) -> Result<HttpR
             if key.eq_ignore_ascii_case("content-length") {
                 content_length = val.parse::<usize>().ok();
             } else if key.eq_ignore_ascii_case("transfer-encoding")
-                && val.to_ascii_lowercase().contains("chunked")
+                && val.as_bytes().windows(7).any(|w| w.eq_ignore_ascii_case(b"chunked"))
             {
                 is_chunked = true;
             }
@@ -168,14 +168,16 @@ pub fn write_json_conn(stream: &mut TcpStream, status: u16, body: &[u8], keep_al
         _ => "Error",
     };
     let conn = if keep_alive { "keep-alive" } else { "close" };
-    let mut buf = Vec::with_capacity(140 + body.len());
+    let mut head = Vec::with_capacity(140);
     let _ = write!(
-        buf,
+        head,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
         body.len()
     );
-    buf.extend_from_slice(body);
-    let _ = stream.write_all(&buf);
+    let _ = stream.write_all(&head);
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
     let _ = stream.flush();
 }
 
@@ -187,12 +189,22 @@ pub fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
 }
 
 fn write_sse_event_to<W: std::io::Write>(w: &mut W, json_payload: &str) -> std::io::Result<()> {
-    let mut buf = Vec::with_capacity(json_payload.len() + 10);
-    buf.extend_from_slice(b"data: ");
-    buf.extend_from_slice(json_payload.as_bytes());
-    buf.extend_from_slice(b"\r\n\r\n");
-    w.write_all(&buf)?;
-    w.flush()
+    thread_local! {
+        static SSE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SSE_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+        buf.reserve(json_payload.len() + 10);
+        buf.extend_from_slice(b"data: ");
+        buf.extend_from_slice(json_payload.as_bytes());
+        buf.extend_from_slice(b"\r\n\r\n");
+        let res = w.write_all(&buf).and_then(|_| w.flush());
+        if buf.capacity() > 256 * 1024 {
+            buf.shrink_to(16 * 1024);
+        }
+        res
+    })
 }
 
 pub fn write_sse_event(stream: &mut TcpStream, json_payload: &str) -> std::io::Result<()> {

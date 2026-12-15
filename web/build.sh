@@ -224,6 +224,17 @@ else
 fi
 
 if [ "${AGY_MINIFY_JS:-1}" != "0" ] && command -v node >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/tools/minify_js.cjs" ]; then
+    extra_min=()
+    if [ -z "$REUSED_MAIN_DIR" ]; then
+        for f in "$MAIN_SPLIT_DIR"/main-*.js; do
+            [ -s "$f" ] && extra_min+=("main/$(basename "$f")")
+        done
+        if [ -d "$GEN_DIR/vendor" ]; then
+            for f in "$GEN_DIR"/vendor/*.js; do
+                [ -s "$f" ] && extra_min+=("vendor/$(basename "$f")")
+            done
+        fi
+    fi
     node -e '
 const fs = require("fs");
 const path = require("path");
@@ -242,7 +253,7 @@ if (rawTotal > 0) {
   const pct = (((rawTotal - minTotal) / rawTotal) * 100).toFixed(1);
   console.log(`web minify: ${rawTotal} -> ${minTotal} bytes (-${pct}%)`);
 }
-' "$SCRIPT_DIR/tools/minify_js.cjs" "$GEN_DIR" "${bundle_names[@]}"
+' "$SCRIPT_DIR/tools/minify_js.cjs" "$GEN_DIR" "${bundle_names[@]}" "${extra_min[@]}"
     i=0
     while [ "$i" -lt "${#bundle_names[@]}" ]; do
         bundle_sizes[$i]=$(wc -c < "$GEN_DIR/${bundle_names[$i]}" | tr -d ' ')

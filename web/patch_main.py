@@ -1739,15 +1739,33 @@ def _extract_lazy_vendors(content, out_dir):
     vendor_dir = os.path.join(out_dir, "vendor")
 
     helper_code = (
+        'function _agVendorUrl(rel){'
+        'var url="./generated/vendor/"+rel;'
+        'if(typeof document!=="undefined"){'
+        'var s=document.querySelector(\'script[src*="/generated/main/main-00.js"]\');'
+        'if(s&&s.src){var i=s.src.indexOf("/generated/main/");'
+        'if(i!==-1){var q=s.src.indexOf("?",i);url=s.src.slice(0,i)+"/generated/vendor/"+rel+(q!==-1?s.src.slice(q):"")}}}'
+        'return url}'
         'function _agLoadVendor(rel){'
         'if(typeof document==="undefined"||typeof XMLHttpRequest==="undefined")return;'
-        'var s=document.querySelector(\'script[src*="/generated/main/main-00.js"]\');'
-        'var url="./generated/vendor/"+rel;'
-        'if(s&&s.src){var i=s.src.indexOf("/generated/main/");'
-        'if(i!==-1){var q=s.src.indexOf("?",i);url=s.src.slice(0,i)+"/generated/vendor/"+rel+(q!==-1?s.src.slice(q):"")}}'
-        'var x=new XMLHttpRequest();x.open("GET",url,!1);x.send(null);'
+        'var x=new XMLHttpRequest();x.open("GET",_agVendorUrl(rel),!1);x.send(null);'
         'if(x.status>=200&&x.status<400&&x.responseText){(0,eval)(x.responseText)}'
         'else{throw Error("Failed to load vendor "+rel+": "+x.status)}}'
+        '(function(){'
+        'var _agVendorPrefetched=Object.create(null);'
+        'function _agPreloadVendor(rel){'
+        'if(_agVendorPrefetched[rel]||typeof document==="undefined")return;'
+        '_agVendorPrefetched[rel]=1;'
+        'try{var p=document.head||document.documentElement;if(!p)return;'
+        'var l=document.createElement("link");l.rel="prefetch";l.as="script";l.href=_agVendorUrl(rel);p.appendChild(l)}catch(_){}}'
+        'function _agScheduleVendorIdle(){'
+        'var run=function(){_agPreloadVendor("katex.js");_agPreloadVendor("elk.js")};'
+        'if(typeof requestIdleCallback==="function"){requestIdleCallback(run,{timeout:4000})}else{setTimeout(run,1200)}}'
+        'if(typeof window!=="undefined"&&typeof document!=="undefined"){'
+        'if(document.readyState==="complete"){setTimeout(_agScheduleVendorIdle,300)}'
+        'else{window.addEventListener("load",function(){setTimeout(_agScheduleVendorIdle,300)},{once:true})}}'
+        'globalThis.__agPreloadVendor=_agPreloadVendor;'
+        '})();'
     )
 
     # 1. ELK.js IIFE

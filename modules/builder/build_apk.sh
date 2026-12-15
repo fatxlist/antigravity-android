@@ -200,7 +200,13 @@ fi
 
 # Phase 04c: Build JNI Shared Library (optional fallback to CLI if compiler absent)
 echo -e "\n>>> [4c/8] Building JNI Bridge (libagy_jni.so)..."
-bash "$SCRIPT_DIR/04c_build_jni.sh" --out "$BUILD_DIR/staging/lib"
+JNI_CPU_ARGS=()
+if [ -n "${TARGET_CPU:-}" ]; then
+    JNI_CPU_ARGS=(--target-cpu "$TARGET_CPU")
+elif [ "${NATIVE_CPU:-0}" = "1" ]; then
+    JNI_CPU_ARGS=(--native-cpu)
+fi
+bash "$SCRIPT_DIR/04c_build_jni.sh" "${JNI_CPU_ARGS[@]}" --out "$BUILD_DIR/staging/lib"
 
 # Phase 05: Stage Assets
 echo -e "\n>>> [5/8] Staging Runtime and Web Assets..."

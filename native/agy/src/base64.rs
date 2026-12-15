@@ -3,35 +3,54 @@
 const ENCODE_TABLE: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+const fn build_decode_table() -> [u8; 256] {
+    let mut t = [0xFFu8; 256];
+    let mut i = 0;
+    while i < 64 {
+        t[ENCODE_TABLE[i] as usize] = i as u8;
+        i += 1;
+    }
+    t
+}
+
+const DECODE_TABLE: [u8; 256] = build_decode_table();
+
 pub fn encode(input: &[u8]) -> String {
     if input.is_empty() {
         return String::new();
     }
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = Vec::with_capacity(((input.len() + 2) / 3) * 4);
     let mut i = 0;
     while i + 3 <= input.len() {
         let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
-        out.push(ENCODE_TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[(n & 0x3f) as usize] as char);
+        out.extend_from_slice(&[
+            ENCODE_TABLE[((n >> 18) & 0x3f) as usize],
+            ENCODE_TABLE[((n >> 12) & 0x3f) as usize],
+            ENCODE_TABLE[((n >> 6) & 0x3f) as usize],
+            ENCODE_TABLE[(n & 0x3f) as usize],
+        ]);
         i += 3;
     }
     let rem = input.len() - i;
     if rem == 1 {
         let n = (input[i] as u32) << 16;
-        out.push(ENCODE_TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push('=');
-        out.push('=');
+        out.extend_from_slice(&[
+            ENCODE_TABLE[((n >> 18) & 0x3f) as usize],
+            ENCODE_TABLE[((n >> 12) & 0x3f) as usize],
+            b'=',
+            b'=',
+        ]);
     } else if rem == 2 {
         let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
-        out.push(ENCODE_TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(ENCODE_TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push('=');
+        out.extend_from_slice(&[
+            ENCODE_TABLE[((n >> 18) & 0x3f) as usize],
+            ENCODE_TABLE[((n >> 12) & 0x3f) as usize],
+            ENCODE_TABLE[((n >> 6) & 0x3f) as usize],
+            b'=',
+        ]);
     }
-    out
+    // SAFETY: ENCODE_TABLE and '=' contain valid ASCII bytes only.
+    unsafe { String::from_utf8_unchecked(out) }
 }
 
 pub fn decode_lossy(input: &str) -> Vec<u8> {
@@ -39,15 +58,10 @@ pub fn decode_lossy(input: &str) -> Vec<u8> {
     let mut buf: u32 = 0;
     let mut bits: u8 = 0;
     for &b in input.as_bytes() {
-        let val = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
-            _ => continue,
-        };
+        let val = DECODE_TABLE[b as usize];
+        if val == 0xFF {
+            continue;
+        }
         buf = (buf << 6) | (val as u32);
         bits += 6;
         if bits >= 8 {

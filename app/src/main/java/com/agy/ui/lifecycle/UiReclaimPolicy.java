@@ -1,5 +1,6 @@
 package com.agy.ui.lifecycle;
 
+import android.app.ActivityManager;
 import android.content.Context;
 
 import com.agy.core.CorePrefsStore;
@@ -18,8 +19,43 @@ public final class UiReclaimPolicy {
     public static final long MAX_RECLAIM_TIMEOUT_MS = 3_600_000L;
     public static final long RECLAIM_CONFIRM_DELAY_MS = 500L;
     public static final int MIN_CACHED_IMPORTANCE = 400;
+    private static volatile long cachedTotalMemBytes = -1L;
 
     private UiReclaimPolicy() {
+    }
+
+    /** Scales default UI reclaim timeout with device RAM (5m >=11GiB, 2m >=7GiB, else 1m). */
+    public static long defaultTimeoutForRamBytes(long totalMemBytes) {
+        if (totalMemBytes >= 11L * 1024L * 1024L * 1024L) {
+            return 300_000L;
+        }
+        if (totalMemBytes >= 7L * 1024L * 1024L * 1024L) {
+            return 120_000L;
+        }
+        return DEFAULT_RECLAIM_TIMEOUT_MS;
+    }
+
+    private static long queryTotalRamBytes(Context context) {
+        long cached = cachedTotalMemBytes;
+        if (cached > 0L) {
+            return cached;
+        }
+        if (context == null) {
+            return 0L;
+        }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem > 0L) {
+                    cachedTotalMemBytes = mi.totalMem;
+                    return mi.totalMem;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
     }
 
     public static long normalizeTimeoutMs(long rawMs) {
@@ -33,8 +69,9 @@ public final class UiReclaimPolicy {
         if (context == null) {
             return DEFAULT_RECLAIM_TIMEOUT_MS;
         }
+        long fallback = defaultTimeoutForRamBytes(queryTotalRamBytes(context));
         long raw = CorePrefsStore.getLong(
-                context, CorePrefsStore.KEY_UI_RECLAIM_TIMEOUT_MS, DEFAULT_RECLAIM_TIMEOUT_MS);
+                context, CorePrefsStore.KEY_UI_RECLAIM_TIMEOUT_MS, fallback);
         return normalizeTimeoutMs(raw);
     }
 
