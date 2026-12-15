@@ -286,3 +286,7 @@ if (!global.__AG_SWARM_PANE_CHIP_INSTALLED__) {
     setEnabled: setEnabled
   };
 }
+
+if (global.__agLazy && typeof global.__agLazy.markLoaded === 'function') {
+  global.__agLazy.markLoaded('patches/swarm_pane_chip.js');
+}

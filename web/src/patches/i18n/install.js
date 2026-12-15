@@ -205,10 +205,11 @@ if (!global.__AG_I18N_INSTALLED__) {
 
   function onMutations(mutations) {
     if (currentLocale === 'en') return;
-    var skipCache = typeof Map === 'function' ? new Map() : null;
+    var skipCache = null;
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
       if (!m || !m.addedNodes || !m.addedNodes.length) continue;
+      if (!skipCache && typeof Map === 'function') skipCache = new Map();
       var mt = m.target;
       var targetSkipped = skipCache && skipCache.has(mt) ? skipCache.get(mt) : isSkippedNode(mt);
       if (skipCache && mt) skipCache.set(mt, targetSkipped);

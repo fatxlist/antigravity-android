@@ -194,7 +194,7 @@ function readResponseBytes(resp) {
 
 function makeCachedRpcResponse(entry) {
   var ct = entry.contentType || 'application/json';
-  var bytes = entry.encoding === 'base64' ? base64ToBytes(entry.body) : null;
+  var bytes = entry.bytes || (entry.encoding === 'base64' ? base64ToBytes(entry.body) : null);
   if (typeof global.Response === 'function') {
     var init = {
       status: 200,
@@ -269,7 +269,8 @@ function readBootCacheEntry(spec) {
       appVer: parsed.appVer || '',
       contentType: ct,
       encoding: encoding,
-      body: parsed.body
+      body: parsed.body,
+      bytes: bytes
     };
   } catch (_) {
     removeCacheKey(spec.key);

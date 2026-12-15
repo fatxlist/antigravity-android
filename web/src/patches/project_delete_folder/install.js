@@ -561,6 +561,12 @@ if (!global.__AG_PROJECT_DELETE_FOLDER_INSTALLED__) {
     }
   }
 
+  var DELETE_LEAF_SKIP = {
+    SPAN: 1, P: 1, A: 1, CODE: 1, PRE: 1, LI: 1, UL: 1, OL: 1,
+    SVG: 1, PATH: 1, G: 1, CIRCLE: 1, RECT: 1, LINE: 1, IMG: 1, BR: 1,
+    STRONG: 1, EM: 1, B: 1, I: 1, HR: 1
+  };
+
   function onMutations(mutations) {
     for (var i = 0; i < mutations.length; i++) {
       var m = mutations[i];
@@ -571,6 +577,8 @@ if (!global.__AG_PROJECT_DELETE_FOLDER_INSTALLED__) {
       for (var j = 0; j < added.length; j++) {
         var node = added[j];
         if (!node || node.nodeType !== 1) continue;
+        var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+        if (DELETE_LEAF_SKIP[tag]) continue;
         if ((node.matches && node.matches('[role="dialog"], [role="alertdialog"], .agy-dialog')) ||
             (node.querySelector && node.querySelector('[role="dialog"], [role="alertdialog"], .agy-dialog'))) {
           scheduleScan();

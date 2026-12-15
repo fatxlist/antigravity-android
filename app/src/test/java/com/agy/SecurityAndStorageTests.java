@@ -34,6 +34,7 @@ final class SecurityAndStorageTests {
         testDocumentsContractHelper();
         testSensitiveDataRedactor();
         testAccountVaultStore();
+        testSlottedTokenAndEmailIntegrity();
         testSafPathResolver();
         testPhase5MultiAccountAndBackup();
         testPhase2OAuthAndUrlFilters();
@@ -650,6 +651,82 @@ final class SecurityAndStorageTests {
                 check("recent crash report retained: " + i, created[i].exists());
             }
             check("non-crash file preserved", unrelated.exists());
+        } finally {
+            deleteRecursively(tmpDir);
+        }
+    }
+
+    private static void testSlottedTokenAndEmailIntegrity() throws Exception {
+        File tmpDir = createTempTestDir("agy_slotted_vault_");
+        try {
+            File legacyFile = new File(tmpDir, "jetski-standalone-oauth-token");
+            File unifiedFile = OAuthTokenStore.unifiedTokenFile(legacyFile);
+            File flagFile = OAuthTokenStore.unifiedSessionFlagFile(legacyFile);
+            File vaultFile = new File(tmpDir, "agy-account-vault.json");
+
+            String unifiedA = "{\"token\":{\"access_token\":\"ya29.ua\",\"refresh_token\":\"1//ua\"},\"unified\":true,\"id_token_email\":\"ua@example.com\"}";
+            String legacyB = "{\"token\":{\"access_token\":\"ya29.lb\",\"refresh_token\":\"1//lb\"},\"id_token_email\":\"lb@example.com\"}";
+            String unifiedC = "{\"token\":{\"access_token\":\"ya29.uc\",\"refresh_token\":\"1//uc\"},\"unified\":true,\"id_token_email\":\"uc@example.com\"}";
+
+            Files.write(unifiedFile.toPath(), unifiedA.getBytes(StandardCharsets.UTF_8));
+            Files.write(flagFile.toPath(), new byte[0]);
+            check("hasToken detects unified token when legacy file absent", OAuthTokenStore.hasToken(legacyFile));
+
+            // Stale profile email (lb@example.com) must not hijack unifiedA's id_token_email (ua@example.com)
+            String syncedA = AccountVaultStore.syncCurrentAccount(
+                    legacyFile, vaultFile, "{\"email\":\"lb@example.com\",\"name\":\"WrongName\"}");
+            JSONArray arrA = new JSONArray(syncedA);
+            check("slotted sync captures unified account under id_token_email",
+                    arrA.length() == 1 && "ua@example.com".equals(arrA.getJSONObject(0).optString("email")));
+            check("stale profile name not written on mismatch",
+                    arrA.getJSONObject(0).optString("name", "").isEmpty());
+
+            // Add legacy B and unified C
+            Files.write(legacyFile.toPath(), legacyB.getBytes(StandardCharsets.UTF_8));
+            flagFile.delete();
+            unifiedFile.delete();
+            AccountVaultStore.syncCurrentAccount(legacyFile, vaultFile, "{\"email\":\"lb@example.com\",\"name\":\"LegacyB\"}");
+
+            Files.write(unifiedFile.toPath(), unifiedC.getBytes(StandardCharsets.UTF_8));
+            Files.write(flagFile.toPath(), new byte[0]);
+            legacyFile.delete();
+            AccountVaultStore.syncCurrentAccount(legacyFile, vaultFile, "{\"email\":\"uc@example.com\",\"name\":\"UnifiedC\"}");
+
+            // Switch unified C -> legacy B: legacy written, unified + flag removed
+            JSONObject toB = new JSONObject(AccountVaultStore.activateAccount(
+                    legacyFile, vaultFile, "lb@example.com", "{\"email\":\"uc@example.com\"}"));
+            check("switch unified -> legacy ok", toB.optBoolean("ok"));
+            check("legacy file exists after switch to legacy", legacyFile.isFile());
+            check("unified token removed after switch to legacy", !unifiedFile.exists());
+            check("unified flag removed after switch to legacy", !flagFile.exists());
+
+            // Switch legacy B -> unified A: unified + flag written, legacy removed
+            JSONObject toA = new JSONObject(AccountVaultStore.activateAccount(
+                    legacyFile, vaultFile, "ua@example.com", "{\"email\":\"lb@example.com\"}"));
+            check("switch legacy -> unified ok", toA.optBoolean("ok"));
+            check("unified file exists after switch to unified", unifiedFile.isFile());
+            check("unified flag exists after switch to unified", flagFile.isFile());
+            check("legacy file removed after switch to unified", !legacyFile.exists());
+
+            // Switch unified A -> unified C
+            JSONObject toC = new JSONObject(AccountVaultStore.activateAccount(
+                    legacyFile, vaultFile, "uc@example.com", "{\"email\":\"ua@example.com\"}"));
+            check("switch unified -> unified ok", toC.optBoolean("ok"));
+            String activeC = new String(Files.readAllBytes(unifiedFile.toPath()), StandardCharsets.UTF_8);
+            check("unified file holds uc token", activeC.contains("ya29.uc"));
+
+            // Corrupted vault entry with mismatched id_token_email fails closed
+            JSONObject vaultObj = new JSONObject(new String(Files.readAllBytes(vaultFile.toPath()), StandardCharsets.UTF_8));
+            JSONObject badEntry = new JSONObject();
+            badEntry.put("id", "corrupt@example.com");
+            badEntry.put("email", "corrupt@example.com");
+            badEntry.put("token_json", unifiedA);
+            vaultObj.getJSONArray("accounts").put(badEntry);
+            Files.write(vaultFile.toPath(), vaultObj.toString(2).getBytes(StandardCharsets.UTF_8));
+            JSONObject mismatch = new JSONObject(AccountVaultStore.activateAccount(
+                    legacyFile, vaultFile, "corrupt@example.com", ""));
+            check("activateAccount fails closed on token_email_mismatch",
+                    !mismatch.optBoolean("ok") && "token_email_mismatch".equals(mismatch.optString("error")));
         } finally {
             deleteRecursively(tmpDir);
         }

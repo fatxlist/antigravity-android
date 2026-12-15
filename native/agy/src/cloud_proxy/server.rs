@@ -154,7 +154,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
         active_conns: AtomicUsize::new(0),
     });
 
-    const WORKER_THREADS: usize = 24;
+    const WORKER_THREADS: usize = 12;
     const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
     let queue: Arc<(Mutex<VecDeque<TcpStream>>, Condvar)> =
         Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
@@ -237,7 +237,7 @@ pub fn serve(args: ProxyArgs) -> Result<(), String> {
             };
             if std::thread::Builder::new()
                 .name("agy-proxy-w".to_string())
-                .stack_size(512 * 1024)
+                .stack_size(256 * 1024)
                 .spawn(worker_fn.clone())
                 .is_err()
             {

@@ -837,7 +837,24 @@ if (!global.__AG_GITHUB_DEVICE_AUTH_INSTALLED__) {
     }
 
     function onMutations(mutations) {
-      var section = document.querySelector('section[aria-label="Accounts"]');
+      var section = (observedAccountsSection && observedAccountsSection.isConnected)
+        ? observedAccountsSection
+        : null;
+      if (!section) {
+        var hasAdded = false;
+        for (var k = 0; k < mutations.length; k++) {
+          var added = mutations[k].addedNodes;
+          if (added && added.length) {
+            hasAdded = true;
+            break;
+          }
+        }
+        if (!hasAdded) {
+          syncAccountsAttrObserver(null);
+          return;
+        }
+        section = document.querySelector('section[aria-label="Accounts"]');
+      }
       syncAccountsAttrObserver(section);
       if (!section) return;
       for (var i = 0; i < mutations.length; i++) {

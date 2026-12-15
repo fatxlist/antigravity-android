@@ -267,22 +267,36 @@ fn clean_markdown_preview(raw: &str) -> String {
     }
 }
 
+fn match_trigger_type(t: Option<&str>) -> u8 {
+    match t.unwrap_or("delay") {
+        "once" | "delay" => 1,
+        "interval" => 2,
+        "cron" => 3,
+        "github_pr" => 4,
+        "github_issue" => 5,
+        "watch_file" => 6,
+        "battery" => 7,
+        "webhook" => 8,
+        _ => 0,
+    }
+}
+
 fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64, inotify_fd: i32) {
     if st.initialized && (now - st.last_transcript_check) < 0.35 {
         return;
     }
     st.last_transcript_check = now;
     let candidates = discover_transcripts(paths, st, now);
-    let active_parents: HashSet<PathBuf> = candidates
-        .iter()
-        .filter_map(|p| p.parent().map(Path::to_path_buf))
-        .collect();
     if inotify_fd >= 0 && !st.watched_wds.is_empty() {
+        let active_parents: HashSet<&Path> = candidates
+            .iter()
+            .filter_map(|p| p.parent())
+            .collect();
         let brain_prefix = &paths.brain_dir;
         let stale: Vec<(PathBuf, i32)> = st
             .watched_wds
             .iter()
-            .filter(|(dir, _)| dir.starts_with(brain_prefix) && *dir != brain_prefix && !active_parents.contains(*dir))
+            .filter(|(dir, _)| dir.starts_with(brain_prefix) && *dir != brain_prefix && !active_parents.contains(dir.as_path()))
             .map(|(dir, &wd)| (dir.clone(), wd))
             .collect();
         for (dir, wd) in stale {
@@ -295,10 +309,9 @@ fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64
     }
     if st.transcript_sigs.len() > 256 || st.user_convo_cache.len() > 256 {
         let live: HashSet<&PathBuf> = candidates.iter().chain(st.working_convos.iter()).collect();
-        let live: HashSet<PathBuf> = live.into_iter().cloned().collect();
-        st.user_convo_cache.retain(|k, _| live.contains(k));
-        st.transcript_sigs.retain(|k, _| live.contains(k));
-        st.notified_steps.retain(|k, _| live.contains(k));
+        st.user_convo_cache.retain(|k, _| live.contains(&k));
+        st.transcript_sigs.retain(|k, _| live.contains(&k));
+        st.notified_steps.retain(|k, _| live.contains(&k));
     }
     for path in candidates {
         if st.user_convo_cache.get(&path) == Some(&false) {
@@ -311,13 +324,13 @@ fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64
         }
         let Ok(meta) = fs::metadata(&path) else { continue };
         let sig = (meta.mtime(), meta.mtime_nsec(), meta.len());
-        if !is_user_convo(&path, &mut st.user_convo_cache) {
-            continue;
-        }
         if st.transcript_sigs.get(&path) == Some(&sig) {
             continue;
         }
         st.transcript_sigs.insert(path.clone(), sig);
+        if !is_user_convo(&path, &mut st.user_convo_cache) {
+            continue;
+        }
 
         let Some(rec) = read_last_jsonl_record(&path) else { continue };
         let step_idx = rec.get("step_index").and_then(Value::as_i64).unwrap_or(-1);
@@ -446,16 +459,16 @@ fn compute_sleep_ms(tasks: &[Value], now: f64, st: &WatcherState, has_inotify: b
         .iter()
         .any(|t| t.get("enabled").and_then(Value::as_bool) == Some(true));
     let max_wait = if has_inotify && st.working_convos.is_empty() && !has_enabled_tasks {
-        300.0
+        600.0
     } else {
         30.0
     };
     let mut wait_sec: f64 = if has_inotify {
         max_wait
     } else if st.working_convos.is_empty() {
-        8.0
+        15.0
     } else {
-        2.0
+        4.0
     };
     for (idx, t) in tasks.iter().enumerate() {
         if t.get("enabled").and_then(Value::as_bool) != Some(true) {
@@ -605,11 +618,11 @@ pub fn daemon_loop(paths: &DaemonPaths) {
             }
             let tkey = task_state_key(t, idx);
             let Some(trig) = t.get_mut("trigger") else { continue };
-            let ttype = trig.get("type").and_then(Value::as_str).unwrap_or("delay").to_string();
+            let tkind = match_trigger_type(trig.get("type").and_then(Value::as_str));
             let mut should_run = false;
 
-            match ttype.as_str() {
-                "once" | "delay" => {
+            match tkind {
+                1 => {
                     let run_at = trig.get("run_at").and_then(Value::as_f64).unwrap_or(0.0);
                     let executed = t.get("executed").and_then(Value::as_bool).unwrap_or(false);
                     if now >= run_at && !executed {
@@ -619,7 +632,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         changed = true;
                     }
                 }
-                "interval" => {
+                2 => {
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(300.0);
                     let lr = trig.get("last_run").and_then(Value::as_f64).unwrap_or(0.0);
                     if (now - lr) >= iv {
@@ -628,19 +641,23 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         changed = true;
                     }
                 }
-                "cron" => {
-                    let expr = trig.get("cron").and_then(Value::as_str).unwrap_or("").to_string();
+                3 => {
                     let last_min = trig.get("last_cron_min").and_then(Value::as_i64).unwrap_or(0);
                     let cur_min = (now as i64) / 60;
-                    if cur_min > last_min && matches_cron_tm(&expr, &tm) {
+                    let matched = cur_min > last_min
+                        && matches_cron_tm(trig.get("cron").and_then(Value::as_str).unwrap_or(""), &tm);
+                    if matched {
                         should_run = true;
                         t["trigger"]["last_cron_min"] = json!(cur_min);
                         changed = true;
                     }
                 }
-                "github_pr" | "github_issue" => {
-                    let endpoint = if ttype == "github_pr" { "pulls" } else { "issues" };
-                    let count_key = format!("last_{endpoint}_count");
+                4 | 5 => {
+                    let (endpoint, count_key) = if tkind == 4 {
+                        ("pulls", "last_pulls_count")
+                    } else {
+                        ("issues", "last_issues_count")
+                    };
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(180.0);
                     let streak = st.github_fail_streak.get(&tkey).copied().unwrap_or(0);
                     let eff_iv = (iv * (1u64 << streak.min(4)) as f64).min(900.0);
@@ -648,7 +665,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
                     if (now - lc) >= eff_iv {
                         st.github_last_check.insert(tkey.clone(), now);
-                        let prev_count = trig.get(&count_key).and_then(Value::as_u64);
+                        let prev_count = trig.get(count_key).and_then(Value::as_u64);
                         match check_github_repo(paths, trig, endpoint) {
                             GitHubCheckResult::Fired => {
                                 st.github_fail_streak.insert(tkey, 0);
@@ -657,7 +674,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                             }
                             GitHubCheckResult::Unchanged => {
                                 st.github_fail_streak.insert(tkey, 0);
-                                if trig.get(&count_key).and_then(Value::as_u64) != prev_count {
+                                if trig.get(count_key).and_then(Value::as_u64) != prev_count {
                                     changed = true;
                                 }
                             }
@@ -667,7 +684,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         }
                     }
                 }
-                "watch_file" => {
+                6 => {
                     if let Some(wp) = trig.get("path").and_then(Value::as_str) {
                         let p = Path::new(wp);
                         add_inotify_watch(inotify_fd, p.parent().unwrap_or(p), &mut st.watched_dirs);
@@ -693,7 +710,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         }
                     }
                 }
-                "battery" => {
+                7 => {
                     let iv = trig.get("interval_sec").and_then(Value::as_f64).unwrap_or(300.0);
                     let lc = st.battery_last_check.get(&tkey).copied()
                         .unwrap_or_else(|| trig.get("last_check_ts").and_then(Value::as_f64).unwrap_or(0.0));
@@ -706,7 +723,7 @@ pub fn daemon_loop(paths: &DaemonPaths) {
                         }
                     }
                 }
-                "webhook" => {
+                8 => {
                     let port = trig.get("port").and_then(Value::as_u64).unwrap_or(45199) as u16;
                     if webhook_ports.insert(port) {
                         let p = paths.clone();

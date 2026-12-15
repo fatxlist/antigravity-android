@@ -148,10 +148,12 @@ function installTerminalTouchScroll(global, doc) {
       if (scanFullDoc) return;
       for (var i = 0; i < mutations.length; i++) {
         var m = mutations[i];
-        if (m.addedNodes && m.addedNodes.length > 0) {
-          for (var j = 0; j < m.addedNodes.length; j++) {
-            var node = m.addedNodes[j];
-            if (!isPotentialTerminalSubtree(node)) continue;
+        var added = m && m.addedNodes;
+        if (added && added.length > 0) {
+          for (var j = 0; j < added.length; j++) {
+            var node = added[j];
+            if (!node || node.nodeType !== 1 || !isPotentialTerminalSubtree(node)) continue;
+            if (pendingNodes.indexOf(node) !== -1) continue;
             if (pendingNodes.length >= 24) {
               scanFullDoc = true;
               pendingNodes.length = 0;

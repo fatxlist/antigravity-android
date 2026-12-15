@@ -47,6 +47,9 @@ public final class BackupRestoreHelper {
     private static final Set<String> EXCLUDED_SECRET_NAMES = new HashSet<>(Arrays.asList(
             "oauth_token.json",
             "oauth_creds.json",
+            "jetski-standalone-oauth-token",
+            "jetski-standalone-oauth-token-unified",
+            "jetski-standalone-oauth-token-unified-session",
             "agy-account-vault.json",
             ".agy_external_models.json",
             ".agy_external_slots.json",

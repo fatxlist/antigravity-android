@@ -36,7 +36,10 @@ public final class CoreProcessSupervisor {
     private static final String TAG = "CoreProcessSupervisor";
     public static final String CORE_STATE_REL_PATH = "logs/core.state.json";
     private static final long RECLAIM_COOLDOWN_MS = 15_000L;
+    private static final int MAX_RECLAIM_CHILDREN = 8;
     private static final AtomicLong LAST_RECLAIM_ELAPSED_MS = new AtomicLong(0L);
+    private static final Object PRIORITY_CACHE_LOCK = new Object();
+    private static String lastPriorityKey = null;
 
     private final Context appContext;
     private final RuntimeManager runtime;
@@ -224,6 +227,7 @@ public final class CoreProcessSupervisor {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
         int port = CoreRuntimeState.httpsPort;
+        long retrySleepMs = 25L;
         while (System.currentTimeMillis() - start < CoreReadyProbe.READY_TIMEOUT_MS) {
             if (stopping) {
                 return false;
@@ -261,6 +265,8 @@ public final class CoreProcessSupervisor {
                 }
                 return true;
             }
+            ProcessUtils.sleep(retrySleepMs);
+            retrySleepMs = Math.min(retrySleepMs * 2L, 250L);
         }
         return false;
     }
@@ -292,7 +298,7 @@ public final class CoreProcessSupervisor {
 
     private void streamLog(Process proc, CoreLogWriter.RotatingWriter log) {
         try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(proc.getInputStream()))) {
+                new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String safeLine = SensitiveDataRedactor.redactLine(line);
@@ -381,25 +387,36 @@ public final class CoreProcessSupervisor {
             return;
         }
         final boolean throttle = background && !activeWork;
+        final String profile = throttle ? "efficiency" : "all";
+        final String niceStr = throttle ? "10" : "0";
+        final String priorityKey = pid + ":" + profile + ":" + niceStr + ":" + activeWork;
+        synchronized (PRIORITY_CACHE_LOCK) {
+            if (priorityKey.equals(lastPriorityKey)) {
+                return;
+            }
+            lastPriorityKey = priorityKey;
+        }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
+                int targetNice = throttle ? 10 : 0;
+                if (NativeProcessBridge.tryCpuTune(pid, profile, targetNice)) {
+                    return;
+                }
                 File agyBin = resolveNativeAgy(filesDir);
                 if (agyBin != null) {
-                    String profile = throttle ? "efficiency" : "all";
-                    String niceStr = throttle ? "10" : "0";
                     if (runQuietNativeCommand(agyBin, "cpu-tune", String.valueOf(pid), profile, niceStr)) {
                         return;
                     }
                 }
-                setProcessThreadsNice(pid, throttle ? 10 : 0);
+                setProcessThreadsNice(pid, targetNice);
             }
         }, "CorePriorityAdjust");
         t.setDaemon(true);
         t.start();
     }
 
-    /** Runs `agy mem-reclaim <pid> --mode pageout` on core (and optionally child node MCPs) off-thread. */
+    /** Runs `agy mem-reclaim <pid> --mode pageout --anon-only` on core (and optionally child node MCPs) off-thread. */
     public static void reclaimCoreMemoryAsync(final File filesDir, final int corePid,
                                               final boolean includeChildren) {
         if (filesDir == null || corePid <= 1) {
@@ -414,13 +431,16 @@ public final class CoreProcessSupervisor {
             return;
         }
         final File agyBin = resolveNativeAgy(filesDir);
-        if (agyBin == null) {
+        if (agyBin == null && !NativeProcessBridge.isAvailable()) {
             return;
         }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid), "--mode", "pageout");
+                if (!NativeProcessBridge.tryMemReclaim(corePid, "pageout", true, 0) && agyBin != null) {
+                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid),
+                            "--mode", "pageout", "--anon-only");
+                }
                 if (includeChildren) {
                     reclaimNodeChildren(agyBin, corePid);
                 }
@@ -432,15 +452,20 @@ public final class CoreProcessSupervisor {
 
     private static void scheduleColdReclaim(final File filesDir, final int corePid) {
         final File agyBin = resolveNativeAgy(filesDir);
-        if (agyBin == null || corePid <= 1) {
+        if ((agyBin == null && !NativeProcessBridge.isAvailable()) || corePid <= 1) {
             return;
         }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
                 ProcessUtils.sleep(8_000L);
-                if (CoreRuntimeState.corePid == corePid) {
-                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid), "--mode", "cold");
+                if (CoreRuntimeState.corePid == corePid
+                        && !CoreIdleController.getShared().isUiForeground()
+                        && !NativeAgentStateObserver.hasActiveAgents()) {
+                    if (!NativeProcessBridge.tryMemReclaim(corePid, "cold", true, 0) && agyBin != null) {
+                        runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(corePid),
+                                "--mode", "cold", "--anon-only");
+                    }
                 }
             }
         }, "CoreColdReclaim");
@@ -503,15 +528,32 @@ public final class CoreProcessSupervisor {
         }
     }
 
+    private static boolean isAllDigits(String s) {
+        if (s == null || s.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void reclaimNodeChildren(File agyBin, int parentPid) {
         File[] entries = new File("/proc").listFiles();
         if (entries == null) {
             return;
         }
         byte[] buf = new byte[256];
+        int processed = 0;
         for (File entry : entries) {
+            if (processed >= MAX_RECLAIM_CHILDREN) {
+                break;
+            }
             String name = entry.getName();
-            if (!name.matches("\\d+")) {
+            if (!isAllDigits(name)) {
                 continue;
             }
             try (FileInputStream in = new FileInputStream(new File(entry, "stat"))) {
@@ -524,8 +566,11 @@ public final class CoreProcessSupervisor {
                 if (rest.length >= 2 && Long.parseLong(rest[1]) == parentPid) {
                     int childPid = Integer.parseInt(name);
                     if (childPid > 1 && isNodeProcess(entry)) {
-                        runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
-                                "--mode", "pageout", "--anon-only");
+                        if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
+                            runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
+                                    "--mode", "pageout", "--anon-only");
+                        }
+                        processed++;
                     }
                 }
             } catch (Throwable ignored) {
@@ -616,7 +661,7 @@ public final class CoreProcessSupervisor {
         byte[] buf = new byte[256];
         for (File entry : entries) {
             String name = entry.getName();
-            if (!name.matches("\\d+")) {
+            if (!isAllDigits(name)) {
                 continue;
             }
             try (FileInputStream in = new FileInputStream(new File(entry, "stat"))) {

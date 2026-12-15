@@ -1335,6 +1335,73 @@ function createMockDom() {
   assert.equal(calls.refreshes, 1);
   assert.equal(calls.restarted, 0, 'In-place auth refresh succeeded without core restart');
 
+  // If live store still holds previous email (or empty) after refresh, core restart must trigger
+  activeId = 'alice@example.com';
+  const staleScreenEl = windowObj.__agAccountSwitcher.renderScreen({
+    React: mockReact,
+    LU: 'Screen',
+    PU: 'Section',
+    NU: 'Card',
+    OU: 'Row',
+    BI: 'Button',
+    Dgb: null,
+    eE: null,
+    userStatus: { email: 'alice@example.com', name: 'Alice' },
+    authService: { showLoginFlow() {}, async checkCurrentAuthStatus() {} },
+    async refreshUserStatus() {},
+    getStoreState: () => ({ userStatus: { email: 'alice@example.com' }, auth: { context: {} } }),
+    isRemoteControl: false
+  });
+  const staleBtns = [];
+  (function walkStale(node) {
+    if (!node) return;
+    if (Array.isArray(node)) return node.forEach(walkStale);
+    if (typeof node === 'object') {
+      if (node.type === 'Button') staleBtns.push(node);
+      if (node.props && node.props.rightElement) walkStale(node.props.rightElement);
+      if (node.children) walkStale(node.children);
+    }
+  })(staleScreenEl);
+  const staleSwitchBtn = staleBtns.find((b) => b.children.includes('Switch'));
+  assert.ok(staleSwitchBtn, 'Switch button should render for stale-store fallback test');
+  staleSwitchBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.restarted, 1, 'Core restart must trigger when post-refresh liveEmail stays on old account');
+
+  // Mismatch error from switchSavedAccount must fail closed without core restart
+  const origSwitch = windowObj.Android.switchSavedAccount;
+  windowObj.Android.switchSavedAccount = () => JSON.stringify({ ok: false, error: 'token_email_mismatch' });
+  staleSwitchBtn.props.onClick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.restarted, 1, 'token_email_mismatch must not restart core');
+  const errScreenEl = windowObj.__agAccountSwitcher.renderScreen({
+    React: mockReact,
+    LU: 'Screen',
+    PU: 'Section',
+    NU: 'Card',
+    OU: 'Row',
+    BI: 'Button',
+    Dgb: null,
+    eE: null,
+    userStatus: { email: 'alice@example.com', name: 'Alice' },
+    authService: { showLoginFlow() {}, async checkCurrentAuthStatus() {} },
+    async refreshUserStatus() {},
+    getStoreState: () => ({ userStatus: { email: 'alice@example.com' }, auth: { context: {} } }),
+    isRemoteControl: false
+  });
+  let sawMismatchMsg = false;
+  (function walkErr(node) {
+    if (!node) return;
+    if (Array.isArray(node)) return node.forEach(walkErr);
+    if (typeof node === 'string' && node.includes('do not match its email')) sawMismatchMsg = true;
+    if (typeof node === 'object') {
+      if (node.props && node.props.label) walkErr(node.props.label);
+      if (node.children) walkErr(node.children);
+    }
+  })(errScreenEl);
+  assert.ok(sawMismatchMsg, 'Mismatch error banner should render');
+  windowObj.Android.switchSavedAccount = origSwitch;
+
   const removeBtns = buttons.filter((b) => b.children.includes('Remove'));
   assert.equal(removeBtns.length, 2);
   removeBtns[0].props.onClick();
@@ -3027,6 +3094,12 @@ function createMockDom() {
   assert.equal(typeof capturedObserverCb, 'function', 'lazy-loader must register MutationObserver fallback');
   capturedObserverCb([]);
   assert.equal(bodyTextReads, 0, 'lazy-loader must not scan doc.body.textContent on DOM mutations');
+
+  const webOptCheck = fs.readFileSync(path.join(GEN_DIR, 'patches', 'web_optimizations.js'), 'utf8');
+  assert.ok(webOptCheck.includes('__agPauseHiddenIntervals'), 'web_optimizations.js must include __agPauseHiddenIntervals');
+  assert.ok(webOptCheck.includes('content-visibility'), 'web_optimizations.js must include content-visibility rules');
+  assert.ok(webOptCheck.includes('data-agy-long-chat'), 'web_optimizations.js must include data-agy-long-chat');
+  assert.ok(mobileBridgeSrc.includes('document.hidden'), 'mobile_bridge.js must guard voice meter with document.hidden');
 
   console.log('test android_settings & custom_provider: OK');
 }

@@ -71,39 +71,25 @@ public final class SensitiveDataRedactor {
             redacted = SECRET_FIELD.matcher(redacted).replaceAll("$1<redacted>");
             redacted = SENSITIVE_HEADER.matcher(redacted).replaceAll("$1<redacted>");
         }
-        if (containsIgnoreCase(redacted, "bearer")) {
-            redacted = BEARER.matcher(redacted).replaceAll("$1<redacted>");
+        if (redacted.length() >= 6) {
+            String lower = redacted.toLowerCase(Locale.ROOT);
+            if (lower.contains("bearer")) {
+                redacted = BEARER.matcher(redacted).replaceAll("$1<redacted>");
+            }
         }
         return redacted;
     }
 
     private static boolean mightContainKeyValueSecret(String s) {
-        return containsIgnoreCase(s, "token")
-                || containsIgnoreCase(s, "secret")
-                || containsIgnoreCase(s, "pass")
-                || containsIgnoreCase(s, "key")
-                || containsIgnoreCase(s, "device")
-                || containsIgnoreCase(s, "verif")
-                || containsIgnoreCase(s, "session")
-                || containsIgnoreCase(s, "auth")
-                || containsIgnoreCase(s, "cookie");
-    }
-
-    private static boolean containsIgnoreCase(String haystack, String lowerNeedle) {
-        int needleLen = lowerNeedle.length();
-        int maxStart = haystack.length() - needleLen;
-        if (maxStart < 0) {
-            return false;
-        }
-        char firstLower = lowerNeedle.charAt(0);
-        char firstUpper = Character.toUpperCase(firstLower);
-        for (int i = 0; i <= maxStart; i++) {
-            char c = haystack.charAt(i);
-            if ((c == firstLower || c == firstUpper)
-                    && haystack.regionMatches(true, i, lowerNeedle, 0, needleLen)) {
-                return true;
-            }
-        }
-        return false;
+        String lower = s.toLowerCase(Locale.ROOT);
+        return lower.contains("token")
+                || lower.contains("secret")
+                || lower.contains("pass")
+                || lower.contains("key")
+                || lower.contains("device")
+                || lower.contains("verif")
+                || lower.contains("session")
+                || lower.contains("auth")
+                || lower.contains("cookie");
     }
 }

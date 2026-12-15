@@ -114,3 +114,15 @@ src/patches/custom_provider/markdown.js
 src/patches/custom_provider/ui.js
 src/patches/custom_provider/public-api.js
 src/patches/custom_provider/install.js
+
+bundle iife routes/settings.js
+src/routes/settings.js
+
+bundle iife routes/github.js
+src/routes/github.js
+
+bundle iife routes/workspace.js
+src/routes/workspace.js
+
+bundle iife routes/account.js
+src/routes/account.js

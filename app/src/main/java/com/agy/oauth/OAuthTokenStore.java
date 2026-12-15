@@ -23,6 +23,57 @@ public final class OAuthTokenStore {
                 OAuthConstants.TOKEN_NAME);
     }
 
+    public static File unifiedTokenFile(Context context) {
+        return unifiedTokenFile(tokenFile(context));
+    }
+
+    public static File unifiedSessionFlagFile(Context context) {
+        return unifiedSessionFlagFile(tokenFile(context));
+    }
+
+    public static File unifiedTokenFile(File legacyTokenFile) {
+        if (legacyTokenFile == null) {
+            return null;
+        }
+        return new File(legacyTokenFile.getParentFile(), legacyTokenFile.getName() + "-unified");
+    }
+
+    public static File unifiedSessionFlagFile(File legacyTokenFile) {
+        if (legacyTokenFile == null) {
+            return null;
+        }
+        return new File(legacyTokenFile.getParentFile(), legacyTokenFile.getName() + "-unified-session");
+    }
+
+    /**
+     * Resolves the active slotted token file matching {@code language_server}'s
+     * {@code slottedTokenStorage}: unified slot when the session flag exists,
+     * falling back across slots if the flagged file is absent or blank.
+     */
+    public static File activeTokenFile(File legacyTokenFile) {
+        if (legacyTokenFile == null) {
+            return null;
+        }
+        File unified = unifiedTokenFile(legacyTokenFile);
+        File flag = unifiedSessionFlagFile(legacyTokenFile);
+        if (flag != null && flag.exists()) {
+            if (hasValidTokenFile(unified)) {
+                return unified;
+            }
+            if (hasValidTokenFile(legacyTokenFile)) {
+                return legacyTokenFile;
+            }
+            return unified;
+        }
+        if (hasValidTokenFile(legacyTokenFile)) {
+            return legacyTokenFile;
+        }
+        if (hasValidTokenFile(unified)) {
+            return unified;
+        }
+        return legacyTokenFile;
+    }
+
     /**
      * True once the core has persisted a REAL token. The core first writes the
      * placeholder {@code {"token":null}} while the login is in flight and only
@@ -31,7 +82,14 @@ public final class OAuthTokenStore {
      * Callers must poll this.
      */
     public static boolean hasToken(Context context) {
-        File file = tokenFile(context);
+        return hasToken(tokenFile(context));
+    }
+
+    public static boolean hasToken(File legacyTokenFile) {
+        return hasValidTokenFile(activeTokenFile(legacyTokenFile));
+    }
+
+    private static boolean hasValidTokenFile(File file) {
         if (file == null || !file.isFile() || file.length() == 0) {
             return false;
         }

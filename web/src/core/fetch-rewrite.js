@@ -323,10 +323,11 @@ function installFetchRewrite() {
     try {
       // Request object: rebuild against the core origin, keep method/body.
       if (resource && typeof resource === 'object' && typeof resource.url === 'string') {
-        if (isVoiceHealthUrl(resource.url)) {
+        var rurl = resource.url;
+        if (rurl.indexOf('voice/health') !== -1 && isVoiceHealthUrl(rurl)) {
           return fetchVoiceHealthWithRetry(resource, init, 15);
         }
-        var rpath = rpcPathFrom(resource.url);
+        var rpath = rpcPathFrom(rurl);
         if (rpath) {
           try {
             var targetUrl = appendCsrfQuery(coreBase() + '/' + rpath);
@@ -385,7 +386,7 @@ function installFetchRewrite() {
 
       // String URL: the Connect/grpc-web transport's common path.
       if (typeof resource === 'string') {
-        if (isVoiceHealthUrl(resource)) {
+        if (resource.indexOf('voice/health') !== -1 && isVoiceHealthUrl(resource)) {
           var vhUrl = /^https?:/i.test(resource)
             ? resource
             : (coreBase() + '/' + resource.replace(/^\/+/, ''));

@@ -168,12 +168,14 @@ pub fn write_json_conn(stream: &mut TcpStream, status: u16, body: &[u8], keep_al
         _ => "Error",
     };
     let conn = if keep_alive { "keep-alive" } else { "close" };
-    let head = format!(
+    let mut buf = Vec::with_capacity(140 + body.len());
+    let _ = write!(
+        buf,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(body);
+    buf.extend_from_slice(body);
+    let _ = stream.write_all(&buf);
     let _ = stream.flush();
 }
 

@@ -208,7 +208,15 @@ public final class AccountVaultStore {
                     result.put("error", "missing_saved_token");
                     return result.toString();
                 }
-                if (!writePrivateAtomic(tokenFile, tokenPayload)) {
+                String targetEmail = firstNonEmpty(target.optString("email", ""));
+                String tokenEmail = extractTokenEmail(parseJsonObjectSafe(tokenPayload));
+                if (!targetEmail.isEmpty() && !tokenEmail.isEmpty()
+                        && !targetEmail.equalsIgnoreCase(tokenEmail)) {
+                    result.put("ok", false);
+                    result.put("error", "token_email_mismatch");
+                    return result.toString();
+                }
+                if (!writeActiveTokenAtomic(tokenFile, tokenPayload)) {
                     result.put("ok", false);
                     result.put("error", "cannot_write_token");
                     return result.toString();
@@ -524,21 +532,25 @@ public final class AccountVaultStore {
         if (tokenFile == null || vaultFile == null) {
             return null;
         }
-        String rawToken = readFileTextBounded(tokenFile);
+        String rawToken = readActiveTokenText(tokenFile);
         if (!isValidTokenJson(rawToken)) {
             return null;
         }
         try {
             JSONObject profile = parseJsonObjectSafe(profileJson);
-            String email = firstNonEmpty(profile.optString("email", ""));
-            String name = firstNonEmpty(profile.optString("name", ""));
-            String avatarUrl = firstNonEmpty(profile.optString("avatarUrl", ""), profile.optString("avatar_url", ""));
-            String tier = firstNonEmpty(profile.optString("tier", ""));
-            String projectId = firstNonEmpty(profile.optString("projectId", ""), profile.optString("project_id", ""));
-            String location = firstNonEmpty(profile.optString("location", ""));
-            boolean isGcpTos = profile.optBoolean("isGcpTos", profile.optBoolean("is_gcp_tos", false));
-
             JSONObject tokenObj = parseJsonObjectSafe(rawToken);
+            String tokenEmail = extractTokenEmail(tokenObj);
+            String profileEmail = firstNonEmpty(profile.optString("email", ""));
+            boolean profileMismatch = !tokenEmail.isEmpty() && !profileEmail.isEmpty()
+                    && !tokenEmail.equalsIgnoreCase(profileEmail);
+            String email = !tokenEmail.isEmpty() ? tokenEmail : profileEmail;
+            String name = profileMismatch ? "" : firstNonEmpty(profile.optString("name", ""));
+            String avatarUrl = profileMismatch ? "" : firstNonEmpty(profile.optString("avatarUrl", ""), profile.optString("avatar_url", ""));
+            String tier = profileMismatch ? "" : firstNonEmpty(profile.optString("tier", ""));
+            String projectId = profileMismatch ? "" : firstNonEmpty(profile.optString("projectId", ""), profile.optString("project_id", ""));
+            String location = profileMismatch ? "" : firstNonEmpty(profile.optString("location", ""));
+            boolean isGcpTos = !profileMismatch && profile.optBoolean("isGcpTos", profile.optBoolean("is_gcp_tos", false));
+
             String id = computeAccountId(email, projectId, tokenObj, rawToken);
             if (id.isEmpty()) {
                 return null;
@@ -554,18 +566,33 @@ public final class AccountVaultStore {
             long now = System.currentTimeMillis();
             String tokenSignature = tokenFingerprint(tokenObj, rawToken);
             JSONObject byToken = null;
+            JSONObject byTokenEmailMatch = null;
             JSONObject byId = null;
             for (int i = 0; i < accounts.length(); i++) {
                 JSONObject item = accounts.optJSONObject(i);
                 if (item == null) {
                     continue;
                 }
-                if (byToken == null && !tokenSignature.isEmpty()
-                        && tokenSignature.equals(item.optString("token_fp", ""))) {
-                    byToken = item;
+                if (!tokenSignature.isEmpty() && tokenSignature.equals(item.optString("token_fp", ""))) {
+                    if (byToken == null) {
+                        byToken = item;
+                    }
+                    if (byTokenEmailMatch == null && !email.isEmpty()
+                            && email.equalsIgnoreCase(item.optString("email", ""))) {
+                        byTokenEmailMatch = item;
+                    }
                 }
                 if (byId == null && id.equals(item.optString("id", ""))) {
                     byId = item;
+                }
+            }
+            if (byTokenEmailMatch != null) {
+                byToken = byTokenEmailMatch;
+            }
+            if (byToken != null && !tokenEmail.isEmpty()) {
+                String existingTokenEmail = byToken.optString("email", "");
+                if (!existingTokenEmail.isEmpty() && !tokenEmail.equalsIgnoreCase(existingTokenEmail)) {
+                    byToken = null;
                 }
             }
 
@@ -638,7 +665,7 @@ public final class AccountVaultStore {
                 match.put("location", location);
                 dirty = true;
             }
-            if ((profile.has("isGcpTos") || profile.has("is_gcp_tos"))
+            if (!profileMismatch && (profile.has("isGcpTos") || profile.has("is_gcp_tos"))
                     && (!match.has("is_gcp_tos") || match.optBoolean("is_gcp_tos", false) != isGcpTos)) {
                 match.put("is_gcp_tos", isGcpTos);
                 dirty = true;
@@ -747,18 +774,46 @@ public final class AccountVaultStore {
     }
 
     private static String resolveActiveAccountId(File tokenFile, JSONObject vault) {
-        String currentRaw = readFileTextBounded(tokenFile);
+        String currentRaw = readActiveTokenText(tokenFile);
         if (!isValidTokenJson(currentRaw)) {
             return vault.optString("active_account_id", "");
         }
-        String currentFp = tokenFingerprint(parseJsonObjectSafe(currentRaw), currentRaw);
+        JSONObject currentObj = parseJsonObjectSafe(currentRaw);
+        String currentFp = tokenFingerprint(currentObj, currentRaw);
+        String tokenEmail = extractTokenEmail(currentObj);
         JSONArray accounts = vault.optJSONArray("accounts");
-        if (accounts != null && !currentFp.isEmpty()) {
+        if (accounts != null) {
+            String fpFallbackId = "";
+            String emailFallbackId = "";
             for (int i = 0; i < accounts.length(); i++) {
                 JSONObject item = accounts.optJSONObject(i);
-                if (item != null && currentFp.equals(item.optString("token_fp", ""))) {
-                    return item.optString("id", "");
+                if (item == null) {
+                    continue;
                 }
+                String itemId = item.optString("id", "");
+                if (itemId.isEmpty()) {
+                    continue;
+                }
+                String itemEmail = item.optString("email", "");
+                boolean emailMatches = !tokenEmail.isEmpty() && tokenEmail.equalsIgnoreCase(itemEmail);
+                boolean emailContradicts = !tokenEmail.isEmpty() && !itemEmail.isEmpty()
+                        && !tokenEmail.equalsIgnoreCase(itemEmail);
+                boolean fpMatches = !currentFp.isEmpty() && currentFp.equals(item.optString("token_fp", ""));
+                if (fpMatches && emailMatches) {
+                    return itemId;
+                }
+                if (fpMatches && !emailContradicts && fpFallbackId.isEmpty()) {
+                    fpFallbackId = itemId;
+                }
+                if (emailMatches && emailFallbackId.isEmpty()) {
+                    emailFallbackId = itemId;
+                }
+            }
+            if (!fpFallbackId.isEmpty()) {
+                return fpFallbackId;
+            }
+            if (!emailFallbackId.isEmpty()) {
+                return emailFallbackId;
             }
         }
         return vault.optString("active_account_id", "");
@@ -1248,6 +1303,74 @@ public final class AccountVaultStore {
             tmp.delete();
             return false;
         }
+    }
+
+    private static String readActiveTokenText(File legacyTokenFile) {
+        if (legacyTokenFile == null) {
+            return null;
+        }
+        File unified = OAuthTokenStore.unifiedTokenFile(legacyTokenFile);
+        File flag = OAuthTokenStore.unifiedSessionFlagFile(legacyTokenFile);
+        if (flag != null && flag.exists()) {
+            String unifiedRaw = readFileTextBounded(unified);
+            if (isValidTokenJson(unifiedRaw)) {
+                return unifiedRaw;
+            }
+            String legacyRaw = readFileTextBounded(legacyTokenFile);
+            if (isValidTokenJson(legacyRaw)) {
+                return legacyRaw;
+            }
+            return unifiedRaw;
+        }
+        String legacyRaw = readFileTextBounded(legacyTokenFile);
+        if (isValidTokenJson(legacyRaw)) {
+            return legacyRaw;
+        }
+        String unifiedRaw = readFileTextBounded(unified);
+        if (isValidTokenJson(unifiedRaw)) {
+            return unifiedRaw;
+        }
+        return legacyRaw;
+    }
+
+    private static boolean writeActiveTokenAtomic(File legacyTokenFile, String tokenPayload) {
+        if (legacyTokenFile == null || tokenPayload == null) {
+            return false;
+        }
+        JSONObject tokenObj = parseJsonObjectSafe(tokenPayload);
+        boolean isUnified = tokenObj.optBoolean("unified", false);
+        File unifiedFile = OAuthTokenStore.unifiedTokenFile(legacyTokenFile);
+        File flagFile = OAuthTokenStore.unifiedSessionFlagFile(legacyTokenFile);
+        if (isUnified) {
+            if (!writePrivateAtomic(unifiedFile, tokenPayload)) {
+                return false;
+            }
+            if (!writePrivateAtomic(flagFile, "")) {
+                return false;
+            }
+            deleteQuietly(legacyTokenFile);
+            return true;
+        }
+        if (!writePrivateAtomic(legacyTokenFile, tokenPayload)) {
+            return false;
+        }
+        deleteQuietly(flagFile);
+        deleteQuietly(unifiedFile);
+        return true;
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
+    }
+
+    private static String extractTokenEmail(JSONObject tokenObj) {
+        if (tokenObj == null) {
+            return "";
+        }
+        return firstNonEmpty(tokenObj.optString("id_token_email", ""));
     }
 
     private static boolean isValidTokenJson(String raw) {

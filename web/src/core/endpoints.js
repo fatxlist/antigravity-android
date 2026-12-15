@@ -66,22 +66,41 @@ function setEndpoint(name, value) {
   return ENDPOINTS[name];
 }
 
+var _baseOriginKey = null;
+var _baseOriginVal = '';
+var _coreBaseKey = null;
+var _coreBaseVal = '';
+
 // The base origin of the core server. Prefer full injected URLs (the core
 // serves ConnectRPC over TLS) over a bare port, which must map to https.
 function baseOrigin() {
-  if (CONFIG.engineBaseUrl) return String(CONFIG.engineBaseUrl).replace(/\/$/, '');
-  if (ENDPOINTS.core) return String(ENDPOINTS.core).replace(/\/$/, '');
-  if (ENDPOINTS.core_https) return String(ENDPOINTS.core_https).replace(/\/$/, '');
-  if (CONFIG.apiPrefix) return String(CONFIG.apiPrefix).replace(/\/$/, '');
-  if (ENDPOINTS.core_http) return String(ENDPOINTS.core_http).replace(/\/$/, '');
-  if (CONFIG.enginePort) return 'https://127.0.0.1:' + CONFIG.enginePort;
-  if (ENDPOINTS.enginePort) return 'https://127.0.0.1:' + ENDPOINTS.enginePort;
-  return '';
+  var key = String(CONFIG.engineBaseUrl || '') + '\n' + String(ENDPOINTS.core || '')
+    + '\n' + String(ENDPOINTS.core_https || '') + '\n' + String(CONFIG.apiPrefix || '')
+    + '\n' + String(ENDPOINTS.core_http || '') + '\n' + String(CONFIG.enginePort || '')
+    + '\n' + String(ENDPOINTS.enginePort || '');
+  if (key === _baseOriginKey) return _baseOriginVal;
+  var out = '';
+  if (CONFIG.engineBaseUrl) out = String(CONFIG.engineBaseUrl).replace(/\/$/, '');
+  else if (ENDPOINTS.core) out = String(ENDPOINTS.core).replace(/\/$/, '');
+  else if (ENDPOINTS.core_https) out = String(ENDPOINTS.core_https).replace(/\/$/, '');
+  else if (CONFIG.apiPrefix) out = String(CONFIG.apiPrefix).replace(/\/$/, '');
+  else if (ENDPOINTS.core_http) out = String(ENDPOINTS.core_http).replace(/\/$/, '');
+  else if (CONFIG.enginePort) out = 'https://127.0.0.1:' + CONFIG.enginePort;
+  else if (ENDPOINTS.enginePort) out = 'https://127.0.0.1:' + ENDPOINTS.enginePort;
+  _baseOriginKey = key;
+  _baseOriginVal = out;
+  return out;
 }
 
 function coreBase() {
   var p = (CONFIG.enginePort || ENDPOINTS.enginePort || (global.__APP_CONFIG__ && global.__APP_CONFIG__.enginePort) || (global.__AG_ENDPOINTS__ && global.__AG_ENDPOINTS__.enginePort) || 45157);
-  return (baseOrigin() || ('https://127.0.0.1:' + p)).replace(/\/$/, '');
+  var base = baseOrigin();
+  var key = base + '\n' + String(p);
+  if (key === _coreBaseKey) return _coreBaseVal;
+  var out = (base || ('https://127.0.0.1:' + p)).replace(/\/$/, '');
+  _coreBaseKey = key;
+  _coreBaseVal = out;
+  return out;
 }
 
 function ensureCsrf(headers) {
@@ -95,11 +114,19 @@ function ensureCsrf(headers) {
   return headers;
 }
 
+var _csrfEncRaw = '';
+var _csrfEncVal = '';
+
 function appendCsrfQuery(url) {
   try {
     if (url.indexOf('csrf_token=') === -1) {
+      var tok = syncCsrf();
+      if (tok !== _csrfEncRaw) {
+        _csrfEncRaw = tok;
+        _csrfEncVal = encodeURIComponent(tok);
+      }
       url += (url.indexOf('?') === -1 ? '?' : '&')
-          + 'csrf_token=' + encodeURIComponent(syncCsrf());
+          + 'csrf_token=' + _csrfEncVal;
     }
   } catch (e) {}
   return url;

@@ -17,6 +17,7 @@ import android.webkit.WebView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +29,6 @@ import java.util.List;
 public final class AdaptiveFrameRateController {
 
     static final long TOUCH_DECAY_MS = 2500L;
-    private static final long RESCHEDULE_THROTTLE_MS = 250L;
     private static final long HEADROOM_SAMPLE_INTERVAL_MS = 12_000L;
     private static final Method SET_REQUESTED_FRAME_RATE = resolveSetRequestedFrameRate();
     private static final float FRAME_RATE_CATEGORY_DEFAULT = resolveFrameRateCategory("REQUESTED_FRAME_RATE_CATEGORY_DEFAULT", 0f);
@@ -49,6 +49,7 @@ public final class AdaptiveFrameRateController {
     private long lastHeadroomSampleMs = 0L;
     private float lastAppliedFps = -1f;
     private long lastTouchScheduleMs = 0L;
+    private boolean decayScheduled = false;
     private PowerManager powerManager;
     private PowerManager.OnThermalStatusChangedListener thermalListener;
     private Object perfHintSession;
@@ -65,6 +66,12 @@ public final class AdaptiveFrameRateController {
         this.decayRunnable = new Runnable() {
             @Override
             public void run() {
+                long remaining = (lastTouchScheduleMs + TOUCH_DECAY_MS) - SystemClock.uptimeMillis();
+                if (remaining > 0L) {
+                    handler.postDelayed(this, remaining);
+                    return;
+                }
+                decayScheduled = false;
                 touchingOrFlinging = false;
                 applyIfChanged();
             }
@@ -191,6 +198,7 @@ public final class AdaptiveFrameRateController {
         webScrolling = false;
         agentStreaming = false;
         handler.removeCallbacks(decayRunnable);
+        decayScheduled = false;
         uninstallFrameMetricsListener();
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -206,6 +214,18 @@ public final class AdaptiveFrameRateController {
         }
     }
 
+    public void release() {
+        stop();
+        if (frameMetricsThread != null) {
+            try {
+                frameMetricsThread.quitSafely();
+            } catch (Throwable ignored) {
+            }
+            frameMetricsThread = null;
+            frameMetricsHandler = null;
+        }
+    }
+
     public void setWebScrolling(boolean active) {
         if (webScrolling == active) {
             return;
@@ -214,12 +234,11 @@ public final class AdaptiveFrameRateController {
         if (active) {
             Api31PerfHintHelper.sendCpuLoadUp(perfHintSession);
             handler.removeCallbacks(decayRunnable);
+            decayScheduled = false;
             applyIfChanged();
             return;
         }
-        lastTouchScheduleMs = SystemClock.uptimeMillis();
-        handler.removeCallbacks(decayRunnable);
-        handler.postDelayed(decayRunnable, TOUCH_DECAY_MS);
+        scheduleDecay();
     }
 
     public void setAgentStreaming(boolean active) {
@@ -237,14 +256,13 @@ public final class AdaptiveFrameRateController {
         imeAnimating = active;
         if (active) {
             handler.removeCallbacks(decayRunnable);
+            decayScheduled = false;
             applyIfChanged();
             return;
         }
         touchingOrFlinging = true;
         applyIfChanged();
-        lastTouchScheduleMs = SystemClock.uptimeMillis();
-        handler.removeCallbacks(decayRunnable);
-        handler.postDelayed(decayRunnable, TOUCH_DECAY_MS);
+        scheduleDecay();
     }
 
     public void onScrollActivity() {
@@ -258,10 +276,13 @@ public final class AdaptiveFrameRateController {
             sampleThermalHeadroomIfDue(false);
             applyIfChanged();
         }
-        long now = SystemClock.uptimeMillis();
-        if (isActionUpOrCancel || (now - lastTouchScheduleMs) >= RESCHEDULE_THROTTLE_MS) {
-            lastTouchScheduleMs = now;
-            handler.removeCallbacks(decayRunnable);
+        scheduleDecay();
+    }
+
+    private void scheduleDecay() {
+        lastTouchScheduleMs = SystemClock.uptimeMillis();
+        if (!decayScheduled) {
+            decayScheduled = true;
             handler.postDelayed(decayRunnable, TOUCH_DECAY_MS);
         }
     }
@@ -345,9 +366,13 @@ public final class AdaptiveFrameRateController {
         if (window == null) {
             return;
         }
-        frameMetricsThread = new HandlerThread("AgyFrameMetrics", Process.THREAD_PRIORITY_BACKGROUND);
-        frameMetricsThread.start();
-        frameMetricsHandler = new Handler(frameMetricsThread.getLooper());
+        if (frameMetricsThread == null || !frameMetricsThread.isAlive()) {
+            frameMetricsThread = new HandlerThread("AgyFrameMetrics", Process.THREAD_PRIORITY_BACKGROUND);
+            frameMetricsThread.start();
+            frameMetricsHandler = new Handler(frameMetricsThread.getLooper());
+        } else if (frameMetricsHandler == null) {
+            frameMetricsHandler = new Handler(frameMetricsThread.getLooper());
+        }
         frameMetricsListener = new Window.OnFrameMetricsAvailableListener() {
             @Override
             public void onFrameMetricsAvailable(Window win, FrameMetrics fm, int dropCountSinceLastInvocation) {
@@ -397,14 +422,6 @@ public final class AdaptiveFrameRateController {
             }
             frameMetricsListener = null;
         }
-        if (frameMetricsThread != null) {
-            try {
-                frameMetricsThread.quitSafely();
-            } catch (Throwable ignored) {
-            }
-            frameMetricsThread = null;
-            frameMetricsHandler = null;
-        }
     }
 
     private static int[] discoverUiAndRenderTids() {
@@ -434,6 +451,9 @@ public final class AdaptiveFrameRateController {
 
     private static final class Api31PerfHintHelper {
         private static final Class<?> WORK_DURATION_CLASS = resolveWorkDurationClass();
+        private static final Constructor<?> WORK_DURATION_CTOR = resolveWorkDurationCtor();
+        private static final ThreadLocal<Object> WORK_DURATION_TL = new ThreadLocal<>();
+        private static volatile boolean wdPathBroken = false;
         private static final Method SET_WORK_START = resolveWdMethod("setWorkPeriodStartTimestampNanos");
         private static final Method SET_CPU_DUR = resolveWdMethod("setActualCpuDurationNanos");
         private static final Method SET_GPU_DUR = resolveWdMethod("setActualGpuDurationNanos");
@@ -449,6 +469,17 @@ public final class AdaptiveFrameRateController {
             }
             try {
                 return Class.forName("android.os.WorkDuration");
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        private static Constructor<?> resolveWorkDurationCtor() {
+            if (WORK_DURATION_CLASS == null) {
+                return null;
+            }
+            try {
+                return WORK_DURATION_CLASS.getDeclaredConstructor();
             } catch (Throwable ignored) {
                 return null;
             }
@@ -521,13 +552,22 @@ public final class AdaptiveFrameRateController {
         static void reportWorkDuration(Object session, long cpuNs, long gpuNs, long totalNs, long startNs) {
             if (session == null) return;
             try {
-                if (WORK_DURATION_CLASS != null && REPORT_WD != null && SET_CPU_DUR != null && SET_TOTAL_DUR != null) {
-                    Object wd = WORK_DURATION_CLASS.getDeclaredConstructor().newInstance();
+                if (!wdPathBroken && WORK_DURATION_CTOR != null && REPORT_WD != null && SET_CPU_DUR != null && SET_TOTAL_DUR != null) {
+                    Object wd;
+                    if (startNs > 0L) {
+                        wd = WORK_DURATION_TL.get();
+                        if (wd == null) {
+                            wd = WORK_DURATION_CTOR.newInstance();
+                            WORK_DURATION_TL.set(wd);
+                        }
+                    } else {
+                        wd = WORK_DURATION_CTOR.newInstance();
+                    }
                     if (SET_WORK_START != null && startNs > 0L) {
                         SET_WORK_START.invoke(wd, startNs);
                     }
                     SET_CPU_DUR.invoke(wd, Math.max(1L, cpuNs));
-                    if (SET_GPU_DUR != null && gpuNs > 0L) {
+                    if (SET_GPU_DUR != null && gpuNs >= 0L) {
                         SET_GPU_DUR.invoke(wd, gpuNs);
                     }
                     SET_TOTAL_DUR.invoke(wd, Math.max(1L, totalNs));
@@ -536,6 +576,12 @@ public final class AdaptiveFrameRateController {
                 }
                 ((android.os.PerformanceHintManager.Session) session).reportActualWorkDuration(Math.max(1L, totalNs));
             } catch (Throwable ignored) {
+                WORK_DURATION_TL.remove();
+                wdPathBroken = true;
+                try {
+                    ((android.os.PerformanceHintManager.Session) session).reportActualWorkDuration(Math.max(1L, totalNs));
+                } catch (Throwable ignored2) {
+                }
             }
         }
 

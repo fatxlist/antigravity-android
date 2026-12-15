@@ -87,7 +87,5 @@ function armPanelObserver() {
       } catch (_) {}
     }
   }
-  setTimeout(scan, 16);
   setTimeout(scan, 80);
-  setTimeout(scan, 200);
 }

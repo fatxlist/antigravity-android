@@ -149,6 +149,9 @@ public final class CoreEnvironment {
         if (!env.containsKey("NODE_OPTIONS") || env.get("NODE_OPTIONS").isEmpty()) {
             env.put("NODE_OPTIONS", "--max-old-space-size=64");
         }
+        if (!env.containsKey("GOTRACEBACK") || env.get("GOTRACEBACK").isEmpty()) {
+            env.put("GOTRACEBACK", "none");
+        }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
         env.put("ANTIGRAVITY_VSCODE_HOST", "1");

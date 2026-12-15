@@ -22,10 +22,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -46,18 +45,28 @@ public final class NativeHttpBridge {
     private final ExecutorService executor = newBoundedPool();
 
     private static ExecutorService newBoundedPool() {
-        ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 4, 20L, TimeUnit.SECONDS,
-                new LinkedBlockingQueue<>(), r -> {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(4, 8, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<Runnable>(64), r -> {
                     Thread t = new Thread(r, "agy-native-http");
                     t.setDaemon(true);
                     return t;
-                });
+                }, new ThreadPoolExecutor.AbortPolicy());
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }
     private final ConcurrentHashMap<String, ActiveRequest> requests = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile WebMessagePort messagePort;
+
+    private static final class DirectByteArrayOutputStream extends ByteArrayOutputStream {
+        DirectByteArrayOutputStream(int size) {
+            super(size);
+        }
+
+        byte[] rawBuf() {
+            return buf;
+        }
+    }
 
     private static final class ActiveRequest {
         final String id;
@@ -112,6 +121,8 @@ public final class NativeHttpBridge {
                 }
             });
         } catch (RejectedExecutionException error) {
+            request.abort();
+            requests.remove(requestId, request);
             emit(request, "error", JSONObject.quote("HTTP transport is shut down"), true);
         }
     }
@@ -236,17 +247,26 @@ public final class NativeHttpBridge {
             String statusText = connection.getResponseMessage();
             JSONObject responseHeaders = new JSONObject();
             for (Map.Entry<String, List<String>> header : connection.getHeaderFields().entrySet()) {
-                if (header.getKey() == null || header.getValue() == null) {
+                String hKey = header.getKey();
+                List<String> hVals = header.getValue();
+                if (hKey == null || hVals == null) {
                     continue; // The null key is the HTTP status line, not a header.
                 }
-                StringBuilder value = new StringBuilder();
-                for (String part : header.getValue()) {
-                    if (part != null) {
-                        if (value.length() > 0) value.append(", ");
-                        value.append(part);
+                String hValStr;
+                if (hVals.size() == 1) {
+                    String single = hVals.get(0);
+                    hValStr = single != null ? single : "";
+                } else {
+                    StringBuilder value = new StringBuilder();
+                    for (String part : hVals) {
+                        if (part != null) {
+                            if (value.length() > 0) value.append(", ");
+                            value.append(part);
+                        }
                     }
+                    hValStr = value.toString();
                 }
-                responseHeaders.put(header.getKey().toLowerCase(Locale.US), value.toString());
+                responseHeaders.put(hKey.toLowerCase(Locale.US), hValStr);
             }
             JSONObject opened = new JSONObject();
             opened.put("status", status);
@@ -258,7 +278,7 @@ public final class NativeHttpBridge {
                     ? connection.getErrorStream() : connection.getInputStream()) {
                 if (input != null) {
                     byte[] buffer = new byte[16384];
-                    ByteArrayOutputStream batch = new ByteArrayOutputStream(8192);
+                    DirectByteArrayOutputStream batch = new DirectByteArrayOutputStream(32768);
                     long lastFlushMs = SystemClock.uptimeMillis();
                     while (!request.aborted.get() && !closed.get()) {
                         int count = input.read(buffer);
@@ -270,16 +290,15 @@ public final class NativeHttpBridge {
                         }
                         batch.write(buffer, 0, count);
                         long nowMs = SystemClock.uptimeMillis();
-                        if (batch.size() >= 8192 || (nowMs - lastFlushMs) >= 12L) {
-                            byte[] bytes = batch.toByteArray();
+                        if (batch.size() >= 32768 || (nowMs - lastFlushMs) >= 12L) {
+                            String chunk = Base64.encodeToString(batch.rawBuf(), 0, batch.size(), Base64.NO_WRAP);
                             batch.reset();
                             lastFlushMs = nowMs;
-                            String chunk = Base64.encodeToString(bytes, Base64.NO_WRAP);
                             emit(request, "chunk", JSONObject.quote(chunk), false);
                         }
                     }
                     if (batch.size() > 0 && !request.aborted.get() && !closed.get()) {
-                        String chunk = Base64.encodeToString(batch.toByteArray(), Base64.NO_WRAP);
+                        String chunk = Base64.encodeToString(batch.rawBuf(), 0, batch.size(), Base64.NO_WRAP);
                         emit(request, "chunk", JSONObject.quote(chunk), false);
                     }
                 }
