@@ -134,9 +134,6 @@ public final class AdaptiveFrameRateController {
             if (thermalStatus >= 3 || thermalHeadroom >= 0.92f) {
                 return 30f;
             }
-            if (thermalStatus == 0 && thermalHeadroom > 0f && thermalHeadroom < 0.78f) {
-                return 0f;
-            }
             return 60f;
         }
         return 20f;
@@ -215,10 +212,12 @@ public final class AdaptiveFrameRateController {
         handler.removeCallbacks(headroomRunnable);
         headroomPolling = false;
         ensureHeadroomPolling();
+        lastAppliedFps = -1f;
         applyIfChanged();
     }
 
     public void stop() {
+        touchingOrFlinging = false;
         imeAnimating = false;
         webScrolling = false;
         agentStreaming = false;
@@ -226,6 +225,7 @@ public final class AdaptiveFrameRateController {
         handler.removeCallbacks(headroomRunnable);
         decayScheduled = false;
         headroomPolling = false;
+        applyIfChanged();
         uninstallFrameMetricsListener();
         if (powerManager != null && thermalListener != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
@@ -238,6 +238,7 @@ public final class AdaptiveFrameRateController {
             Api31PerfHintHelper.close(perfHintSession);
             perfHintSession = null;
             renderThreadAttached = false;
+            lastPowerEfficient = false;
         }
     }
 

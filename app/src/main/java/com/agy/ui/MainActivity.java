@@ -1091,7 +1091,8 @@ public class MainActivity extends Activity
         PredictiveBackHelper.unregister(this, backInvokedHandle);
         backInvokedHandle = null;
         if (frameRateController != null) {
-            frameRateController.stop();
+            frameRateController.release();
+            frameRateController = null;
         }
         AppLifecycle.destroy(handler);
         if (themeManager != null) {
