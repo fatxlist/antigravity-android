@@ -1,35 +1,27 @@
-# Antigravity for Android v2.10.4
+# Antigravity for Android v2.10.5
 
 ## Пакеты релиза
 
 | Файл | Описание |
 | :--- | :--- |
-| **`antigravity.apk`** | Стандартная редакция (`com.agy`), ядро `v2.40.0`. |
+| **`antigravity.apk`** | Стандартная редакция (`com.agy`), ядро `v2.41.0`. |
 | **`SHA256SUMS.txt`** | Контрольные суммы (используются встроенным OTA-установщиком). |
 
 ---
 
-## Что нового по сравнению с v2.10.3
+## Что нового по сравнению с v2.10.4
 
-### Ядро v2.40.0
-* Обновлено встроенное ядро и веб-интерфейс upstream Antigravity с `v2.38.0` до `v2.40.0-5902526466359296` (`language_server`, `web/main.js`, `compiled_tailwind.css`).
+### Ядро v2.41.0
+* Обновлено встроенное ядро и веб-интерфейс upstream Antigravity с `v2.40.0` до `v2.41.0-4809739280973824` (`language_server`, `web/main.js`, `compiled_tailwind.css`, `page_agent_bundle.js`, `page_facade_bundle.js`).
 
-### Новые возможности
-* **Вкладка Android Settings:** встроенные настройки Android-интеграции и инструментов прямо в интерфейсе.
-* **ChatTransfer и синхронизация с Termux:** экспорт, импорт и перенос истории чатов между средами.
-* **Custom AI Provider:** поддержка сторонних AI-провайдеров через `NativeHttpBridge` и Rust `cloud_proxy`.
-* **Расширенные локальные MCP-инструменты:** управление UI-деревом, уведомлениями, будильниками, календарём, контактами, геолокацией и памятью телефонного агента и ассистента.
-* **Интерфейс и загрузка:** компактная разметка чата и ленивый загрузчик веб-патчей.
+### Material 3 Expressive и интерфейс
+* Добавлена тема **Material 3 Expressive** (`MaterialExpressivePalette`, `m3_expressive.css`) с поддержкой динамической палитры (`isM3DynamicColor` / `isM3Expressive`), обновлением нативных экранов (`ExtraKeysBarView`, `LocalPreviewDialog`, `NativeSplashDotsView`, `SplashController`) и переключателями в `Settings → Android Tools`.
 
-### Производительность и память
-* **Нативный JNI-мост (`libagy_jni.so`):** привязка потоков к ядрам (CPU affinity), освобождение и предзагрузка страниц памяти через `process_madvise` (reclaim/prefetch), а также управление `prctl` timerslack для фоновых потоков.
-* **Быстрый старт и R8:** добавлен ART Baseline Profile (`baseline.prof`), оптимизация байткода R8, прогрев классов WebView при запуске и пулы фоновых потоков.
-* **Плавность и сеть:** адаптивная частота кадров с live ADPF и thermal headroom, кэширование версионированных ассетов без лишних `stat`-вызовов в `LocalAssetServer`, zero-copy оптимизации gateway и `cloud_proxy`.
-* **Веб-бандл и рантайм:** минификация CSS/JS-частей, фоновая предзагрузка KaTeX/ELK и настройки памяти Go/glibc (`madvdontneed=1`, `GOMEMLIMIT`, `GOGC`, `UV_THREADPOOL_SIZE`).
+### Уведомления и Live Island
+* Добавлен `AgentProgressSnapshot` и обновления Live Island / уведомлений о ходе выполнения агента в реальном времени (`AgentNotifications`, `AgentTaskTracker`, `NativeAgentStreamClient`, `agent-notifications.js`), а также интеграционные тесты `IslandIntegrationTests`.
 
-### Надёжность и безопасность
-* Проведён 6-этапный аудит безопасности и перенесены высокоприоритетные фиксы H1–H6.
-* Устранено зависание WebView при возврате в приложение и случайное вытеснение процесса при нажатии на уведомления.
-* Усилены OAuth Account Vault (атомарная запись токенов, строгое сопоставление email) и аллокационно-свободная редакция секретов в логах (`SensitiveDataRedactor`).
+### Производительность и сборка
+* Освобождение контроллера частоты кадров в `onDestroy`, сброс в idle при `stop()` и ограничение частоты при стриминге на 60 Гц.
+* Консервативные пороги памяти на 10 GiB (`CoreEnvironment`, `UiReclaimPolicy`), отсутствие удержания `pidfd`-блокировки на время `process_madvise` в JNI (`agy_jni.c`), удаление лишнего idle-prefetch вендоров и встраивание ART `baseline.prof` с учётом R8 mapping (`tools/perf_snapshot.sh`, `build_apk.sh`).
 
-**Полный список изменений:** https://github.com/fatxlist/antigravity-android/compare/v2.10.3...v2.10.4
+**Полный список изменений:** https://github.com/fatxlist/antigravity-android/compare/v2.10.4...v2.10.5
