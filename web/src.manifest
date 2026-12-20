@@ -39,6 +39,7 @@ src/patches/web_optimizations/terminal_scroll.js
 src/patches/web_optimizations/code-readability.js
 src/patches/web_optimizations/agent-notifications.js
 src/patches/web_optimizations/sidebar-reconcile.js
+src/patches/web_optimizations/streaming.js
 
 bundle iife patches/touch_model_menu.js
 src/patches/touch_model_menu/config.js

@@ -4,6 +4,34 @@
  * WebViewLifecycle.pause() calls webView.pauseTimers().
  */
 var activeStreamClosers = new Set();
+var streamIdleTimer = null;
+var STREAM_IDLE_DEBOUNCE_MS = 260;
+var COALESCE_MAX_BYTES = 256 * 1024;
+var COALESCE_MAX_FRAME_LEN = 64 * 1024 * 1024;
+
+function markStreamActivity() {
+  global.__AG_STREAM_ACTIVE__ = true;
+  if (streamIdleTimer) {
+    try { origClearTimeout(streamIdleTimer); } catch (_) {}
+    streamIdleTimer = null;
+  }
+}
+
+function scheduleStreamIdle() {
+  if (streamIdleTimer) {
+    try { origClearTimeout(streamIdleTimer); } catch (_) {}
+  }
+  streamIdleTimer = origSetTimeout(function () {
+    streamIdleTimer = null;
+    global.__AG_STREAM_ACTIVE__ = false;
+    try {
+      if (typeof global.dispatchEvent === 'function' && typeof global.Event === 'function') {
+        global.dispatchEvent(new global.Event('agy:stream-idle'));
+      }
+    } catch (_) {}
+  }, STREAM_IDLE_DEBOUNCE_MS);
+}
+
 var lastResumeTs = 0;
 var lastHostResumeTs = 0;
 var pendingVisibilityTimer = null;
@@ -464,12 +492,119 @@ function wrapStreamingFetch(origFetch, url, opts) {
       return response;
     }
     var realBody = response.body;
+    var ctHeader = (response.headers && typeof response.headers.get === 'function')
+      ? String(response.headers.get('content-type') || '').toLowerCase()
+      : '';
+    var coalesceDisabled = !(ctHeader.indexOf('connect') !== -1 || ctHeader.indexOf('grpc-web') !== -1);
+    var pendingCoalesce = [];
+    var pendingCoalesceBytes = 0;
+    var coalesceTimer = 0;
+    var coalesceController = null;
+    var frameParseOffset = 0;
+    var frameParseBuf = [];
+    var frameParseLen = 0;
+
+    function mergeByteChunks(chunks, total) {
+      if (chunks.length === 1) return chunks[0];
+      var merged = new Uint8Array(total);
+      var off = 0;
+      for (var i = 0; i < chunks.length; i++) {
+        merged.set(chunks[i], off);
+        off += chunks[i].byteLength;
+      }
+      return merged;
+    }
+
+    function flushCoalesce() {
+      if (coalesceTimer) {
+        try { origClearTimeout(coalesceTimer); } catch (_) {}
+        coalesceTimer = 0;
+      }
+      if (!pendingCoalesce.length || !coalesceController) return;
+      var out = mergeByteChunks(pendingCoalesce, pendingCoalesceBytes);
+      pendingCoalesce = [];
+      pendingCoalesceBytes = 0;
+      try { coalesceController.enqueue(out); } catch (_) {}
+      scheduleStreamIdle();
+    }
+
+    function containsImmediateControlFrame(chunk) {
+      try {
+        if (!chunk || !chunk.byteLength) return false;
+        frameParseBuf.push(chunk);
+        frameParseLen += chunk.byteLength;
+        var buf = mergeByteChunks(frameParseBuf, frameParseLen);
+        var pos = frameParseOffset;
+        var immediate = false;
+        while (pos + 5 <= buf.byteLength) {
+          var flags = buf[pos];
+          if ((flags & ~0x83) !== 0) {
+            coalesceDisabled = true;
+            frameParseBuf = [];
+            frameParseLen = 0;
+            frameParseOffset = 0;
+            return true;
+          }
+          var len = ((buf[pos + 1] << 24) >>> 0) + (buf[pos + 2] << 16) + (buf[pos + 3] << 8) + buf[pos + 4];
+          if (len > COALESCE_MAX_FRAME_LEN) {
+            coalesceDisabled = true;
+            frameParseBuf = [];
+            frameParseLen = 0;
+            frameParseOffset = 0;
+            return true;
+          }
+          if ((flags & 0x82) !== 0) {
+            immediate = true;
+          }
+          if (pos + 5 + len > buf.byteLength) break;
+          pos += 5 + len;
+        }
+        if (pos > 0) {
+          var rem = buf.slice(pos);
+          frameParseBuf = rem.byteLength ? [rem] : [];
+          frameParseLen = rem.byteLength;
+          frameParseOffset = 0;
+        } else {
+          frameParseBuf = [buf];
+          frameParseLen = buf.byteLength;
+        }
+        return immediate;
+      } catch (_) {
+        coalesceDisabled = true;
+        return true;
+      }
+    }
+
+    function enqueueCoalesced(chunk) {
+      markStreamActivity();
+      if (coalesceDisabled || !chunk || !chunk.byteLength) {
+        flushCoalesce();
+        try { coalesceController.enqueue(chunk); } catch (_) {}
+        scheduleStreamIdle();
+        return;
+      }
+      var hasControl = containsImmediateControlFrame(chunk);
+      pendingCoalesce.push(chunk);
+      pendingCoalesceBytes += chunk.byteLength;
+      if (coalesceDisabled || hasControl || pendingCoalesceBytes >= COALESCE_MAX_BYTES) {
+        flushCoalesce();
+        return;
+      }
+      if (!coalesceTimer) {
+        var winMs = (global.__AG_IS_SCROLLING__ || global.__AG_TOUCH_SCROLLING__) ? 70 : 33;
+        coalesceTimer = origSetTimeout(flushCoalesce, winMs);
+      }
+    }
+
     var wrappedStream = new ReadableStream({
-      start: function () {
+      start: function (controller) {
+        coalesceController = controller;
         realReader = realBody.getReader();
       },
       pull: function (controller) {
+        coalesceController = controller;
         if (closedByResume) {
+          flushCoalesce();
           cleanupStream(false);
           controller.close();
           return Promise.resolve();
@@ -495,13 +630,15 @@ function wrapStreamingFetch(origFetch, url, opts) {
           });
         }).then(function (res) {
           if (!res || res.done || closedByResume) {
+            flushCoalesce();
             cleanupStream(!closedByResume);
             controller.close();
           } else {
-            controller.enqueue(res.value);
+            enqueueCoalesced(res.value);
             enqueueSniffChunk(res.value);
           }
         }).catch(function (err) {
+          flushCoalesce();
           cleanupStream(false);
           if (closedByResume) {
             controller.close();
@@ -511,6 +648,12 @@ function wrapStreamingFetch(origFetch, url, opts) {
         });
       },
       cancel: function (reason) {
+        if (coalesceTimer) {
+          try { origClearTimeout(coalesceTimer); } catch (_) {}
+          coalesceTimer = 0;
+        }
+        pendingCoalesce = [];
+        pendingCoalesceBytes = 0;
         cleanupStream(false);
         if (realReader) {
           try { return realReader.cancel(reason); } catch (e) {}

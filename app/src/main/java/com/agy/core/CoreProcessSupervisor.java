@@ -98,12 +98,14 @@ public final class CoreProcessSupervisor {
 
     public void start() {
         stopping = false;
+        CoreReadyProbe.resetSessionCertDigest();
         worker = new Thread(this::runCore, "CoreServerThread");
         worker.start();
     }
 
     public void stop() {
         stopping = true;
+        CoreReadyProbe.resetSessionCertDigest();
         CoreRuntimeState.corePid = -1;
         clearCoreStateFile(appContext.getFilesDir());
         destroy(process);
@@ -136,6 +138,7 @@ public final class CoreProcessSupervisor {
             try {
                 CoreRuntimeState.lastError = null;
                 CoreRuntimeState.restarting = false;
+                CoreReadyProbe.resetSessionCertDigest();
                 CoreRuntimeState.notifyStateChanged();
                 Process proc = CoreLauncher.launch(runtime, appContext.getFilesDir());
                 process = proc;

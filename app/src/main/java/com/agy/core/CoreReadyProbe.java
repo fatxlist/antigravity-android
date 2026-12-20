@@ -12,21 +12,27 @@ import com.agy.util.ProcessUtils;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Locale;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
+import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 /** One-shot HTTPS and certificate-pin probe of the embedded core origin. */
 public final class CoreReadyProbe {
@@ -36,8 +42,14 @@ public final class CoreReadyProbe {
     /** Re-probe gap while the core boots. */
     private static final long RETRY_SLEEP_MS = 25;
     private static volatile byte[] expectedCertDigest;
+    private static volatile byte[] sessionCertDigest;
     private static volatile SSLSocketFactory pinnedLoopbackSocketFactory;
     private static volatile X509Certificate cachedBundledCert;
+
+    /** Clears the per-boot captured certificate pin (call on core start/stop). */
+    public static void resetSessionCertDigest() {
+        sessionCertDigest = null;
+    }
     private static final HostnameVerifier LOOPBACK_HOSTNAME_VERIFIER = new HostnameVerifier() {
         @Override
         public boolean verify(String hostname, SSLSession session) {
@@ -109,26 +121,102 @@ public final class CoreReadyProbe {
             }
         }
         if (!ready) {
+            ready = probeAndCaptureSessionCert(port);
+        }
+        if (!ready) {
             ProcessUtils.sleep(RETRY_SLEEP_MS);
         }
         return ready;
     }
 
-    /** Returns true iff the peer SslCertificate SHA-256 matches the bundled core certificate. */
+    /**
+     * Core 2.42.0+ may generate an ephemeral self-signed CN=localhost cert per boot.
+     * Verify CN=localhost and an HTTP/1.x or HTTP/2 response prefix before pinning for this boot.
+     */
+    private static boolean probeAndCaptureSessionCert(int port) {
+        try {
+            TrustManager[] inspectTrust = new TrustManager[]{
+                    new X509TrustManager() {
+                        @Override
+                        public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public X509Certificate[] getAcceptedIssuers() {
+                            return new X509Certificate[0];
+                        }
+                    }
+            };
+            SSLContext ctx = SSLContext.getInstance("TLS");
+            ctx.init(null, inspectTrust, new SecureRandom());
+            try (Socket raw = new Socket()) {
+                raw.connect(new InetSocketAddress("127.0.0.1", port), 800);
+                raw.setSoTimeout(800);
+                try (SSLSocket ssl = (SSLSocket) ctx.getSocketFactory()
+                        .createSocket(raw, "127.0.0.1", port, true)) {
+                    ssl.startHandshake();
+                    Certificate[] chain = ssl.getSession().getPeerCertificates();
+                    if (chain == null || chain.length == 0 || !(chain[0] instanceof X509Certificate)) {
+                        return false;
+                    }
+                    X509Certificate leaf = (X509Certificate) chain[0];
+                    String subject = leaf.getSubjectX500Principal() != null
+                            ? leaf.getSubjectX500Principal().getName().toLowerCase(Locale.US)
+                            : "";
+                    if (!subject.matches(".*(?:^|,\\s*)cn=localhost(?:\\s*,|$).*")) {
+                        return false;
+                    }
+                    OutputStream out = ssl.getOutputStream();
+                    out.write(("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                    byte[] head = new byte[8];
+                    int n = ssl.getInputStream().read(head);
+                    if (n < 5) {
+                        return false;
+                    }
+                    String prefix = new String(head, 0, n, StandardCharsets.US_ASCII);
+                    if (!prefix.startsWith("HTTP/1.") && !prefix.startsWith("HTTP/2")) {
+                        return false;
+                    }
+                    byte[] actual = sha256(leaf.getEncoded());
+                    byte[] existing = sessionCertDigest;
+                    if (existing != null) {
+                        return MessageDigest.isEqual(existing, actual);
+                    }
+                    sessionCertDigest = actual;
+                    Log.i(TAG, "pinned ephemeral per-boot CN=localhost core certificate");
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /** Returns true iff the peer SslCertificate SHA-256 matches the per-boot or bundled core certificate. */
     public static boolean matchesCert(Context context, SslCertificate cert) {
         if (context == null || cert == null) {
             return false;
         }
         try {
-            byte[] expected = expectedCertDigest(context);
-            if (expected == null || expected.length == 0) {
-                return false;
-            }
             X509Certificate x509 = extractX509(cert);
             if (x509 == null) {
                 return false;
             }
             byte[] actual = sha256(x509.getEncoded());
+            byte[] session = sessionCertDigest;
+            if (session != null && session.length > 0 && MessageDigest.isEqual(session, actual)) {
+                return true;
+            }
+            byte[] expected = expectedCertDigest(context);
+            if (expected == null || expected.length == 0) {
+                return false;
+            }
             return MessageDigest.isEqual(expected, actual);
         } catch (Exception e) {
             Log.w(TAG, "certificate pin check failed: " + e.getMessage());

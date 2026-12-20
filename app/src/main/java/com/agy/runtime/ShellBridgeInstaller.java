@@ -37,7 +37,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 10;
+    private static final int BRIDGE_FORMAT = 11;
     private static final Object PLUGIN_REPAIR_LOCK = new Object();
 
     private ShellBridgeInstaller() {
@@ -67,6 +67,7 @@ public final class ShellBridgeInstaller {
             writeScript(sh, "#!/system/bin/sh\n# AGY fallback shell\nexec /system/bin/sh \"$@\"\n");
         }
         writeTorchShims(bin, context);
+        writeExecCleanTrampoline(bin, context != null ? EnvInstaller.prefix(context) : null);
         if (normalizeScripts) {
             normalizeRuntimeBinScripts(bin);
         }
@@ -358,10 +359,7 @@ public final class ShellBridgeInstaller {
         sb.append("export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n");
         sb.append("export PATH=\"$PREFIX/bin:/system/bin\"\n");
         sb.append("export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
-        sb.append("if [ -z \"$SSL_CERT_FILE\" ] || [ ! -f \"$SSL_CERT_FILE\" ]; then\n");
-        sb.append("  export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("fi\n");
-        sb.append("export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        appendTlsMergeEnv(sb, "");
         sb.append("export GIT_CONFIG_NOSYSTEM=1\n");
         sb.append("export GIT_ATTR_NOSYSTEM=1\n");
         sb.append("export GIT_TEMPLATE_DIR=\"$PREFIX/share/git-core/templates\"\n");
@@ -422,10 +420,7 @@ public final class ShellBridgeInstaller {
         sb.append("  export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n");
         sb.append("  export PATH=\"$PREFIX/bin:$HOME_DIR/runtime/bin:/system/bin\"\n");
         sb.append("  export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
-        sb.append("  if [ -z \"$SSL_CERT_FILE\" ] || [ ! -f \"$SSL_CERT_FILE\" ]; then\n");
-        sb.append("    export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("  fi\n");
-        sb.append("  export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        appendTlsMergeEnv(sb, "  ");
         appendStripGodebugNetdnsGo(sb, "  ");
         sb.append("  exec \"$PREFIX/bin/node\" \"$@\"\n");
         sb.append("}\n");
@@ -674,10 +669,7 @@ public final class ShellBridgeInstaller {
         sb.append("export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n");
         sb.append("export PATH=\"$PREFIX/bin:$HOME_DIR/runtime/bin:/system/bin\"\n");
         sb.append("export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
-        sb.append("if [ -z \"$SSL_CERT_FILE\" ] || [ ! -f \"$SSL_CERT_FILE\" ]; then\n");
-        sb.append("  export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
-        sb.append("fi\n");
-        sb.append("export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        appendTlsMergeEnv(sb, "");
         sb.append("export LANG=\"C.UTF-8\"\n");
         appendStripGodebugNetdnsGo(sb, "");
         sb.append("WAIT=0\n");
@@ -700,6 +692,79 @@ public final class ShellBridgeInstaller {
         sb.append("echo \"agy bridge: $PREFIX/bin/").append(target).append(" not found\" >&2\n");
         sb.append("exit 127\n");
         writeScript(bridge, sb.toString());
+    }
+
+    /**
+     * Installs the {@code agy-exec-clean} glibc -> Bionic trampoline that strips glibc-only
+     * loader/tuning vars and best-effort applies {@code nice -n 10 ionice -c 2 -n 6} with
+     * atomic caching of utility availability in {@code .agy-exec-prio}.
+     */
+    private static void writeExecCleanTrampoline(File bin, File prefix) {
+        File out = new File(bin, "agy-exec-clean");
+        String cacheDir = prefix != null
+                ? ShellQuote.quote(new File(prefix, "tmp").getAbsolutePath())
+                : "\"${TMPDIR:-/data/local/tmp}\"";
+        StringBuilder sb = new StringBuilder();
+        sb.append("#!/system/bin/sh\n");
+        sb.append("# AGY glibc -> Bionic clean exec trampoline\n");
+        sb.append("unset LD_PRELOAD LD_LIBRARY_PATH GCONV_PATH GLIBC_TUNABLES 2>/dev/null || true\n");
+        sb.append("if [ \"$#\" -eq 0 ]; then\n");
+        sb.append("  echo \"usage: agy-exec-clean <cmd> [args...]\" >&2\n");
+        sb.append("  exit 2\n");
+        sb.append("fi\n");
+        sb.append("_agy_cache_dir=").append(cacheDir).append('\n');
+        sb.append("_agy_prio=\"$_agy_cache_dir/.agy-exec-prio\"\n");
+        sb.append("if [ -r \"$_agy_prio\" ]; then\n");
+        sb.append("  _agy_mode=$(cat \"$_agy_prio\" 2>/dev/null)\n");
+        sb.append("else\n");
+        sb.append("  _agy_mode=\"none\"\n");
+        sb.append("  if command -v nice >/dev/null 2>&1; then\n");
+        sb.append("    if command -v ionice >/dev/null 2>&1; then\n");
+        sb.append("      _agy_mode=\"nice+ionice\"\n");
+        sb.append("    else\n");
+        sb.append("      _agy_mode=\"nice\"\n");
+        sb.append("    fi\n");
+        sb.append("  elif command -v ionice >/dev/null 2>&1; then\n");
+        sb.append("    _agy_mode=\"ionice\"\n");
+        sb.append("  fi\n");
+        sb.append("  mkdir -p \"$_agy_cache_dir\" 2>/dev/null || true\n");
+        sb.append("  if printf '%s\\n' \"$_agy_mode\" > \"$_agy_prio.tmp.$$\" 2>/dev/null; then\n");
+        sb.append("    mv -f \"$_agy_prio.tmp.$$\" \"$_agy_prio\" 2>/dev/null || rm -f \"$_agy_prio.tmp.$$\" 2>/dev/null || true\n");
+        sb.append("  fi\n");
+        sb.append("fi\n");
+        sb.append("case \"$_agy_mode\" in\n");
+        sb.append("  nice+ionice) exec nice -n 10 ionice -c 2 -n 6 \"$@\" ;;\n");
+        sb.append("  nice) exec nice -n 10 \"$@\" ;;\n");
+        sb.append("  ionice) exec ionice -c 2 -n 6 \"$@\" ;;\n");
+        sb.append("  *) exec \"$@\" ;;\n");
+        sb.append("esac\n");
+        writeScript(out, sb.toString());
+    }
+
+    /**
+     * POSIX sh equivalent of {@code CoreEnvironment.applyTlsEnv}: merges proxy CAs
+     * ({@code NODE_EXTRA_CA_CERTS} / {@code REQUESTS_CA_BUNDLE}) with {@code $PREFIX/etc/tls/cert.pem}.
+     */
+    private static void appendTlsMergeEnv(StringBuilder sb, String indent) {
+        sb.append(indent).append("_agy_ca=\"$PREFIX/etc/tls/cert.pem\"\n");
+        sb.append(indent).append("_agy_en=\"${NODE_EXTRA_CA_CERTS:-}\"\n");
+        sb.append(indent).append("_agy_er=\"${REQUESTS_CA_BUNDLE:-}\"\n");
+        sb.append(indent).append("[ -n \"$_agy_en\" ] && [ ! -f \"$_agy_en\" ] && _agy_en=\"\"\n");
+        sb.append(indent).append("[ -n \"$_agy_er\" ] && [ ! -f \"$_agy_er\" ] && _agy_er=\"\"\n");
+        sb.append(indent).append("[ \"$_agy_en\" = \"$_agy_ca\" ] && _agy_en=\"\"\n");
+        sb.append(indent).append("if [ \"$_agy_er\" = \"$_agy_ca\" ] || [ \"$_agy_er\" = \"$_agy_en\" ]; then _agy_er=\"\"; fi\n");
+        sb.append(indent).append("if [ -f \"$_agy_ca\" ] && { [ -n \"$_agy_en\" ] || [ -n \"$_agy_er\" ]; }; then\n");
+        sb.append(indent).append("  _agy_mb=\"${TMPDIR:-$PREFIX/tmp}/agy-ca-bundle.pem\"\n");
+        sb.append(indent).append("  mkdir -p \"${TMPDIR:-$PREFIX/tmp}\" 2>/dev/null || true\n");
+        sb.append(indent).append("  if { cat \"$_agy_ca\"; [ -n \"$_agy_en\" ] && printf '\\n' && cat \"$_agy_en\"; [ -n \"$_agy_er\" ] && printf '\\n' && cat \"$_agy_er\"; } > \"$_agy_mb.tmp\" 2>/dev/null && mv -f \"$_agy_mb.tmp\" \"$_agy_mb\" 2>/dev/null; then\n");
+        sb.append(indent).append("    _agy_ca=\"$_agy_mb\"\n");
+        sb.append(indent).append("  else\n");
+        sb.append(indent).append("    rm -f \"$_agy_mb.tmp\" 2>/dev/null || true\n");
+        sb.append(indent).append("  fi\n");
+        sb.append(indent).append("  unset _agy_mb\n");
+        sb.append(indent).append("fi\n");
+        sb.append(indent).append("export SSL_CERT_FILE=\"$_agy_ca\" CURL_CA_BUNDLE=\"$_agy_ca\" GIT_SSL_CAINFO=\"$_agy_ca\" REQUESTS_CA_BUNDLE=\"$_agy_ca\" PIP_CERT=\"$_agy_ca\" AWS_CA_BUNDLE=\"$_agy_ca\" GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=\"$_agy_ca\" npm_config_cafile=\"$_agy_ca\"\n");
+        sb.append(indent).append("unset _agy_ca _agy_en _agy_er\n");
     }
 
     /**

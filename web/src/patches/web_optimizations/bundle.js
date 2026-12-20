@@ -730,6 +730,10 @@ function installStyles(documentRef) {
       '  content-visibility: auto;',
       '  contain-intrinsic-size: auto 220px;',
       '}',
+      '[data-agy-turn="final"] {',
+      '  content-visibility: auto;',
+      '  contain-intrinsic-size: auto var(--agy-turn-h, 220px);',
+      '}',
       '.transition-\\[height\\], .transition-\\[width\\],',
       '[style*="transition: width 500ms"], [style*="transition: padding-left 500ms"], [style*="transition: padding-right 500ms"] {',
       '  transition: none !important;',
@@ -1048,6 +1052,105 @@ function installLongChatDensity(documentRef) {
 }
 installLongChatDensity(doc);
 
+function installDynamicTurnVisibility(win, documentRef) {
+  try {
+    if (!win || !documentRef || win.__agDynTurnVisInstalled) return;
+    win.__agDynTurnVisInstalled = true;
+    var heights = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var bottomObserver = null;
+    var observedViewport = null;
+    var sentinelEl = null;
+    var timer = 0;
+
+    function isInteractiveTurn(el) {
+      try {
+        if (!el) return false;
+        if (el.matches && el.matches(':focus-within')) return true;
+        if (el.querySelector && el.querySelector('[role="menu"], [role="dialog"], [role="listbox"], [data-state="open"]')) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function ensureBottomObserver(vp) {
+      if (!vp || vp === observedViewport) return;
+      if (bottomObserver) {
+        try { bottomObserver.disconnect(); } catch (_) {}
+        bottomObserver = null;
+      }
+      observedViewport = vp;
+      if (typeof win.IntersectionObserver !== 'function') return;
+      try {
+        if (!sentinelEl || sentinelEl.parentNode !== vp) {
+          sentinelEl = documentRef.createElement('div');
+          sentinelEl.setAttribute('data-agy-bottom-sentinel', '1');
+          sentinelEl.setAttribute('aria-hidden', 'true');
+          sentinelEl.style.cssText = 'height:1px;width:100%;pointer-events:none;flex-shrink:0;';
+          vp.appendChild(sentinelEl);
+        } else if (vp.lastElementChild !== sentinelEl) {
+          vp.appendChild(sentinelEl);
+        }
+        bottomObserver = new win.IntersectionObserver(function (entries) {
+          if (entries && entries.length) {
+            win.__AG_AT_BOTTOM__ = !!entries[entries.length - 1].isIntersecting;
+          }
+        }, { root: vp, rootMargin: '72px' });
+        bottomObserver.observe(sentinelEl);
+      } catch (_) {}
+    }
+
+    function syncTurns() {
+      timer = 0;
+      try {
+        var vp = documentRef.querySelector && documentRef.querySelector('[data-testid="autoscroll-viewport"]');
+        if (!vp) return;
+        ensureBottomObserver(vp);
+        if (typeof win.IntersectionObserver !== 'function') {
+          var maxS = Math.max(0, (vp.scrollHeight || 0) - (vp.clientHeight || 0));
+          win.__AG_AT_BOTTOM__ = (maxS - (vp.scrollTop || 0)) <= 72;
+        }
+        var turns = vp.querySelectorAll('[data-turn-content], .scroll-mt-4');
+        var len = turns.length;
+        for (var i = 0; i < len; i++) {
+          var el = turns[i];
+          if (!el || !el.setAttribute) continue;
+          var isLatest = el.getAttribute('data-turn-content') === 'latest';
+          var isTail = i >= len - 2;
+          if (isLatest || isTail || isInteractiveTurn(el)) {
+            if (el.hasAttribute('data-agy-turn')) el.removeAttribute('data-agy-turn');
+            continue;
+          }
+          var h = heights ? heights.get(el) : 0;
+          if (!h && el.offsetHeight > 0) {
+            h = el.offsetHeight;
+            if (heights) heights.set(el, h);
+          }
+          if (h > 0) {
+            el.style.setProperty('--agy-turn-h', h + 'px');
+            el.setAttribute('data-agy-turn', 'final');
+          }
+        }
+      } catch (_) {}
+    }
+
+    function schedule() {
+      if (timer) return;
+      timer = setTimeout(syncTurns, 180);
+    }
+
+    if (win.__AG_DOM_HUB__ && typeof win.__AG_DOM_HUB__.subscribe === 'function') {
+      win.__AG_DOM_HUB__.subscribe(schedule, { structuralOnly: true });
+    }
+    if (typeof win.addEventListener === 'function') {
+      win.addEventListener('agy:stream-idle', schedule, { passive: true });
+    }
+    documentRef.addEventListener('focusin', schedule, { capture: true, passive: true });
+    syncTurns();
+  } catch (_) {}
+}
+installDynamicTurnVisibility(global, doc);
+
 function installScrollLtpoBridge(win, documentRef) {
   try {
     if (win.__agScrollLtpoInstalled || !documentRef || typeof documentRef.addEventListener !== 'function') return;
@@ -1059,6 +1162,7 @@ function installScrollLtpoBridge(win, documentRef) {
       if (active === next) return;
       active = next;
       win.__AG_TOUCH_SCROLLING__ = next;
+      win.__AG_IS_SCROLLING__ = next;
       try {
         if (win.Android && typeof win.Android.onWebScrollState === 'function' && win.__AG_NATIVE_BRIDGE_TOKEN__) {
           win.Android.onWebScrollState(String(win.__AG_NATIVE_BRIDGE_TOKEN__), next);
