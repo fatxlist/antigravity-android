@@ -15,6 +15,19 @@ import auto_update  # noqa: E402
 
 
 class TestAutoUpdate(unittest.TestCase):
+    def test_core_requires_exact_bundled_tls_certificate(self):
+        root = auto_update.PROJECT_ROOT
+        with open(os.path.join(root, "app/src/main/res/raw/agy_core_cert.pem"), "rb") as f:
+            pem = f.read().strip()
+        with tempfile.NamedTemporaryFile() as binary:
+            binary.write(b"ELF ephemeral self-signed cert" + pem[:-40])
+            binary.flush()
+            with self.assertRaisesRegex(RuntimeError, "loopback TLS"):
+                auto_update.require_bundled_cert(binary.name, root)
+            binary.write(pem[-40:] + b"\0")
+            binary.flush()
+            auto_update.require_bundled_cert(binary.name, root)
+
     def test_upstream_url_regex(self):
         html = (
             '<a href="https://storage.googleapis.com/antigravity-public/'
