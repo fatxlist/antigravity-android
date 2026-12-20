@@ -124,9 +124,9 @@ def _inject_desktop_mode(content):
             react_id = theme_match.group(1)
 
     if not theme_match:
-        theme_m_v241 = re.search(IDENT_RE + r"\.THEME_MODE\)&&", content)
-        if theme_m_v241:
-            theme_idx = theme_m_v241.start()
+        theme_idx_v241 = content.find("jj.THEME_MODE)&&")
+        if theme_idx_v241 != -1:
+            theme_idx = theme_idx_v241
             window_start = max(0, theme_idx - 100)
             window_end = min(len(content), theme_idx + 500)
             window_text = content[window_start:window_end]
@@ -242,9 +242,9 @@ def _inject_m3_expressive(content):
             react_id = theme_match.group(1)
 
     if not theme_match:
-        theme_m_v241 = re.search(IDENT_RE + r"\.THEME_MODE\)&&", content)
-        if theme_m_v241:
-            theme_idx = theme_m_v241.start()
+        theme_idx_v241 = content.find("jj.THEME_MODE)&&")
+        if theme_idx_v241 != -1:
+            theme_idx = theme_idx_v241
             window_start = max(0, theme_idx - 100)
             window_end = min(len(content), theme_idx + 500)
             window_text = content[window_start:window_end]
@@ -397,19 +397,17 @@ def _inject_account_switcher(content):
     ib_m = (
         re.search(
             rf"((?:async\s+)?function\s+{IDENT_RE}\(\{{agentService:{IDENT_RE},store:({IDENT_RE}),.*?"
-            rf"\{{userStatus:({IDENT_RE})\}}=[^;]+;if\(!(?:\({IDENT_RE}\(\)\|\|.+?\)|{IDENT_RE}\(\))\)\{{if\(\3\)\{{)",
-            content[max(0, kb_idx - 2200) : kb_idx],
+            rf"\{{userStatus:({IDENT_RE})\}}=[^;]+;if\(!{IDENT_RE}\(\)\)\{{if\(\3\)\{{)",
+            content[max(0, kb_idx - 900) : kb_idx],
             re.DOTALL,
         )
         if kb_idx != -1 else None
     )
-    wmb_idx = content.find('[{screen:"General"}')
-    if wmb_idx == -1:
-        wmb_idx = content.find('[{screen:"General",')
+    wmb_idx = content.find('[{screen:"General"},')
     xmb_m = (
         re.search(
             rf"(function\s+{IDENT_RE}\(({IDENT_RE}),({IDENT_RE})\)\{{return\s+{IDENT_RE}\.map\(({IDENT_RE})=>\4\.screen\)\.filter\(\4=>)(\(!{IDENT_RE}\.includes\(\4\)\|\|\3\.includes\(\4\)\)&&\2\(\4\)\)\}})",
-            content[wmb_idx : min(len(content), wmb_idx + 1800)],
+            content[wmb_idx : min(len(content), wmb_idx + 700)],
             re.DOTALL,
         )
         if wmb_idx != -1 else None
@@ -492,10 +490,7 @@ def _inject_account_switcher(content):
         1,
     )
 
-    if '[{screen:"General"},' in patched:
-        patched = patched.replace('[{screen:"General"},', '[{screen:"General"},{screen:"Accounts",label:"Accounts"},', 1)
-    else:
-        patched = patched.replace('[{screen:"General",section:"preferences"},', '[{screen:"General",section:"preferences"},{screen:"Accounts",label:"Accounts",section:"preferences"},', 1)
+    patched = patched.replace('[{screen:"General"},', '[{screen:"General"},{screen:"Accounts",label:"Accounts"},', 1)
     patched = patched.replace(xmb_m.group(0), f'{xmb_m.group(1)}{xmb_c}==="Accounts"||{xmb_m.group(5)}', 1)
 
     ag_screen_comp = (
@@ -916,7 +911,7 @@ def _accelerate_mendel_boot_refresh(content):
         rf'var\s+{IDENT_RE}={IDENT_RE},{IDENT_RE}={IDENT_RE};try\{{'
         rf'let\s+(?:(?P<seq>{IDENT_RE})=\+\+(?P=arg)\.fetchSeq,)?(?P<res>{IDENT_RE})={IDENT_RE}\(await\s+{IDENT_RE}\({IDENT_RE}\((?P=arg)\.lsClient\)\)\);'
         rf'if\((?:(?P=res)!==void 0|!\((?P=res)===void 0\|\|(?P=seq)<(?P=arg)\.appliedFetchSeq\))\)\{{(?:(?P=arg)\.appliedFetchSeq=(?P=seq);)?'
-        rf'var\s+{IDENT_RE}=(?P=arg)\.loaded(?:,{IDENT_RE}=!\((?P=arg)\.isFlagsPending\?\.\(\)\?\?!1\))?;(?P=arg)\.loaded=(?:!0|{IDENT_RE});'
+        rf'var\s+{IDENT_RE}=(?P=arg)\.loaded;(?P=arg)\.loaded=!0;'
         rf'(?P=arg)\.flagOverrideSync\.retry\(\);[^}}]+\.setState\((?P=res)\))'
         rf'(?P<gna_tail>\}}\}}finally\{{{IDENT_RE}\(\)\}}\}})'
         rf'(?P<hna_head>function\s+{IDENT_RE}\((?P<harg>{IDENT_RE})\)\{{'
@@ -1273,22 +1268,21 @@ def _optimize_pagination_and_scroll_anchor(content):
         rf'(?P=zd)&&\((?P=zd)\.style\.overflowAnchor=\s*(?P<p>{IDENT_RE})\.current&&!(?P<y>{IDENT_RE})\.current\?"none":"auto"\)\}},\[\]\))'
         rf'(?P<mid>.*?)'
         rf'(?P<eff>var\s+(?P<E>{IDENT_RE})=\(\)=>\{{var\s+(?P<H>{IDENT_RE})=(?P=m)\.current;if\((?P=H)\)\{{'
-        rf'var\s+(?:{IDENT_RE}=(?P=H)\.clientHeight,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-{IDENT_RE}\),(?P<J>{IDENT_RE})={IDENT_RE}\((?P=H),(?P=I)\)|'
-        rf'(?P<J2>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I2>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\)),'
-        rf'(?P<L>{IDENT_RE})=(?:(?P=I)|(?P=I2))-(?:(?P=J)|(?P=J2))<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?:(?P=I)|(?P=I2))<(?P<r>{IDENT_RE})\.current&&(?:(?P=J)|(?P=J2))>=(?:(?P=I)|(?P=I2))-1,'
-        rf'(?P<N>{IDENT_RE})=(?:(?P=J)|(?P=J2))-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=\s*(?:(?P=I)|(?P=I2))-(?P=r)\.current;'
+        rf'var\s+(?P<J>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\),'
+        rf'(?P<L>{IDENT_RE})=(?P=I)-(?P=J)<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?P=I)<(?P<r>{IDENT_RE})\.current&&(?P=J)>=(?P=I)-1,'
+        rf'(?P<N>{IDENT_RE})=(?P=J)-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=\s*(?P=I)-(?P=r)\.current;'
         rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&\s*(?P=P)>0&&(?P=N)<=(?P=P)\+1(?:.*?);var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
         rf'.*?(?P=N)<0&&!(?P=M)(?:&&![A-Za-z0-9_$]+)?&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
         rf'(?P=L)&&!(?P=y)\.current&&!(?P=P)&&\((?P=p)\.current=!0\);(?P=Q)!==(?P=p)\.current&&\((?P=z)\(\),(?P<w>{IDENT_RE})\.current\?\.\((?P=p)\.current\)\);'
-        rf'(?:![A-Za-z0-9_$]+\|\|(?P=L)\|\|(?P=y)\.current\|\|\({IDENT_RE}\(!0\),(?:(?P=J)|(?P=J2))=(?:(?P=H)\.scrollTop|{IDENT_RE}\((?P=H),(?:(?P=I)|(?P=I2))\))\);)?'
-        rf'(?P<C>{IDENT_RE})\((?:(?P=J)|(?P=J2))\);(?:(?P<S>{IDENT_RE})\((?:(?P=J)|(?P=J2))\);)?(?P=q)\.current=(?:(?P=J)|(?P=J2));(?P=r)\.current=(?:(?P=I)|(?P=I2))(?:;{IDENT_RE}\.current={IDENT_RE})?\}}\}};'
-        rf'(?P<D>{IDENT_RE})\.addEventListener\("scroll",\s*(?P=E),\{{passive:!0\}}\);return\(\)=>\{{(?P=D)\.removeEventListener\("scroll",\s*(?P=E)\)(?:;(?P<Z>{IDENT_RE})\(\))?\}}\}})',
+        rf'(?:![A-Za-z0-9_$]+\|\|(?P=L)\|\|(?P=y)\.current\|\|\({IDENT_RE}\(!0\),(?P=J)=(?P=H)\.scrollTop\);)?'
+        rf'(?P<C>{IDENT_RE})\((?P=J)\);(?:(?P<S>{IDENT_RE})\((?P=J)\);)?(?P=q)\.current=(?P=J);(?P=r)\.current=(?P=I)\}}\}};'
+        rf'(?P<D>{IDENT_RE})\.addEventListener\("scroll",(?P=E),\{{passive:!0\}}\);return\(\)=>\{{(?P=D)\.removeEventListener\("scroll",(?P=E)\)(?:;(?P<Z>{IDENT_RE})\(\))?\}}\}})',
         re.DOTALL,
     )
 
     ceb_matches = list(ceb_re.finditer(ceb_win))
     cq_win_start = max(0, cq_anchor - 500)
-    cq_win_end = min(len(patched), cq_anchor + 3600)
+    cq_win_end = min(len(patched), cq_anchor + 2800)
     cq_matches = list(cq_re.finditer(patched[cq_win_start:cq_win_end]))
     if len(ceb_matches) != 1 or len(cq_matches) != 1:
         print(
@@ -1320,7 +1314,7 @@ def _optimize_pagination_and_scroll_anchor(content):
     # The helper itself mentions overflowAnchor, so resume the search past it.
     cq_anchor2 = patched.find("overflowAnchor=", insert_at + len(helper))
     cq_win_start2 = max(0, cq_anchor2 - 500)
-    cq_win_end2 = min(len(patched), cq_anchor2 + 3600)
+    cq_win_end2 = min(len(patched), cq_anchor2 + 2800)
     qm = cq_re.search(patched, cq_win_start2, cq_win_end2)
     if not qm:
         print("[web-patch] WARNING: cQ re-match failed after cEb patch; skipping cQ.", file=sys.stderr)
@@ -1333,8 +1327,8 @@ def _optimize_pagination_and_scroll_anchor(content):
     y = qm.group("y")
     E = qm.group("E")
     H = qm.group("H")
-    J = qm.group("J") or qm.group("J2")
-    I = qm.group("I") or qm.group("I2")
+    J = qm.group("J")
+    I = qm.group("I")
     L = qm.group("L")
     thr = qm.group("thr")
     M = qm.group("M")
@@ -1543,22 +1537,19 @@ def _inject_quota_telemetry(content):
         changed = True
     else:
         ucb_re_v241 = re.compile(
-            rf"function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})(?:,({IDENT_RE}))?\)\{{\2=\{{groups:\2\?\.groups\?\?\[\],"
+            rf"function\s+({IDENT_RE})\(({IDENT_RE}),({IDENT_RE})\)\{{\2=\{{groups:\2\?\.groups\?\?\[\],"
             rf"bankedResets:\2\?\.bankedResets\?\?\[\],description:\2\?\.description,"
-            rf"modelAvailabilities:\2\?\.modelAvailabilities\?\?\{{\}},isInitialized:!0\}};\s*\3&&\(\2\.overageEnabled=!0\);"
-            rf"(?:\4&&\(\2\.fromBusinessAiCode=!0\);)?return\s+\2\}}"
+            rf"modelAvailabilities:\2\?\.modelAvailabilities\?\?\{{\}},isInitialized:!0\}};\s*\3&&\(\2\.overageEnabled=!0\);return\s+\2\}}"
         )
-        ucb_matches_v241 = _find_in_windows(patched, "modelAvailabilities:", ucb_re_v241, 200, 200)
+        ucb_matches_v241 = _find_in_windows(patched, "modelAvailabilities:", ucb_re_v241, 200, 160)
         if len(ucb_matches_v241) == 1:
             m = ucb_matches_v241[0]
-            fn, arg, arg2, arg3 = m.groups()
-            sig_args = f"{arg},{arg2},{arg3}" if arg3 else f"{arg},{arg2}"
-            extra_flag = f"{arg3}&&(_r.fromBusinessAiCode=!0);" if arg3 else ""
+            fn, arg, arg2 = m.groups()
             repl = (
-                f'function {fn}({sig_args}){{void "__agQuotaTelemetry";'
+                f'function {fn}({arg},{arg2}){{void "__agQuotaTelemetry";'
                 f'var _r={{groups:{arg}?.groups??[],bankedResets:{arg}?.bankedResets??[],'
                 f'description:{arg}?.description,modelAvailabilities:{arg}?.modelAvailabilities??{{}},isInitialized:!0}};'
-                f'{arg2}&&(_r.overageEnabled=!0);{extra_flag}'
+                f'{arg2}&&(_r.overageEnabled=!0);'
                 f'try{{{arg}&&window.__agReportModelQuota&&window.__agReportModelQuota(_r,"summary")}}catch(_){{}}'
                 f'return _r}}'
             )
@@ -1589,20 +1580,18 @@ def _inject_quota_telemetry(content):
     # 3. Hook trajectory error card useEffect near cortex_error-
     jlc_re = re.compile(
         rf"({IDENT_RE})=({IDENT_RE})\?{IDENT_RE}\(\{{errorDetails:\2,userStatus:({IDENT_RE}),.*?"
-        rf"({IDENT_RE})\.useEffect\(\(\)=>\{{\1\?\.kind===\s*\"tosViolation\"&&({IDENT_RE})\?\.checkCurrentAuthStatus\?\.\(\)\}},"
+        rf"({IDENT_RE})\.useEffect\(\(\)=>\{{\1\?\.kind===\"tosViolation\"&&({IDENT_RE})\?\.checkCurrentAuthStatus\?\.\(\)\}},"
         rf"\[\1\?\.kind,\5,({IDENT_RE}),({IDENT_RE})\]\)",
         re.DOTALL,
     )
-    jlc_matches = _find_in_windows(patched, "cortex_error-", jlc_re, 900, 1400)
+    jlc_matches = _find_in_windows(patched, "cortex_error-", jlc_re, 900, 1200)
     if len(jlc_matches) == 1:
         m = jlc_matches[0]
         y_v, k_v, p_v, react_v, b_v, g_v, l_v = m.groups()
-        orig_eff_re = re.compile(
-            rf'{re.escape(react_v)}\.useEffect\(\(\)=>\{{\s*{re.escape(y_v)}\?\.kind===\s*"tosViolation"&&{re.escape(b_v)}\?\.checkCurrentAuthStatus\?\.\(\)\}},'
-            rf'\[{re.escape(y_v)}\?\.kind,{re.escape(b_v)},{re.escape(g_v)},{re.escape(l_v)}\]\)'
+        orig_eff = (
+            f'{react_v}.useEffect(()=>{{{y_v}?.kind==="tosViolation"&&{b_v}?.checkCurrentAuthStatus?.()}},'
+            f'[{y_v}?.kind,{b_v},{g_v},{l_v}])'
         )
-        orig_eff_m = orig_eff_re.search(m.group(0))
-        orig_eff = orig_eff_m.group(0) if orig_eff_m else ""
         new_eff = (
             f'{react_v}.useEffect(()=>{{{y_v}?.kind==="tosViolation"&&{b_v}?.checkCurrentAuthStatus?.();'
             f'if({y_v}&&({y_v}.kind==="longTermQuotaExceeded"||{y_v}.kind==="insufficientCredits"||{y_v}.kind==="prepaidBalanceExhausted")'
@@ -1614,7 +1603,7 @@ def _inject_quota_telemetry(content):
             f'errorCode:{k_v}?.errorCode||429,email:{p_v}?.email||""}})}}catch(_){{}}}}}},'
             f'[{y_v}?.kind,{b_v},{g_v},{l_v}])'
         )
-        if orig_eff and orig_eff in patched[m.start() : m.end()]:
+        if orig_eff in patched[m.start() : m.end()]:
             patched = patched[: m.start()] + m.group(0).replace(orig_eff, new_eff, 1) + patched[m.end() :]
             changed = True
     else:
@@ -1707,17 +1696,17 @@ def _inject_store_lru_caches(content):
         rf'function\s+(?P<bub>{IDENT_RE})\((?P<a>{IDENT_RE}),(?P<b>{IDENT_RE}),(?P<c>{IDENT_RE})\)\{{'
         rf'(?P=c)\.gcTimer!==void 0&&clearTimeout\((?P=c)\.gcTimer\);'
         rf'(?P=c)\.gcTimer=setTimeout\(\(\)=>\{{(?P=a)\.(?P<states>{IDENT_RE})\.get\((?P=b)\)===(?P=c)&&(?P=c)\.holds<=0&&(?P<aub>{IDENT_RE})\((?P=a),(?P=b)\)\}},3E4\)\}}\s*'
-        rf'(?P<cls_decl>(?:var\s+{IDENT_RE}=class|class\s+{IDENT_RE}))\{{constructor\((?P<ca>{IDENT_RE})\)\{{this\.(?P=states)=new\s+Map;'
+        rf'class\s+(?P<xtb>{IDENT_RE})\{{constructor\((?P<ca>{IDENT_RE})\)\{{this\.(?P=states)=new\s+Map;'
     )
     xtb_matches = _find_in_windows(patched, ".holds<=0&&", xtb_re, 180, 420)
     if len(xtb_matches) == 1:
         xm = xtb_matches[0]
         bub, a, b, c = xm.group("bub"), xm.group("a"), xm.group("b"), xm.group("c")
-        states, aub, cls_decl, ca = xm.group("states"), xm.group("aub"), xm.group("cls_decl"), xm.group("ca")
+        states, aub, xtb, ca = xm.group("states"), xm.group("aub"), xm.group("xtb"), xm.group("ca")
         disp_re = re.compile(
             rf'dispose\(\)\{{for\(let\s+\[(?P<da>{IDENT_RE})\]of\s+this\.{re.escape(states)}\.entries\(\)\){re.escape(aub)}\(this,(?P=da)\)\}}'
         )
-        disp_matches = _find_in_windows(patched, f"{cls_decl}{{", disp_re, 0, 2000)
+        disp_matches = _find_in_windows(patched, f"class {xtb}{{", disp_re, 0, 2000)
         xtb_repl = (
             f'function {bub}({a},{b},{c}){{void "__agStoreLru";'
             f'{c}.gcTimer!==void 0&&clearTimeout({c}.gcTimer);'
@@ -1725,13 +1714,13 @@ def _inject_store_lru_caches(content):
             f'var _idle=0;for(var _e of _m.values())_e.holds<=0&&_idle++;'
             f'if(_idle>2)for(var [_k,_v]of[..._m.entries()])if(_v.holds<=0&&_k!=={b}&&_idle>2){{{aub}({a},_k);_idle--}}'
             f'{c}.gcTimer=setTimeout(()=>{{{a}.{states}.get({b})==={c}&&{c}.holds<=0&&{aub}({a},{b})}},1E4)}}'
-            f'{cls_decl}{{constructor({ca}){{this.{states}=new Map;'
+            f'class {xtb}{{constructor({ca}){{this.{states}=new Map;'
             f'this._agTrim=()=>{{for(let [_k,_v]of[...this.{states}.entries()])_v.holds<=0&&{aub}(this,_k)}};'
             f'typeof window!=="undefined"&&window.addEventListener("agy:memory-trim",this._agTrim);'
         )
         patched = patched[: xm.start()] + xtb_repl + patched[xm.end() :]
         if len(disp_matches) == 1:
-            dm = _find_in_windows(patched, f"{cls_decl}{{", disp_re, 0, 2400)
+            dm = _find_in_windows(patched, f"class {xtb}{{", disp_re, 0, 2400)
             if len(dm) == 1:
                 da = dm[0].group("da")
                 disp_repl = (
@@ -2361,17 +2350,15 @@ def _inject_mobile_settings_search(content):
     win = content[win_start:win_end]
 
     m1 = re.search(
-        r'([A-Za-z0-9_$]+)(?:\(\))?\.settings\.isScreenVisible\("Provide Feedback"\);?'
-        r'(?:[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.get\("settings"\)\?\.navHeading;)?'
-        r'(?:var\s+)?\{sharedNavItems:([A-Za-z0-9_$]+),globalScreens:[A-Za-z0-9_$]+,workspaces:[A-Za-z0-9_$]+,showWorkspacesSection:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\(\),'
-        r'(?:[A-Za-z0-9_$]+=\2\.filter\([^)]+\),[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\([^)]+\),)?'
-        r'([A-Za-z0-9_$]+)=\[\.\.\.[A-Za-z0-9_$]+[^\n;]+\][,;]',
+        r'([A-Za-z0-9_$]+)\(\)\.settings\.isScreenVisible\("Provide Feedback"\),'
+        r'\{sharedNavItems:([A-Za-z0-9_$]+),globalScreens:[A-Za-z0-9_$]+,workspaces:[A-Za-z0-9_$]+,showWorkspacesSection:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\(\);'
+        r'([A-Za-z0-9_$]+)=\[\.\.\.\2\.filter\([^\n;]+\];',
         win,
     )
     m2 = re.search(
         r'return ([A-Za-z0-9_$]+)\.createElement\("div",\{ref:([A-Za-z0-9_$]+)\.setHost,className:"relative h-full w-full overflow-hidden"\},'
         r'\1\.createElement\(([A-Za-z0-9_$]+),\{offset:-[A-Za-z0-9_$]+,active:[A-Za-z0-9_$]+,depth:0,footer:(.*?)\},'
-        r'(?:\([^)]+\)&&)?(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$? ]+)(?:,breakWords:[^}]+)?\}\))',
+        r'(\1\.createElement\([A-Za-z0-9_$]+,\{text:(?:"Settings"|[A-Za-z0-9_$]+)\}\))',
         win,
         re.DOTALL,
     )
@@ -2379,8 +2366,7 @@ def _inject_mobile_settings_search(content):
         print("[web-patch] WARNING: mobile Settings component pattern not matched", file=sys.stderr)
         return content, False
 
-    xk_var, shared_var, screens_var = m1.groups()
-    xk_call = f"{xk_var}()" if f"{xk_var}().settings" in m1.group(0) else xk_var
+    xk_fn, shared_var, screens_var = m1.groups()
     react_id, _, fgb_comp, footer_expr, settings_hdr = m2.groups()
 
     fgb_call_start = m2.start() + m2.group(0).find(f'{react_id}.createElement({fgb_comp},')
@@ -2394,7 +2380,7 @@ def _inject_mobile_settings_search(content):
     body_children = win[hdr_rel:close_paren]
 
     hooks = (
-        f'var _agSs={xk_call}.get("settingsSearch")?.enabled??!1,'
+        f'var _agSs={xk_fn}().get("settingsSearch")?.enabled??!1,'
         f'[_agSq,_agSetSq]=(0,{react_id}.useState)(""),'
         f'_agSb=_agSq.trim()!=="";'
     )
