@@ -2381,6 +2381,12 @@ def _inject_mobile_settings_search(content):
 
     xk_var, shared_var, screens_var = m1.groups()
     xk_call = f"{xk_var}()" if f"{xk_var}().settings" in m1.group(0) else xk_var
+    # Core 2.42.0 reassigns `d = d.get("settings")?.navHeading;` right after
+    # `d = qk()`, so calling `d.get(...)` later crashes with TypeError.
+    if f"{xk_var}={xk_var}.get(" in m1.group(0):
+        getter_m = re.search(rf'\b{re.escape(xk_var)}=([A-Za-z0-9_$]+)\(\),', win[:m1.start() + 30])
+        if getter_m:
+            xk_call = f"{getter_m.group(1)}()"
     react_id, _, fgb_comp, footer_expr, settings_hdr = m2.groups()
 
     fgb_call_start = m2.start() + m2.group(0).find(f'{react_id}.createElement({fgb_comp},')
@@ -2394,7 +2400,7 @@ def _inject_mobile_settings_search(content):
     body_children = win[hdr_rel:close_paren]
 
     hooks = (
-        f'var _agSs={xk_call}.get("settingsSearch")?.enabled??!1,'
+        f'var _agSs={xk_call}?.get?.("settingsSearch")?.enabled??!1,'
         f'[_agSq,_agSetSq]=(0,{react_id}.useState)(""),'
         f'_agSb=_agSq.trim()!=="";'
     )
