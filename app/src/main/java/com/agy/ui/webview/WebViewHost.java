@@ -4,6 +4,7 @@ import android.content.Context;
 import android.webkit.WebView;
 
 import com.agy.bridge.AndroidBridge;
+import com.agy.core.CoreReadyProbe;
 import com.agy.oauth.OAuthManager;
 import com.agy.theme.EdgeToEdge;
 import com.agy.theme.ThemeManager;
@@ -21,6 +22,8 @@ public final class WebViewHost {
     public interface Listener {
         void onPageFinished(String url);
 
+        void onTlsPageError(String url);
+
         default void onRenderProcessGone(boolean didCrash) {
         }
     }
@@ -34,6 +37,9 @@ public final class WebViewHost {
     private final AgyWebChromeClient chromeClient;
     private final LocalAssetServer assetServer = new LocalAssetServer();
     private Listener listener;
+    static final String TLS_PATH = "/agy-tls.html";
+    private String pendingTlsUrl;
+    private Runnable pendingAppLoad;
 
     public WebViewHost(Context context, ThemeManager theme, OAuthManager oauth,
                        AndroidBridge bridge, AgyWebChromeClient.FileChooserCallback fileChooserCallback,
@@ -52,7 +58,24 @@ public final class WebViewHost {
         this.webView.setWebViewClient(new AgyWebViewClient(
                 context, oauth, assetServer, bridge, new Listener() {
             @Override
+            public void onTlsPageError(String url) {
+                if (url == null || !url.equals(pendingTlsUrl)) return;
+                pendingAppLoad = null;
+                if (WebViewHost.this.listener != null) {
+                    WebViewHost.this.listener.onTlsPageError(url);
+                }
+            }
+
+            @Override
             public void onPageFinished(String url) {
+                if (pendingTlsUrl != null) {
+                    if (!pendingTlsUrl.equals(url)) return;
+                    Runnable load = pendingAppLoad;
+                    pendingAppLoad = null;
+                    pendingTlsUrl = null;
+                    if (load != null) load.run();
+                    return;
+                }
                 if (WebViewHost.this.listener != null) {
                     WebViewHost.this.listener.onPageFinished(url);
                 }
@@ -163,7 +186,19 @@ public final class WebViewHost {
 
     /** Loads our asset UI with initial safe-area insets and extra-keys state pre-seeded. */
     public void loadApp(EdgeToEdge.InsetsRect initialInsets, boolean extraKeysVisible) {
-        AppLoader.load(context, webView, theme, bridge, initialInsets, extraKeysVisible);
+        // Chromium may reject fetch/XHR without reporting subresource SSL errors.
+        // Navigate first so AgyWebViewClient can validate the current leaf on a
+        // main-frame request before the injected UI starts its streaming RPCs.
+        Runnable load = () -> AppLoader.load(context, webView, theme, bridge, initialInsets, extraKeysVisible);
+        pendingAppLoad = null;
+        pendingTlsUrl = null;
+        if (!CoreReadyProbe.hasSessionPin()) {
+            load.run();
+            return;
+        }
+        pendingAppLoad = load;
+        pendingTlsUrl = CoreUrl.baseUrl(bridge.getEnginePort()) + TLS_PATH + "?boot=" + System.nanoTime();
+        webView.loadUrl(pendingTlsUrl);
     }
 
     /** Attaches a WebMessagePort fast-path for NativeHttpBridge on the trusted origin. */
@@ -173,6 +208,8 @@ public final class WebViewHost {
 
     /** Must run before the owning activity destroys the WebView. */
     public void destroy() {
+        pendingAppLoad = null;
+        pendingTlsUrl = null;
         nativeHttpBridge.shutdown();
         webView.removeJavascriptInterface("AgyNativeHttp");
     }

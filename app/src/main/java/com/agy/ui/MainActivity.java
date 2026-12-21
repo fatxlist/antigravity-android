@@ -35,7 +35,6 @@ import com.agy.core.CoreRuntimeState;
 import com.agy.core.CoreServiceLauncher;
 import com.agy.core.VoiceForegroundService;
 import com.agy.oauth.OAuthManager;
-import com.agy.runtime.CoreInstaller;
 import com.agy.runtime.RuntimeManager;
 import com.agy.shell.ShizukuBridge;
 import com.agy.theme.EdgeToEdge;
@@ -161,8 +160,7 @@ public class MainActivity extends Activity
     private boolean destroying = false;
     private boolean pendingManualRestart = false;
     private boolean reclaimingForBackground = false;
-    private volatile boolean hydrateComplete = false;
-    private volatile String earlyCoreStartError = null;
+    private int loadedCorePid = -1;
     private int loadedGeneration = -1;
     private long splashDeadline;
     private long startupBeginMs = 0L;
@@ -333,10 +331,8 @@ public class MainActivity extends Activity
             handler.removeCallbacks(splashDeadlineTask);
             if (webViewHost != null) {
                 int generation = CoreRuntimeState.readyGeneration;
-                if (appLoaded && loadedGeneration == 0) {
-                    loadedGeneration = generation;
-                    logStartup("core_ready_attached_preload gen=" + generation);
-                } else if (!appLoaded || (loadedGeneration > 0 && generation != loadedGeneration)) {
+                if (!appLoaded || generation != loadedGeneration || loadedCorePid != CoreRuntimeState.corePid) {
+                    loadedCorePid = CoreRuntimeState.corePid;
                     appLoaded = true;
                     pageFinished = false;
                     uiReady = false;
@@ -406,8 +402,6 @@ public class MainActivity extends Activity
                     @Override
                     public void run() {
                         final String err = startCoreServiceReturningError();
-                        earlyCoreStartError = err;
-                        hydrateComplete = true;
                         if (destroying || isFinishing()) {
                             return;
                         }
@@ -576,25 +570,7 @@ public class MainActivity extends Activity
                 return;
             }
             ensureWebViewInitialized();
-            if (!hydrateComplete || earlyCoreStartError != null || appLoaded
-                    || CoreRuntimeState.serverUrl != null
-                    || webViewHost == null || !CoreInstaller.isWebExtracted(runtimeManager)) {
-                return;
-            }
-            if (destroying || isFinishing() || appLoaded || CoreRuntimeState.serverUrl != null
-                    || webViewHost == null) {
-                return;
-            }
-            CoreRuntimeState.getOrCreateCsrfToken();
-            appLoaded = true;
-            pageFinished = false;
-            uiReady = false;
-            loadedGeneration = 0;
-            boolean extraVisible = extraKeysBar != null && extraKeysBar.getVisibility() == View.VISIBLE;
-            webViewHost.loadApp(insetsCoordinator.getLastInsets(), extraVisible);
-            logStartup("webview_preload_start");
-            handler.removeCallbacks(splashWatchdog);
-            handler.postDelayed(splashWatchdog, 10000);
+            // Warm up the renderer only. RPCs must wait for the service's TLS pin.
         }
     };
 
@@ -763,6 +739,12 @@ public class MainActivity extends Activity
         if (frameRateController != null) {
             frameRateController.setWebScrolling(scrolling);
         }
+    }
+
+    @Override
+    public void onTlsPageError(String url) {
+        handler.removeCallbacks(splashWatchdog);
+        showFatalError("WebView could not establish HTTPS with the local core. Retry to restart the core.");
     }
 
     @Override

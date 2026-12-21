@@ -149,11 +149,12 @@ public final class CoreProcessSupervisor {
                 }
 
                 final CoreLogWriter.RotatingWriter streamWriter = log;
-                Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
+                java.util.concurrent.atomic.AtomicBoolean bound = new java.util.concurrent.atomic.AtomicBoolean();
+                Thread streamer = new Thread(() -> streamLog(proc, streamWriter, bound), "CoreStreamThread");
                 streamer.setDaemon(true);
                 streamer.start();
 
-                if (!waitForReady(proc, log)) {
+                if (!waitForReady(proc, log, bound)) {
                     clearCoreStateFile(appContext.getFilesDir());
                     if (stopping) {
                         break;
@@ -250,7 +251,8 @@ public final class CoreProcessSupervisor {
         }
     }
 
-    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log) {
+    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log,
+                                 java.util.concurrent.atomic.AtomicBoolean bound) {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
         int port = CoreRuntimeState.httpsPort;
@@ -269,7 +271,8 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.notifyStateChanged();
                 return false;
             }
-            if (CoreReadyProbe.probeOnce(appContext, port)) {
+            // Only pin after this child confirms ownership of the fixed HTTPS port.
+            if (bound.get() && CoreReadyProbe.probeOnce(appContext, port) && ProcessUtils.isAlive(proc)) {
                 long readyAt = System.currentTimeMillis();
                 long pid = extractPid(proc);
                 CoreRuntimeState.corePid = pid > 0L ? (int) pid : -1;
@@ -323,11 +326,16 @@ public final class CoreProcessSupervisor {
         return body.contains("ERROR");
     }
 
-    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log) {
+    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log,
+                           java.util.concurrent.atomic.AtomicBoolean bound) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (!bound.get() && line.contains("listening on fixed port at "
+                        + CoreRuntimeState.httpsPort + " for HTTPS")) {
+                    bound.set(true);
+                }
                 String safeLine = SensitiveDataRedactor.redactLine(line);
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG, safeLine);
@@ -362,6 +370,7 @@ public final class CoreProcessSupervisor {
         JSONObject state = new JSONObject();
         try {
             state.put("ready", true);
+            state.put(CoreIpc.EXTRA_TLS_CERT, CoreReadyProbe.sessionCertificate());
             state.put("https_port", httpsPort);
             state.put("csrf_token", csrfToken != null ? csrfToken : "");
             state.put("base_url", "https://127.0.0.1:" + httpsPort);

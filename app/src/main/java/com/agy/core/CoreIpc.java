@@ -37,6 +37,7 @@ public final class CoreIpc {
     public static final String ACTION_OPEN_EXTERNAL_URL = "com.agy.internal.OPEN_EXTERNAL_URL";
     public static final String ACTION_CORE_COMMAND = "com.agy.internal.CORE_COMMAND";
 
+    static final String EXTRA_TLS_CERT = "core_tls_der";
     public static final String EXTRA_SERVER_URL = "server_url";
     public static final String EXTRA_HTTPS_PORT = "https_port";
     public static final String EXTRA_CSRF_TOKEN = "csrf_token";
@@ -89,9 +90,11 @@ public final class CoreIpc {
         public final String baseUrl;
         public final int gatewayPort;
         public final int pid;
+        final String tlsCert;
 
         public DiskCoreState(boolean ready, int httpsPort, String csrfToken,
-                             String baseUrl, int gatewayPort, int pid) {
+                             String baseUrl, int gatewayPort, int pid, String tlsCert) {
+            this.tlsCert = tlsCert;
             this.ready = ready;
             this.httpsPort = httpsPort;
             this.csrfToken = csrfToken != null ? csrfToken : "";
@@ -242,6 +245,7 @@ public final class CoreIpc {
         }
         Intent i = new Intent(ACTION_CORE_STATE_CHANGED);
         i.putExtra(EXTRA_SERVER_URL, CoreRuntimeState.serverUrl);
+        i.putExtra(EXTRA_TLS_CERT, CoreReadyProbe.sessionCertificate());
         i.putExtra(EXTRA_HTTPS_PORT, CoreRuntimeState.httpsPort);
         i.putExtra(EXTRA_CSRF_TOKEN, CoreRuntimeState.csrfToken);
         i.putExtra(EXTRA_CORE_PID, CoreRuntimeState.corePid);
@@ -286,6 +290,9 @@ public final class CoreIpc {
         cachedCloudProxyRunning = cloudProxyRunning;
         cachedHasActiveAgents = hasActiveAgents;
 
+        if (!CoreReadyProbe.restoreSession(serverUrl == null ? null : intent.getStringExtra(EXTRA_TLS_CERT))) {
+            return null;
+        }
         CoreRuntimeState.applyIpcSnapshot(
                 serverUrl, httpsPort, csrfToken, corePid, lastError,
                 restarting, readyGeneration, serviceActive, idleStopping);
@@ -414,7 +421,8 @@ public final class CoreIpc {
             String baseUrl = obj.optString("base_url", "").trim();
             int gatewayPort = obj.optInt("gateway_port", 0);
             int pid = obj.optInt("pid", -1);
-            return new DiskCoreState(ready, httpsPort, csrfToken, baseUrl, gatewayPort, pid);
+            return new DiskCoreState(ready, httpsPort, csrfToken, baseUrl, gatewayPort, pid,
+                    obj.optString(EXTRA_TLS_CERT, ""));
         } catch (Throwable ignored) {
             return null;
         }
@@ -440,6 +448,7 @@ public final class CoreIpc {
                 || disk.csrfToken.isEmpty() || !isCorePidAlive(disk.pid)) {
             return false;
         }
+        if (!CoreReadyProbe.restoreSession(disk.tlsCert)) return false;
         int gwPort = disk.gatewayPort;
         if (gwPort <= 0) {
             String portTxt = readSmallFile(new File(filesDir, "logs/gateway.port"), 64);
@@ -479,6 +488,7 @@ public final class CoreIpc {
         DiskCoreState disk = parseCoreStateJson(readSmallFile(stateFile, 32 * 1024));
         if (disk != null && disk.ready && disk.httpsPort >= 1 && disk.httpsPort <= 65535
                 && !disk.csrfToken.isEmpty() && isCorePidAlive(disk.pid)) {
+            if (!CoreReadyProbe.restoreSession(disk.tlsCert)) return false;
             if (disk.gatewayPort > 0) {
                 cachedGatewayPort = disk.gatewayPort;
                 cachedGatewayRunning = true;
@@ -506,6 +516,7 @@ public final class CoreIpc {
         }
         if (CoreRuntimeState.serviceActive && CoreRuntimeState.corePid > 1
                 && !isCorePidAlive(CoreRuntimeState.corePid)) {
+            CoreReadyProbe.resetSessionCertDigest();
             CoreRuntimeState.applyIpcSnapshot(
                     null,
                     CoreRuntimeState.httpsPort,

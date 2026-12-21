@@ -192,6 +192,8 @@ public final class LocalAssetServer {
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return null;
         }
+        // This document must reach the HTTPS listener to prime Chromium TLS.
+        if (WebViewHost.TLS_PATH.equals(path)) return null;
         // Do not intercept RPC or streaming API endpoints
         if (path.startsWith("/exa.") || path.startsWith("/jetski.") || path.contains("Service")
                 || path.contains("connect-websocket")) {

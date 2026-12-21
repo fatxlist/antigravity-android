@@ -43,6 +43,10 @@ public final class AgyWebViewClient extends WebViewClient {
     @Override
     public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
         if (req != null && req.getUrl() != null) {
+            if (listener != null && req.isForMainFrame()
+                    && WebViewHost.TLS_PATH.equals(req.getUrl().getPath())) {
+                listener.onTlsPageError(req.getUrl().toString());
+            }
             Log.w(TAG, "Resource load error: "
                     + SensitiveDataRedactor.safeUrl(req.getUrl().toString()) + " err="
                     + (err != null ? err.getDescription() : "unknown"));
@@ -180,7 +184,7 @@ public final class AgyWebViewClient extends WebViewClient {
         }
         Log.w(TAG, "rejecting TLS error in WebView: "
                 + SensitiveDataRedactor.safeUrl(rawUrl));
-        // The embedded core certificate is trusted through network_security_config (and pinned fallback).
+        // Only the active session certificate is accepted for an ephemeral core.
         // Any remaining TLS error is unexpected and must fail closed.
         handler.cancel();
     }

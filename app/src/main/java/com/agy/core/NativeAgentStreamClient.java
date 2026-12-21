@@ -31,7 +31,7 @@ import javax.net.ssl.HttpsURLConnection;
 /**
  * Read-only foreground-service ConnectRPC subscription to {@code StreamAgentStateUpdates}.
  * Uses {@link CoreReadyProbe#configurePinnedLoopbackTls(Context, HttpsURLConnection)} so
- * loopback TLS is always pinned against {@code res/raw/agy_core_cert}.
+ * loopback TLS is pinned to the active core session.
  */
 public final class NativeAgentStreamClient {
 

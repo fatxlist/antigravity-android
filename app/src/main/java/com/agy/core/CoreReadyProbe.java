@@ -5,6 +5,7 @@ import android.net.http.SslCertificate;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.Base64;
 
 import com.agy.util.CoreUrl;
 import com.agy.util.ProcessUtils;
@@ -43,13 +44,61 @@ public final class CoreReadyProbe {
     private static final long RETRY_SLEEP_MS = 25;
     private static volatile byte[] expectedCertDigest;
     private static volatile byte[] sessionCertDigest;
+    private static X509Certificate sessionCert;
+    private static String sessionDer;
     private static volatile SSLSocketFactory pinnedLoopbackSocketFactory;
     private static volatile X509Certificate cachedBundledCert;
 
     /** Clears the per-boot captured certificate pin (call on core start/stop). */
-    public static void resetSessionCertDigest() {
+    public static synchronized void resetSessionCertDigest() {
+        sessionCert = null;
+        sessionDer = null;
         sessionCertDigest = null;
+        pinnedLoopbackSocketFactory = null;
     }
+
+    // Only the supervisor captures a pin. UI processes receive the public leaf
+    // through signature-protected IPC or the app-private live process snapshot.
+    static synchronized String sessionCertificate() {
+        return sessionDer;
+    }
+
+    private static synchronized boolean capture(X509Certificate leaf) throws Exception {
+        byte[] der = leaf.getEncoded();
+        byte[] digest = sha256(der);
+        if (sessionCertDigest != null) {
+            return MessageDigest.isEqual(sessionCertDigest, digest);
+        }
+        sessionDer = Base64.encodeToString(der, Base64.NO_WRAP);
+        sessionCert = leaf;
+        sessionCertDigest = digest;
+        pinnedLoopbackSocketFactory = null;
+        return true;
+    }
+
+    static synchronized boolean restoreSession(String encoded) {
+        if (encoded == null || encoded.isEmpty()) {
+            resetSessionCertDigest();
+            return true;
+        }
+        if (encoded.equals(sessionDer)) return true;
+        resetSessionCertDigest();
+        try {
+            byte[] der = Base64.decode(encoded, Base64.NO_WRAP);
+            X509Certificate leaf = (X509Certificate) CertificateFactory.getInstance("X.509")
+                    .generateCertificate(new ByteArrayInputStream(der));
+            leaf.checkValidity();
+            return capture(leaf);
+        } catch (Exception e) {
+            Log.w(TAG, "Invalid core session certificate", e);
+            return false;
+        }
+    }
+
+    public static boolean hasSessionPin() {
+        return sessionCertDigest != null;
+    }
+
     private static final HostnameVerifier LOOPBACK_HOSTNAME_VERIFIER = new HostnameVerifier() {
         @Override
         public boolean verify(String hostname, SSLSession session) {
@@ -99,7 +148,8 @@ public final class CoreReadyProbe {
             if (responseCode >= 100 && responseCode <= 599) {
                 Certificate[] chain = connection.getServerCertificates();
                 if (chain.length > 0 && chain[0] instanceof X509Certificate) {
-                    byte[] expected = expectedCertDigest(context);
+                    byte[] expected = sessionCertDigest;
+                    if (expected == null) expected = expectedCertDigest(context);
                     byte[] actual = sha256(chain[0].getEncoded());
                     ready = expected != null && MessageDigest.isEqual(expected, actual);
                 }
@@ -133,7 +183,7 @@ public final class CoreReadyProbe {
      * Core 2.42.0+ may generate an ephemeral self-signed CN=localhost cert per boot.
      * Verify CN=localhost and an HTTP/1.x or HTTP/2 response prefix before pinning for this boot.
      */
-    private static boolean probeAndCaptureSessionCert(int port) {
+    static boolean probeAndCaptureSessionCert(int port) {
         try {
             TrustManager[] inspectTrust = new TrustManager[]{
                     new X509TrustManager() {
@@ -170,6 +220,8 @@ public final class CoreReadyProbe {
                     if (!subject.matches(".*(?:^|,\\s*)cn=localhost(?:\\s*,|$).*")) {
                         return false;
                     }
+                    leaf.checkValidity();
+                    leaf.verify(leaf.getPublicKey());
                     OutputStream out = ssl.getOutputStream();
                     out.write(("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n")
                             .getBytes(StandardCharsets.US_ASCII));
@@ -183,14 +235,7 @@ public final class CoreReadyProbe {
                     if (!prefix.startsWith("HTTP/1.") && !prefix.startsWith("HTTP/2")) {
                         return false;
                     }
-                    byte[] actual = sha256(leaf.getEncoded());
-                    byte[] existing = sessionCertDigest;
-                    if (existing != null) {
-                        return MessageDigest.isEqual(existing, actual);
-                    }
-                    sessionCertDigest = actual;
-                    Log.i(TAG, "pinned ephemeral per-boot CN=localhost core certificate");
-                    return true;
+                    return capture(leaf);
                 }
             }
         } catch (Exception ignored) {
@@ -210,8 +255,8 @@ public final class CoreReadyProbe {
             }
             byte[] actual = sha256(x509.getEncoded());
             byte[] session = sessionCertDigest;
-            if (session != null && session.length > 0 && MessageDigest.isEqual(session, actual)) {
-                return true;
+            if (session != null) {
+                return MessageDigest.isEqual(session, actual);
             }
             byte[] expected = expectedCertDigest(context);
             if (expected == null || expected.length == 0) {
@@ -242,7 +287,7 @@ public final class CoreReadyProbe {
     }
 
     /**
-     * Configures {@code conn} to pin loopback HTTPS against {@code res/raw/agy_core_cert}
+     * Configures {@code conn} to pin loopback HTTPS against the active leaf (bundled PEM on older cores)
      * and accept only loopback hostnames ({@code 127.0.0.1} / {@code localhost}).
      */
     public static void configurePinnedLoopbackTls(Context context, HttpsURLConnection conn)
@@ -254,7 +299,7 @@ public final class CoreReadyProbe {
         conn.setHostnameVerifier(LOOPBACK_HOSTNAME_VERIFIER);
     }
 
-    private static SSLSocketFactory pinnedSocketFactory(Context context) throws Exception {
+    static SSLSocketFactory pinnedSocketFactory(Context context) throws Exception {
         SSLSocketFactory cached = pinnedLoopbackSocketFactory;
         if (cached != null) {
             return cached;
@@ -264,7 +309,7 @@ public final class CoreReadyProbe {
             if (cached != null) {
                 return cached;
             }
-            Certificate cert = loadBundledCert(context);
+            Certificate cert = sessionCert != null ? sessionCert : loadBundledCert(context);
             KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
             ks.load(null, null);
             ks.setCertificateEntry("agy_core_cert", cert);
