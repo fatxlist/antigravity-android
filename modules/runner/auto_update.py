@@ -25,9 +25,9 @@ PROJECT_ROOT = os.path.dirname(MODULES_DIR)
 sys.path.insert(0, os.path.join(MODULES_DIR, "patches"))
 import pipeline  # noqa: E402
 if __package__:
-    from .core_tls import require_bundled_cert
+    from .core_tls import require_ephemeral_tls
 else:
-    from core_tls import require_bundled_cert
+    from core_tls import require_ephemeral_tls
 
 DOWNLOAD_PAGE_URL = "https://antigravity.google/download"
 UPSTREAM_URL_RE = re.compile(
@@ -271,7 +271,7 @@ def cmd_apply(root: str, force: bool, summary_out: Optional[str]) -> int:
             with open(ext_bin, "wb") as out:
                 shutil.copyfileobj(src_f, out, 1048576)
 
-        require_bundled_cert(ext_bin, root)
+        require_ephemeral_tls(ext_bin)
         raw_sha = sha256_file(ext_bin)
         raw_size = os.path.getsize(ext_bin)
         with open(ext_bin, "rb") as f:

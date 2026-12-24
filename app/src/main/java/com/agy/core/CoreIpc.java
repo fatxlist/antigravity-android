@@ -528,7 +528,7 @@ public final class CoreIpc {
         return cmd != null && (cmd.contains("language_server") || cmd.contains("libloader"));
     }
 
-    private static String readSmallFile(File file, int maxBytes) {
+    static String readSmallFile(File file, int maxBytes) {
         if (file == null || !file.isFile()) {
             return null;
         }

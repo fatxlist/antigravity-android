@@ -15,18 +15,20 @@ import auto_update  # noqa: E402
 
 
 class TestAutoUpdate(unittest.TestCase):
-    def test_core_requires_exact_bundled_tls_certificate(self):
-        root = auto_update.PROJECT_ROOT
-        with open(os.path.join(root, "app/src/main/res/raw/agy_core_cert.pem"), "rb") as f:
-            pem = f.read().strip()
+    def test_core_requires_ephemeral_tls_and_bind_notification(self):
+        cert = b"ephemeral self-signed cert"
+        bind = b"Language server listening on fixed port at %d for HTTPS (gRPC)"
         with tempfile.NamedTemporaryFile() as binary:
-            binary.write(b"ELF ephemeral self-signed cert" + pem[:-40])
+            for data in (cert, bind, cert + bind[:-1]):
+                binary.seek(0)
+                binary.truncate()
+                binary.write(data)
+                binary.flush()
+                with self.assertRaisesRegex(RuntimeError, "loopback TLS"):
+                    auto_update.require_ephemeral_tls(binary.name)
+            binary.write(bind[-1:])
             binary.flush()
-            with self.assertRaisesRegex(RuntimeError, "loopback TLS"):
-                auto_update.require_bundled_cert(binary.name, root)
-            binary.write(pem[-40:] + b"\0")
-            binary.flush()
-            auto_update.require_bundled_cert(binary.name, root)
+            auto_update.require_ephemeral_tls(binary.name)
 
     def test_upstream_url_regex(self):
         html = (

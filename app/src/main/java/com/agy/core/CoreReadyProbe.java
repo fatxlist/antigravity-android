@@ -15,18 +15,13 @@ import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URL;
-import java.security.KeyStore;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
-import javax.net.ssl.SSLSocketFactory;
-import javax.net.ssl.TrustManagerFactory;
 
 /** One-shot HTTPS and certificate-pin probe of the embedded core origin. */
 public final class CoreReadyProbe {
@@ -35,9 +30,8 @@ public final class CoreReadyProbe {
     public static final long READY_TIMEOUT_MS = 60000;
     /** Re-probe gap while the core boots. */
     private static final long RETRY_SLEEP_MS = 25;
-    private static volatile byte[] expectedCertDigest;
-    private static volatile SSLSocketFactory pinnedLoopbackSocketFactory;
-    private static volatile X509Certificate cachedBundledCert;
+    private static volatile CoreTlsPin activePin;
+    private static volatile CoreTlsPin diskPin;
     private static final HostnameVerifier LOOPBACK_HOSTNAME_VERIFIER = new HostnameVerifier() {
         @Override
         public boolean verify(String hostname, SSLSession session) {
@@ -87,8 +81,8 @@ public final class CoreReadyProbe {
             if (responseCode >= 100 && responseCode <= 599) {
                 Certificate[] chain = connection.getServerCertificates();
                 if (chain.length > 0 && chain[0] instanceof X509Certificate) {
-                    byte[] expected = expectedCertDigest(context);
-                    byte[] actual = sha256(chain[0].getEncoded());
+                    byte[] expected = pin(context).digest;
+                    byte[] actual = CoreTlsPin.sha256(chain[0].getEncoded());
                     ready = expected != null && MessageDigest.isEqual(expected, actual);
                 }
             }
@@ -114,13 +108,13 @@ public final class CoreReadyProbe {
         return ready;
     }
 
-    /** Returns true iff the peer SslCertificate SHA-256 matches the bundled core certificate. */
+    /** Returns true iff the peer SslCertificate SHA-256 matches the current core certificate. */
     public static boolean matchesCert(Context context, SslCertificate cert) {
         if (context == null || cert == null) {
             return false;
         }
         try {
-            byte[] expected = expectedCertDigest(context);
+            byte[] expected = pin(context).digest;
             if (expected == null || expected.length == 0) {
                 return false;
             }
@@ -128,7 +122,7 @@ public final class CoreReadyProbe {
             if (x509 == null) {
                 return false;
             }
-            byte[] actual = sha256(x509.getEncoded());
+            byte[] actual = CoreTlsPin.sha256(x509.getEncoded());
             return MessageDigest.isEqual(expected, actual);
         } catch (Exception e) {
             Log.w(TAG, "certificate pin check failed: " + e.getMessage());
@@ -153,109 +147,33 @@ public final class CoreReadyProbe {
         return (parsed instanceof X509Certificate) ? (X509Certificate) parsed : null;
     }
 
-    /**
-     * Configures {@code conn} to pin loopback HTTPS against {@code res/raw/agy_core_cert}
-     * and accept only loopback hostnames ({@code 127.0.0.1} / {@code localhost}).
-     */
+    static void setActivePin(CoreTlsPin pin) {
+        activePin = pin;
+    }
+
+    // WebView and the service can run in separate Android processes.
+    private static CoreTlsPin pin(Context context) throws Exception {
+        CoreTlsPin current = activePin;
+        if (current != null) return current;
+        java.io.File state = new java.io.File(context.getFilesDir(), CoreProcessSupervisor.CORE_STATE_REL_PATH);
+        String raw = CoreIpc.readSmallFile(state, 32768);
+        if (raw == null) throw new IOException("Core TLS pin unavailable");
+        org.json.JSONObject json = new org.json.JSONObject(raw);
+        if (!json.getBoolean("ready")) throw new IOException("Core not ready");
+        byte[] digest = android.util.Base64.decode(json.getString("tls_sha256"), android.util.Base64.NO_WRAP);
+        current = diskPin;
+        if (current == null || !MessageDigest.isEqual(current.digest, digest)) {
+            current = new CoreTlsPin(digest);
+            diskPin = current;
+        }
+        return current;
+    }
+
     public static void configurePinnedLoopbackTls(Context context, HttpsURLConnection conn)
             throws Exception {
-        if (context == null || conn == null) {
-            throw new IllegalArgumentException("context and connection are required for loopback TLS pinning");
-        }
-        conn.setSSLSocketFactory(pinnedSocketFactory(context));
+        String host = conn.getURL().getHost();
+        if (!LOOPBACK_HOSTNAME_VERIFIER.verify(host, null)) throw new IOException("Expected loopback core");
+        conn.setSSLSocketFactory(pin(context).factory);
         conn.setHostnameVerifier(LOOPBACK_HOSTNAME_VERIFIER);
-    }
-
-    private static SSLSocketFactory pinnedSocketFactory(Context context) throws Exception {
-        SSLSocketFactory cached = pinnedLoopbackSocketFactory;
-        if (cached != null) {
-            return cached;
-        }
-        synchronized (CoreReadyProbe.class) {
-            cached = pinnedLoopbackSocketFactory;
-            if (cached != null) {
-                return cached;
-            }
-            Certificate cert = loadBundledCert(context);
-            KeyStore ks = KeyStore.getInstance(KeyStore.getDefaultType());
-            ks.load(null, null);
-            ks.setCertificateEntry("agy_core_cert", cert);
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(
-                    TrustManagerFactory.getDefaultAlgorithm());
-            tmf.init(ks);
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, tmf.getTrustManagers(), new SecureRandom());
-            cached = sslContext.getSocketFactory();
-            pinnedLoopbackSocketFactory = cached;
-            return cached;
-        }
-    }
-
-    /** Pre-warms pinned SSLContext and cert digest off-thread while the core boots. */
-    public static void prewarmAsync(final Context context) {
-        if (context == null || (pinnedLoopbackSocketFactory != null && expectedCertDigest != null)) {
-            return;
-        }
-        final Context appCtx = context.getApplicationContext();
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    pinnedSocketFactory(appCtx);
-                    expectedCertDigest(appCtx);
-                } catch (Throwable ignored) {
-                }
-            }
-        }, "AgyTlsPrewarm");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private static X509Certificate loadBundledCert(Context context) throws Exception {
-        X509Certificate cached = cachedBundledCert;
-        if (cached != null) {
-            return cached;
-        }
-        int resourceId = context.getResources().getIdentifier(
-                "agy_core_cert", "raw", context.getPackageName());
-        if (resourceId == 0) {
-            Log.e(TAG, "bundled core certificate resource is missing");
-            throw new IOException("bundled core certificate resource is missing");
-        }
-        try (InputStream input = context.getResources().openRawResource(resourceId)) {
-            Certificate certificate = CertificateFactory.getInstance("X.509")
-                    .generateCertificate(input);
-            if (!(certificate instanceof X509Certificate)) {
-                throw new IOException("bundled core certificate is not X.509");
-            }
-            X509Certificate x509 = (X509Certificate) certificate;
-            cachedBundledCert = x509;
-            return x509;
-        }
-    }
-
-    private static byte[] expectedCertDigest(Context context) throws Exception {
-        byte[] cached = expectedCertDigest;
-        if (cached != null) {
-            return cached;
-        }
-        synchronized (CoreReadyProbe.class) {
-            cached = expectedCertDigest;
-            if (cached != null) {
-                return cached;
-            }
-            try {
-                X509Certificate certificate = loadBundledCert(context);
-                cached = sha256(certificate.getEncoded());
-                expectedCertDigest = cached;
-                return cached;
-            } catch (IOException missing) {
-                return null;
-            }
-        }
-    }
-
-    private static byte[] sha256(byte[] input) throws Exception {
-        return MessageDigest.getInstance("SHA-256").digest(input);
     }
 }

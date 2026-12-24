@@ -19,7 +19,7 @@ if MODULES_DIR not in sys.path:
 sys.path.insert(0, os.path.join(MODULES_DIR, "core", "manifest"))
 import manifest_verifier  # noqa: E402
 from runner import prepare_runtime  # noqa: E402
-from runner.core_tls import require_bundled_cert  # noqa: E402
+from runner.core_tls import require_ephemeral_tls  # noqa: E402
 
 
 _PLUGINS_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "README.md", ".DS_Store")
@@ -192,7 +192,7 @@ def stage_assets(staging_dir, fast_build=False):
             ok = prepare_runtime.prepare(dest_runtime_dir=runtime_dst, native_agy_bin=native_agy)
             if not ok:
                 raise RuntimeError("Failed to prepare and stage runtime assets!")
-        require_bundled_cert(os.path.join(runtime_dst, "bin", "liblanguage_server.so"), PROJECT_ROOT)
+        require_ephemeral_tls(os.path.join(runtime_dst, "bin", "liblanguage_server.so"))
 
     def _stage_web():
         web_src = os.path.join(PROJECT_ROOT, "web")
