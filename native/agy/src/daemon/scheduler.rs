@@ -301,7 +301,7 @@ fn check_conversation_turns(paths: &DaemonPaths, st: &mut WatcherState, now: f64
             .collect();
         for (dir, wd) in stale {
             if wd >= 0 {
-                unsafe { libc::inotify_rm_watch(inotify_fd, wd as u32) };
+                unsafe { libc::inotify_rm_watch(inotify_fd, wd as _) };
             }
             st.watched_wds.remove(&dir);
             st.watched_dirs.remove(&dir);

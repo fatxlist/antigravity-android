@@ -13,7 +13,7 @@
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
   [![Release](https://img.shields.io/badge/Версия-2.10.6-blueviolet?style=flat-square)](https://github.com/fatxlist/antigravity-android/releases)
-  [![Core](https://img.shields.io/badge/Ядро-v2.41.0-0A7EA4?style=flat-square)](modules/core)
+  [![Core](https://img.shields.io/badge/Ядро-v2.43.1-0A7EA4?style=flat-square)](modules/core)
   [![Build](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml)
   [![License](https://img.shields.io/badge/Лицензия-Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -101,7 +101,7 @@ flowchart LR
 | Область | Что сделано |
 | :--- | :--- |
 | **Локальный шлюз** | Для каждой установки создаётся 256-битный токен в `files/logs/gateway.token` (`0600`). Он сравнивается за константное время в каждом вызове `/gateway/*`. |
-| **TLS на loopback** | Колбэки подтверждений и ConnectRPC привязаны к встроенному сертификату ядра и принимают только `127.0.0.1` и `localhost`. |
+| **TLS на loopback** | Колбэки подтверждений и ConnectRPC привязаны к сертификату текущего процесса ядра и принимают только `127.0.0.1` и `localhost`. |
 | **Доступ к файлам** | `AppFileProvider` при ошибке закрывает доступ и блокирует `.gemini`, `gateway.token`, `core.state.json`, `approvals.json`, `shared_prefs` и `databases`. |
 | **Лимиты процессов** | `RishExecutor` ограничен таймаутом 60 с и буфером вывода 256 КБ. `agy-upgrade` защищён от shell- и Python-инъекций. |
 | **Идентичность установки** | `OnboardingSeeder` создаёт уникальный UUID для каждой установки. |

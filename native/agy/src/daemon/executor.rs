@@ -13,7 +13,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub static DAEMONIZED: AtomicBool = AtomicBool::new(false);
 static GW_CLIENT: OnceLock<Mutex<GatewayClient>> = OnceLock::new();
-static LOOPBACK_RPC_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 pub fn gateway_post_command(home: &Path, command: &str, payload: &Value, timeout_secs: f64) -> Value {
     let lock = GW_CLIENT.get_or_init(|| Mutex::new(GatewayClient::new(home.to_path_buf())));
@@ -254,11 +253,11 @@ pub fn wake_antigravity_app(paths: &DaemonPaths) {
     }
 }
 
-fn load_core_state(paths: &DaemonPaths) -> Option<(String, String)> {
+fn load_core_state(paths: &DaemonPaths) -> Option<(String, String, [u8; 32])> {
     let state_path = paths.ph.home.join("logs").join("core.state.json");
     let raw = fs::read_to_string(&state_path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
-    if val.get("ready").and_then(Value::as_bool) == Some(false) {
+    if val.get("ready").and_then(Value::as_bool) != Some(true) {
         return None;
     }
     let mut base_url = val
@@ -281,33 +280,16 @@ fn load_core_state(paths: &DaemonPaths) -> Option<(String, String)> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    Some((base_url, csrf))
-}
-
-const CORE_CERT_PEM: &str = include_str!("../../../../app/src/main/res/raw/agy_core_cert.pem");
-static PINNED_CORE_CERT_SHA256: OnceLock<[u8; 32]> = OnceLock::new();
-
-fn decode_pem_cert_der(pem: &str) -> Vec<u8> {
-    let b64: String = pem
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
-        .collect();
-    crate::base64::decode_lossy(&b64)
-}
-
-fn pinned_core_cert_sha256() -> &'static [u8; 32] {
-    PINNED_CORE_CERT_SHA256.get_or_init(|| {
-        let der = decode_pem_cert_der(CORE_CERT_PEM);
-        let d = ring::digest::digest(&ring::digest::SHA256, &der);
-        let mut out = [0u8; 32];
-        out.copy_from_slice(d.as_ref());
-        out
-    })
+    let encoded = val.get("tls_sha256")?.as_str()?;
+    let pin: [u8; 32] = crate::base64::decode_lossy(encoded).try_into().ok()?;
+    if crate::base64::encode(&pin) != encoded {
+        return None;
+    }
+    Some((base_url, csrf, pin))
 }
 
 #[derive(Debug)]
-struct LoopbackCertVerifier;
+struct LoopbackCertVerifier([u8; 32]);
 
 impl rustls::client::danger::ServerCertVerifier for LoopbackCertVerifier {
     fn verify_server_cert(
@@ -332,7 +314,7 @@ impl rustls::client::danger::ServerCertVerifier for LoopbackCertVerifier {
             ));
         }
         let actual = ring::digest::digest(&ring::digest::SHA256, end_entity.as_ref());
-        if crate::gateway::constant_time_eq(actual.as_ref(), pinned_core_cert_sha256()) {
+        if crate::gateway::constant_time_eq(actual.as_ref(), &self.0) {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(
@@ -391,31 +373,30 @@ fn is_loopback_base_url(base_url: &str) -> bool {
     host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") || host == "::1"
 }
 
-fn loopback_rpc_agent() -> &'static ureq::Agent {
-    LOOPBACK_RPC_AGENT.get_or_init(|| {
-        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("default TLS protocol versions")
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(LoopbackCertVerifier))
-        .with_no_client_auth();
-        ureq::AgentBuilder::new()
-            .tls_config(Arc::new(cfg))
-            .max_idle_connections(2)
-            .max_idle_connections_per_host(2)
-            .build()
-    })
+fn loopback_rpc_agent(pin: [u8; 32]) -> ureq::Agent {
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("default TLS protocol versions")
+    .dangerous()
+    .with_custom_certificate_verifier(Arc::new(LoopbackCertVerifier(pin)))
+    .with_no_client_auth();
+    ureq::AgentBuilder::new()
+        .tls_config(Arc::new(cfg))
+        .max_idle_connections(2)
+        .max_idle_connections_per_host(2)
+        .redirects(0)
+        .build()
 }
 
-fn connect_rpc_call(_paths: &DaemonPaths, base_url: &str, method: &str, payload: &Value, csrf: &str, timeout_sec: u64) -> Result<Value, String> {
-    if !is_loopback_base_url(base_url) {
+fn connect_rpc_call(agent: &ureq::Agent, base_url: &str, method: &str, payload: &Value, csrf: &str, timeout_sec: u64) -> Result<Value, String> {
+    if !base_url.starts_with("https://") || !is_loopback_base_url(base_url) {
         return Err(format!("ConnectRPC {method} refused non-loopback base_url: {base_url}"));
     }
     let url = format!("{}/{}/{}", base_url.trim_end_matches('/'), LANGUAGE_SERVER_SERVICE, method);
     let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-    let mut req = loopback_rpc_agent()
+    let mut req = agent
         .post(&url)
         .timeout(Duration::from_secs(timeout_sec.max(1)))
         .set("Content-Type", "application/json")
@@ -434,8 +415,9 @@ fn connect_rpc_call(_paths: &DaemonPaths, base_url: &str, method: &str, payload:
 }
 
 pub fn execute_ai_prompt(paths: &DaemonPaths, prompt: &str, project: &str, convo_id: &str, timeout_sec: u64) -> Result<String, String> {
-    let (base_url, csrf) = load_core_state(paths)
+    let (base_url, csrf, pin) = load_core_state(paths)
         .ok_or_else(|| "core server unavailable (core.state.json missing or not ready)".to_string())?;
+    let agent = loopback_rpc_agent(pin);
     let rpc_timeout = timeout_sec.clamp(5, 120);
     let mut cascade_id = convo_id.trim().to_string();
     if cascade_id.is_empty() {
@@ -448,7 +430,7 @@ pub fn execute_ai_prompt(paths: &DaemonPaths, prompt: &str, project: &str, convo
             };
             start_payload["workspaceUris"] = json!([uri]);
         }
-        let start_resp = connect_rpc_call(paths, &base_url, "StartCascade", &start_payload, &csrf, rpc_timeout)?;
+        let start_resp = connect_rpc_call(&agent, &base_url, "StartCascade", &start_payload, &csrf, rpc_timeout)?;
         cascade_id = start_resp
             .get("cascadeId")
             .or_else(|| start_resp.get("cascade_id"))
@@ -464,7 +446,7 @@ pub fn execute_ai_prompt(paths: &DaemonPaths, prompt: &str, project: &str, convo
         "cascadeId": cascade_id,
         "items": [{ "text": prompt }],
     });
-    connect_rpc_call(paths, &base_url, "SendUserCascadeMessage", &send_payload, &csrf, rpc_timeout)?;
+    connect_rpc_call(&agent, &base_url, "SendUserCascadeMessage", &send_payload, &csrf, rpc_timeout)?;
     Ok(cascade_id)
 }
 
@@ -718,8 +700,9 @@ mod tests {
 
     #[test]
     fn loopback_cert_verifier_allows_loopback_and_rejects_remote() {
-        let verifier = LoopbackCertVerifier;
-        let cert = CertificateDer::from(decode_pem_cert_der(CORE_CERT_PEM));
+        let cert = CertificateDer::from(vec![7u8, 8, 9]);
+        let hash = ring::digest::digest(&ring::digest::SHA256, cert.as_ref());
+        let verifier = LoopbackCertVerifier(hash.as_ref().try_into().unwrap());
         assert!(!cert.as_ref().is_empty());
         let wrong_cert = CertificateDer::from(vec![1u8, 2, 3, 4]);
         let now = UnixTime::now();

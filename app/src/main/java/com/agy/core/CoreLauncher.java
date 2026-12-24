@@ -144,7 +144,6 @@ public final class CoreLauncher {
         pb.redirectErrorStream(true);
         runtime.applyEnvironment(pb);
         Process proc = pb.start();
-        CoreReadyProbe.prewarmAsync(runtime.appContext());
         return proc;
     }
 }

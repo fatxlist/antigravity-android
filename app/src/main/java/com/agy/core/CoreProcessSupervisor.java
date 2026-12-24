@@ -146,11 +146,12 @@ public final class CoreProcessSupervisor {
                 }
 
                 final CoreLogWriter.RotatingWriter streamWriter = log;
-                Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
+                java.util.concurrent.atomic.AtomicBoolean bound = new java.util.concurrent.atomic.AtomicBoolean();
+                Thread streamer = new Thread(() -> streamLog(proc, streamWriter, bound), "CoreStreamThread");
                 streamer.setDaemon(true);
                 streamer.start();
 
-                if (!waitForReady(proc, log)) {
+                if (!waitForReady(proc, log, bound)) {
                     clearCoreStateFile(appContext.getFilesDir());
                     if (stopping) {
                         break;
@@ -247,11 +248,13 @@ public final class CoreProcessSupervisor {
         }
     }
 
-    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log) {
+    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log,
+            java.util.concurrent.atomic.AtomicBoolean bound) {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
         int port = CoreRuntimeState.httpsPort;
         long retrySleepMs = 25L;
+        CoreTlsPin pin = null;
         while (System.currentTimeMillis() - start < CoreReadyProbe.READY_TIMEOUT_MS) {
             if (stopping) {
                 return false;
@@ -266,7 +269,16 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.notifyStateChanged();
                 return false;
             }
-            if (CoreReadyProbe.probeOnce(appContext, port)) {
+            if (bound.get() && pin == null) {
+                try {
+                    pin = CoreTlsPin.discover(proc, port);
+                    CoreReadyProbe.setActivePin(pin);
+                } catch (Exception e) {
+                    // The listener may be bound before the TLS server starts.
+                    ProcessUtils.sleep(100);
+                }
+            }
+            if (pin != null && CoreReadyProbe.probeOnce(appContext, port) && ProcessUtils.isAlive(proc)) {
                 long readyAt = System.currentTimeMillis();
                 long pid = extractPid(proc);
                 CoreRuntimeState.corePid = pid > 0L ? (int) pid : -1;
@@ -274,9 +286,9 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.lastError = null;
                 CoreRuntimeState.restarting = false;
                 CoreRuntimeState.readyGeneration++;
-                CoreRuntimeState.notifyStateChanged();
                 writeCoreStateFile(appContext.getFilesDir(), port, csrf,
-                        SystemGatewayServer.getActivePort(), pid, readyAt);
+                        SystemGatewayServer.getActivePort(), pid, readyAt, pin.digest);
+                CoreRuntimeState.notifyStateChanged();
                 String readyStatus = "core ready on 127.0.0.1:" + port;
                 Log.i(TAG, readyStatus);
                 CoreLogWriter.writeLine(log, readyStatus);
@@ -320,11 +332,13 @@ public final class CoreProcessSupervisor {
         return body.contains("ERROR");
     }
 
-    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log) {
+    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log,
+            java.util.concurrent.atomic.AtomicBoolean bound) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (CoreTlsPin.announced(line, CoreRuntimeState.httpsPort)) bound.set(true);
                 String safeLine = SensitiveDataRedactor.redactLine(line);
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG, safeLine);
@@ -346,7 +360,7 @@ public final class CoreProcessSupervisor {
 
     /** Atomically writes {@code files/logs/core.state.json} with strict 0600 permissions. */
     static void writeCoreStateFile(File filesDir, int httpsPort, String csrfToken,
-                                   int gatewayPort, long pid, long readyAtMs) {
+                                   int gatewayPort, long pid, long readyAtMs, byte[] digest) {
         if (filesDir == null) {
             return;
         }
@@ -359,6 +373,7 @@ public final class CoreProcessSupervisor {
         JSONObject state = new JSONObject();
         try {
             state.put("ready", true);
+            state.put("tls_sha256", android.util.Base64.encodeToString(digest, android.util.Base64.NO_WRAP));
             state.put("https_port", httpsPort);
             state.put("csrf_token", csrfToken != null ? csrfToken : "");
             state.put("base_url", "https://127.0.0.1:" + httpsPort);
@@ -384,6 +399,7 @@ public final class CoreProcessSupervisor {
 
     /** Removes {@code files/logs/core.state.json} when the core is stopped or crashed. */
     public static void clearCoreStateFile(File filesDir) {
+        CoreReadyProbe.setActivePin(null);
         if (filesDir == null) {
             return;
         }

@@ -19,7 +19,7 @@ import assemble
 import manifest_verifier
 import pipeline
 
-TARGET_SHA = "8cf295ee4692525b74b668aeee15e0201dc35a49e36f391f97fd7af8fd59231f"
+TARGET_SHA = "825bfdc95709e0b70ad073002e7c69e63aae12a43b8d2a5fd56905af816fe77e"
 DEFAULT_DEST = "/data/user/0/com.agy/files/standalone_runtime"
 
 def _can_reuse_existing(dest_runtime_dir: str, core_dir: str, target_sha: str, native_agy_bin: str) -> bool:

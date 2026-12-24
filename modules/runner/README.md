@@ -297,3 +297,24 @@ bash modules/runner/stop_core.sh /data/user/0/com.agy.dev/files/standalone_runti
 
 ## Verification
 - Run: `bash modules/runner/test_e2e.sh`
+
+### Проверка TLS после обновления ядра
+
+Для ядра 2.43.1 оставлен веб-интерфейс 2.41.0. В комплектном интерфейсе 2.43.1 пока не совпадают сигнатуры Android-патчей настроек, переключения аккаунтов и Desktop Mode.
+
+На Linux с JDK и QEMU можно проверить два запуска пропатченного ARM64-ядра. Укажите в `PATCHED_CORE` абсолютный путь к исполняемому файлу после применения патчей. Выполните из корня проекта в Bash со свободным портом 45159.
+
+```bash
+work=$(mktemp -d)
+cp -r modules/core/glibc "$work/lib"
+chmod +x "$work/lib/ld-linux-aarch64.so.1"
+javac -d "$work" app/src/main/java/com/agy/{core/CoreTlsPin,util/ProcessUtils,util/StreamDrain}.java modules/runner/CoreTlsSmoke.java
+HOME="$work" timeout 210 java -cp "$work" com.agy.core.CoreTlsSmoke \
+  qemu-aarch64 "$work/lib/ld-linux-aarch64.so.1" --library-path "$work/lib" \
+  "${PATCHED_CORE:?}" --standalone --disable_telemetry --override_ide_name antigravity \
+  --subclient_type hub --override_ide_version 2.43.1 --override_user_agent_name antigravity \
+  --https_server_port 45159 --csrf_token test-token --app_data_dir antigravity-app-standalone \
+  --web_bundle_path "$PWD/web"
+```
+
+Тест ждёт сообщения дочернего процесса об открытии HTTPS-порта и проверяет соединение с закреплённым сертификатом. После перезапуска соединение с отпечатком предыдущего запуска должно завершиться ошибкой TLS.

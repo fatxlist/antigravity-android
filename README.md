@@ -13,7 +13,7 @@
   [![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://android.com)
   [![Arch](https://img.shields.io/badge/ARM64-v8.0--A%2B-blue?style=flat-square)](https://arm.com)
   [![Release](https://img.shields.io/badge/App-v2.10.6-blueviolet?style=flat-square)](https://github.com/fatxlist/antigravity-android/releases)
-  [![Core](https://img.shields.io/badge/Core-v2.41.0-0A7EA4?style=flat-square)](modules/core)
+  [![Core](https://img.shields.io/badge/Core-v2.43.1-0A7EA4?style=flat-square)](modules/core)
   [![Build](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/fatxlist/antigravity-android/actions/workflows/build-and-release.yml)
   [![License](https://img.shields.io/badge/License-Apache_2.0-orange?style=flat-square)](LICENSE)
 
@@ -101,7 +101,7 @@ At build time, `modules/patches` applies signature-based binary patches to the u
 | Area | Measure |
 | :--- | :--- |
 | **Local gateway** | Per-install 256-bit token in `files/logs/gateway.token` (`0600`), compared in constant time on every `/gateway/*` call. |
-| **Loopback TLS** | Approval callbacks and ConnectRPC pin the bundled core certificate and accept only `127.0.0.1` / `localhost`. |
+| **Loopback TLS** | Approval callbacks and ConnectRPC pin the certificate of the current core process and accept only `127.0.0.1` / `localhost`. |
 | **File sharing** | `AppFileProvider` fails closed and blocks `.gemini`, `gateway.token`, `core.state.json`, `approvals.json`, `shared_prefs` and `databases`. |
 | **Process limits** | `RishExecutor` enforces a 60 s timeout and a 256 KB output cap. `agy-upgrade` is protected against shell and Python injection. |
 | **Install identity** | `OnboardingSeeder` generates a unique UUID per install. |
