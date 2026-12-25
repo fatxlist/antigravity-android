@@ -181,6 +181,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+            <intent-filter android:label="@string/process_text_label">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <receiver
@@ -248,6 +253,28 @@
             android:process=":core"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <service
+            android:name="com.agy.ui.tiles.NewRunTileService"
+            android:label="@string/tile_new_run_label"
+            android:icon="@drawable/ic_qs_new_run"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.agy.ui.tiles.VoiceRunTileService"
+            android:label="@string/tile_voice_run_label"
+            android:icon="@drawable/ic_qs_voice_run"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name="com.agy.accessibility.AgyAccessibilityService"

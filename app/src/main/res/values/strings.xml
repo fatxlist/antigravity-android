@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_service_description">Allows Antigravity Phone Agent to inspect UI elements and perform automated touch actions on your behalf.</string>
+    <string name="process_text_label">Ask Antigravity</string>
+    <string name="tile_new_run_label">New chat</string>
+    <string name="tile_voice_run_label">Voice chat</string>
 </resources>

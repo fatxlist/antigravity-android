@@ -3209,3 +3209,47 @@ function createMockDom() {
 
   console.log('test android_settings & custom_provider: OK');
 }
+
+// Launch action contract (Quick Settings tiles: new_run / voice_run)
+{
+  const env = createMockDom();
+  let newConvClicked = 0;
+  let dictationStarted = 0;
+  const newBtn = env.document.createElement('button');
+  newBtn.setAttribute('data-testid', 'new-conversation-button');
+  newBtn.click = () => { newConvClicked += 1; };
+  env.document.body.appendChild(newBtn);
+
+  const composer = env.document.createElement('textarea');
+  composer.setAttribute('placeholder', 'Ask anything');
+  env.document.body.appendChild(composer);
+
+  env.windowObj.Android = {
+    startVoiceDictation() { dictationStarted += 1; return true; },
+    stopVoiceDictation() { return true; },
+    isVoiceDictating() { return false; }
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'mobile_bridge.js'), 'utf8'), env.windowObj);
+  assert.equal(typeof env.windowObj.__agLaunchAction, 'function', '__agLaunchAction must be exposed');
+  assert.equal(typeof env.windowObj.__agMobileBridge.launchAction, 'function', '__agMobileBridge.launchAction must be exposed');
+
+  const invalidRes = env.windowObj.__agLaunchAction('bogus');
+  assert.equal(invalidRes.ok, false, 'invalid launch action must be rejected');
+  assert.equal(newConvClicked, 0);
+
+  const newRunRes = env.windowObj.__agLaunchAction('new_run');
+  assert.equal(newRunRes.ok, true);
+  assert.equal(newRunRes.action, 'new_run');
+  assert.equal(newConvClicked, 1, 'new_run must click new conversation button');
+  assert.equal(env.document.activeElement, composer, 'new_run must focus composer');
+  assert.equal(dictationStarted, 0, 'new_run must not start voice dictation');
+
+  const voiceRunRes = env.windowObj.__agLaunchAction('voice_run');
+  assert.equal(voiceRunRes.ok, true);
+  assert.equal(voiceRunRes.action, 'voice_run');
+  assert.equal(newConvClicked, 2, 'voice_run must click new conversation button');
+  assert.equal(dictationStarted, 1, 'voice_run must start native voice dictation');
+
+  console.log('test launch_action: OK');
+}

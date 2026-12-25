@@ -26,6 +26,7 @@ public final class WebBridgeDispatcher {
 
     private final WebViewProvider webViewProvider;
     private String pendingCascadeId;
+    private String pendingLaunchAction;
     private final List<String> pendingSharedPayloads = new ArrayList<>();
 
     public WebBridgeDispatcher(WebViewProvider webViewProvider) {
@@ -73,6 +74,41 @@ public final class WebBridgeDispatcher {
         wv.evaluateJavascript(js, null);
     }
 
+    public void handleLaunchActionIntent(Intent intent, boolean uiReady) {
+        if (intent == null) {
+            return;
+        }
+        String raw = intent.getStringExtra(HostActivityResolver.EXTRA_LAUNCH_ACTION);
+        if (raw == null || raw.isEmpty()) {
+            return;
+        }
+        intent.removeExtra(HostActivityResolver.EXTRA_LAUNCH_ACTION);
+        String cleanAction = HostActivityResolver.sanitizeLaunchAction(raw);
+        if (cleanAction == null) {
+            return;
+        }
+        pendingLaunchAction = cleanAction;
+        if (uiReady) {
+            flushPendingLaunchAction();
+        }
+    }
+
+    public void flushPendingLaunchAction() {
+        if (pendingLaunchAction == null || pendingLaunchAction.isEmpty()) {
+            return;
+        }
+        WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        String action = pendingLaunchAction;
+        pendingLaunchAction = null;
+        String js = "(function(act){if(typeof window.__agLaunchAction==='function'){"
+                + "window.__agLaunchAction(act);"
+                + "}else{window.__AG_PENDING_LAUNCH_ACTION__=act;}})(" + quoteJsString(action) + ");";
+        wv.evaluateJavascript(js, null);
+    }
+
     public void handleSharedIntent(Intent intent, String extraKey, boolean uiReady) {
         if (intent == null) {
             return;
@@ -108,6 +144,7 @@ public final class WebBridgeDispatcher {
             flushPendingSharedPayloads();
         }
         flushPendingCascadeId();
+        flushPendingLaunchAction();
     }
 
     private void deliverSharedPayloadToJs(WebView webView, String payloadJson) {

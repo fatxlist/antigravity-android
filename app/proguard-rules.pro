@@ -14,6 +14,7 @@
 -keep public class * extends android.content.ContentProvider
 -keep public class * extends android.accessibilityservice.AccessibilityService
 -keep public class * extends android.service.notification.NotificationListenerService
+-keep public class * extends android.service.quicksettings.TileService
 -keep public class * extends android.view.View {
     public <init>(android.content.Context);
     public <init>(android.content.Context, android.util.AttributeSet);

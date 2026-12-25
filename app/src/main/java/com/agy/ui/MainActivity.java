@@ -549,6 +549,7 @@ public class MainActivity extends Activity
 
         handleSharedIntent(getIntent());
         handleNotificationIntent(getIntent());
+        handleLaunchActionIntent(getIntent());
 
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         backInvokedHandle = PredictiveBackHelper.register(this, new Runnable() {
@@ -868,6 +869,7 @@ public class MainActivity extends Activity
         if (bridgeDispatcher != null) {
             bridgeDispatcher.flushPendingSharedPayloads();
             bridgeDispatcher.flushPendingCascadeId();
+            bridgeDispatcher.flushPendingLaunchAction();
         }
         if (insetsCoordinator != null) {
             insetsCoordinator.pushToJs(this, true);
@@ -947,6 +949,12 @@ public class MainActivity extends Activity
     private void handleNotificationIntent(Intent intent) {
         if (bridgeDispatcher != null) {
             bridgeDispatcher.handleNotificationIntent(intent, uiReady && !webViewPaused);
+        }
+    }
+
+    private void handleLaunchActionIntent(Intent intent) {
+        if (bridgeDispatcher != null) {
+            bridgeDispatcher.handleLaunchActionIntent(intent, uiReady && !webViewPaused);
         }
     }
 
@@ -1118,6 +1126,7 @@ public class MainActivity extends Activity
         setIntent(intent);
         handleSharedIntent(intent);
         handleNotificationIntent(intent);
+        handleLaunchActionIntent(intent);
     }
 
     @Override
@@ -1239,6 +1248,7 @@ public class MainActivity extends Activity
         if (uiReady && bridgeDispatcher != null) {
             bridgeDispatcher.flushPendingSharedPayloads();
             bridgeDispatcher.flushPendingCascadeId();
+            bridgeDispatcher.flushPendingLaunchAction();
         }
         logStartup("onResume wasPaused=" + wasPaused);
         refreshTheme();

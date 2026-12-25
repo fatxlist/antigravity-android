@@ -62,6 +62,7 @@ final class UiAndGatewayTests {
         testTier1ForkPortAdditions();
         testResourceOptimizations();
         testGatewayNioHelpers();
+        testLaunchActionValidation();
     }
 
     private static void testGatewayAuth() {
@@ -769,5 +770,22 @@ final class UiAndGatewayTests {
             threw = true;
         }
         check("parseHeaders rejects >64 headers", threw);
+    }
+
+    private static void testLaunchActionValidation() {
+        checkEquals("sanitizeLaunchAction accepts new_run",
+                HostActivityResolver.ACTION_NEW_RUN,
+                HostActivityResolver.sanitizeLaunchAction("new_run"));
+        checkEquals("sanitizeLaunchAction accepts voice_run with whitespace",
+                HostActivityResolver.ACTION_VOICE_RUN,
+                HostActivityResolver.sanitizeLaunchAction("  voice_run  "));
+        check("sanitizeLaunchAction rejects null",
+                HostActivityResolver.sanitizeLaunchAction(null) == null);
+        check("sanitizeLaunchAction rejects empty",
+                HostActivityResolver.sanitizeLaunchAction("   ") == null);
+        check("sanitizeLaunchAction rejects unknown",
+                HostActivityResolver.sanitizeLaunchAction("delete_all") == null);
+        check("SharePayloadExtractor.isShareIntent handles null",
+                !com.agy.ui.extra.SharePayloadExtractor.isShareIntent(null));
     }
 }

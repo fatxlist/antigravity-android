@@ -83,3 +83,24 @@ html[data-ag-compact="1"] [data-testid="conversation-view"] [data-testid="subage
 html[data-ag-compact="1"] .surface-composer-card {
   padding: 2px;
 }
+
+/* E. Touch-friendly horizontal scroll for code, diff, and table blocks. */
+html[data-ag-compact="1"] pre,
+html[data-ag-compact="1"] table,
+html[data-ag-compact="1"] [data-testid*="diff"] {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* F. Tighter mobile composer vertical footprint above the soft keyboard. */
+@media (max-width: 600px) {
+  html[data-ag-compact="1"] .surface-composer-card {
+    padding: 2px 4px;
+  }
+  html[data-ag-compact="1"] [data-agent-composer-root] textarea,
+  html[data-ag-compact="1"] [data-agent-composer-root] [contenteditable="true"],
+  html[data-ag-compact="1"] [data-testid="agent-input-box"] textarea,
+  html[data-ag-compact="1"] [data-testid="agent-input-box"] [contenteditable="true"] {
+    max-height: 32vh;
+  }
+}
