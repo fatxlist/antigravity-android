@@ -30,21 +30,21 @@ import manifest_verifier
 
 def run_pipeline():
     print("=" * 60)
-    print("  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v2.42.0)")
+    print("  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v2.43.1)")
     print("=" * 60)
 
     # 1. Check specs
     print("\n[Step 1/5] Verifying Core Specs and Archive Hash...")
-    archive_path = os.path.join(CORE_DIR, "pristine", "language_server.tar.gz")
+    archive_path = os.path.join(CORE_DIR, "pristine", "language_server.tar.xz")
     assert os.path.isfile(archive_path), f"Missing archive: {archive_path}"
     
-    expected_archive_sha = "eb03d40e001ca465015abc4ed770fdd582dc3b3c9791a6dfb90c7154fe7e5c78"
+    expected_archive_sha = "6fa6515bcf2bc8e21a7499c67c66452278de2bfcdfe04b83c7912a7c15189e3d"
     checksum_checker.verify_checksum(archive_path, expected_archive_sha)
     print("  [OK] Pristine archive SHA-256 match confirmed.")
 
     # Detect archive format
     fmt = archive_detector.detect_type(archive_path)
-    assert fmt == "tar_gz", f"Unexpected archive format: {fmt}"
+    assert fmt in ("tar_gz", "tar_xz"), f"Unexpected archive format: {fmt}"
     print(f"  [OK] Archive format detected: {fmt}")
 
     # 2. Extract into isolated sandbox

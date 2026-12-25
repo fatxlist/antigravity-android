@@ -18,7 +18,7 @@ import checksum_checker
 class TestElfValidator(unittest.TestCase):
     def setUp(self):
         self.loader_path = os.path.join(MODULE_ROOT, "glibc", "ld-linux-aarch64.so.1")
-        self.archive_path = os.path.join(MODULE_ROOT, "pristine", "language_server.tar.gz")
+        self.archive_path = os.path.join(MODULE_ROOT, "pristine", "language_server.tar.xz")
 
     def test_01_valid_elf_loader(self):
         self.assertTrue(os.path.isfile(self.loader_path))
@@ -31,7 +31,7 @@ class TestElfValidator(unittest.TestCase):
             elf_header.validate_elf_header(self.archive_path)
 
     def test_03_checksum_verification(self):
-        expected_archive_sha = "eb03d40e001ca465015abc4ed770fdd582dc3b3c9791a6dfb90c7154fe7e5c78"
+        expected_archive_sha = "6fa6515bcf2bc8e21a7499c67c66452278de2bfcdfe04b83c7912a7c15189e3d"
         self.assertTrue(checksum_checker.verify_checksum(self.archive_path, expected_archive_sha))
 
 if __name__ == "__main__":

@@ -767,9 +767,22 @@ def _force_plugin_auth_redirect_mode(content):
         rf"{IDENT_RE}\({IDENT_RE}\.Web,\2\)\|\|{IDENT_RE}\({IDENT_RE}\.Extension\.Cider,\2\)"
         rf"\)\?2:1\}}"
     )
+    # Core 2.43.1+: preferredSignInMode is a runtime-gated feature object instead of a function.
+    obj_pattern = re.compile(
+        rf"var\s+({IDENT_RE})=\{{feature:1,applyAll:\[\{{runtimeGating:\{{host:\[{IDENT_RE}\.Extension\.VsCode\],customFlag:\"platform-web\"\}},feature:2\}}\],applyFirst:\[\{{runtimeGating:\{{host:\[{IDENT_RE}\.Web,{IDENT_RE}\.Extension\.Cider\]\}},feature:2\}}\]\}};"
+    )
+    obj_matches = _find_in_windows(content, ".Extension.Cider]},feature:2}]};", obj_pattern, 220, 60)
+    if len(obj_matches) == 1:
+        m = obj_matches[0]
+        patched = content[: m.start()] + f"var {m.group(1)}={{feature:1}};" + content[m.end() :]
+        print(f"[web-patch] Forced plugin OAuth redirect mode (obj={m.group(1)})")
+        return patched, True
+
     matches = _find_in_windows(content, '.Extension.Cider,', pattern, 160, 60)
     if not matches:
-        if _find_in_windows(content, '{return 1}', already_re, 60, 10):
+        if _find_in_windows(content, '{return 1}', already_re, 60, 10) or _find_in_windows(
+            content, "{feature:1};", re.compile(rf"var\s+{IDENT_RE}=\{{feature:1\}};"), 30, 10
+        ):
             print("[web-patch] Plugin auth sign-in mode already forced to redirect (1)")
         else:
             print(
@@ -824,6 +837,35 @@ def _inject_external_models(content):
             break
 
     if not m:
+        # Core 2.43.1+: models-quota moved to the Usage screen; inject into Models next to GUIDED_MODEL_SELECTION/orchestrator.
+        m2_re = re.compile(
+            rf'({IDENT_RE})\({IDENT_RE}\.GUIDED_MODEL_SELECTION\)&&({IDENT_RE})\.createElement\(({IDENT_RE}),\{{title:{IDENT_RE}\}},\2\.createElement\(({IDENT_RE}),null,\2\.createElement\("div",\{{id:{IDENT_RE}\.GUIDED_MODEL_SELECTION,[^}}]*\}},.*?\)\)\)\),\2\.createElement\(({IDENT_RE}),null\),'
+        )
+        idx = content.find("GUIDED_MODEL_SELECTION")
+        m2 = None
+        m2_offset = 0
+        while idx != -1:
+            ws = max(0, idx - 80)
+            cand = m2_re.search(content[ws : min(len(content), idx + 500)])
+            if cand:
+                m2 = cand
+                m2_offset = ws
+                break
+            idx = content.find("GUIDED_MODEL_SELECTION", idx + 22)
+        if m2:
+            react_id, section_comp, card_comp, orch_comp = (
+                m2.group(2), m2.group(3), m2.group(4), m2.group(5)
+            )
+            old_tail = f"{react_id}.createElement({orch_comp},null),"
+            new_tail = (
+                f"{old_tail}"
+                f"(globalThis.__agExternalModels?{react_id}.createElement(globalThis.__agExternalModels.Panel,"
+                f"{{React:{react_id},Section:{section_comp},Card:{card_comp}}}):null),"
+            )
+            pos = m2_offset + m2.start() + m2.group(0).rfind(old_tail)
+            patched = content[:pos] + new_tail + content[pos + len(old_tail) :]
+            print(f"[web-patch] Injected External Models panel into Settings -> Models (react={react_id}, section={section_comp}, card={card_comp})")
+            return patched, True
         print("[web-patch] WARNING: external models Settings -> Models anchor not matched; skipping.", file=sys.stderr)
         return content, False
 
@@ -1270,14 +1312,14 @@ def _optimize_pagination_and_scroll_anchor(content):
     )
     cq_re = re.compile(
         rf'(?P<z_block>var\s+(?P<z>{IDENT_RE})=\(0,{IDENT_RE}\.useCallback\)\(\(\)=>\{{var\s+(?P<zd>{IDENT_RE})=(?P<m>{IDENT_RE})\.current;'
-        rf'(?P=zd)&&\((?P=zd)\.style\.overflowAnchor=\s*(?P<p>{IDENT_RE})\.current&&!(?P<y>{IDENT_RE})\.current\?"none":"auto"\)\}},\[\]\))'
+        rf'(?P=zd)&&\((?P=zd)\.style\.overflowAnchor=\s*(?P<p>{IDENT_RE})\.current&&!(?P<y>{IDENT_RE})\.current\?"none":"auto"\)\}},\[(?:{IDENT_RE})?\]\))'
         rf'(?P<mid>.*?)'
         rf'(?P<eff>var\s+(?P<E>{IDENT_RE})=\(\)=>\{{var\s+(?P<H>{IDENT_RE})=(?P=m)\.current;if\((?P=H)\)\{{'
         rf'var\s+(?:{IDENT_RE}=(?P=H)\.clientHeight,(?P<I>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-{IDENT_RE}\),(?P<J>{IDENT_RE})={IDENT_RE}\((?P=H),(?P=I)\)|'
         rf'(?P<J2>{IDENT_RE})=(?P=H)\.scrollTop,(?P<I2>{IDENT_RE})=Math\.max\(0,(?P=H)\.scrollHeight-(?P=H)\.clientHeight\)),'
-        rf'(?P<L>{IDENT_RE})=(?:(?P=I)|(?P=I2))-(?:(?P=J)|(?P=J2))<=(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?:(?P=I)|(?P=I2))<(?P<r>{IDENT_RE})\.current&&(?:(?P=J)|(?P=J2))>=(?:(?P=I)|(?P=I2))-1,'
-        rf'(?P<N>{IDENT_RE})=(?:(?P=J)|(?P=J2))-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=\s*(?:(?P=I)|(?P=I2))-(?P=r)\.current;'
-        rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&\s*(?P=P)>0&&(?P=N)<=(?P=P)\+1(?:.*?);var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
+        rf'(?P<L>{IDENT_RE})=(?:(?P=I)|(?P=I2))-(?:(?P=J)|(?P=J2))<=\s*(?P<thr>{IDENT_RE}),(?P<M>{IDENT_RE})=(?:(?P=I)|(?P=I2))<(?P<r>{IDENT_RE})\.current&&(?:(?P=J)|(?P=J2))>=(?:(?P=I)|(?P=I2))-1,'
+        rf'(?P<N>{IDENT_RE})=(?:(?P=J)|(?P=J2))-(?P<q>{IDENT_RE})\.current,(?P<O>{IDENT_RE})=(?P<beb>{IDENT_RE})\((?P=H)\)(?:\|\|{IDENT_RE}\((?P=H)\))?(?:,{IDENT_RE}=!1;if\(.*?\)\{{.*?\}}|,)(?P<P>{IDENT_RE})=\s*(?:(?P=I)|(?P=I2))-(?P=r)\.current;'
+        rf'(?P=P)=(?P=O)\|\|(?P=N)>0&&\s*(?P=P)>0&&(?P=N)<=(?P=P)\+1(?:\|\|(?P=N)<0&&(?P=P)<0&&(?P=N)>=(?P=P)-1)?(?:.*?);var\s+(?P<Q>{IDENT_RE})=(?P=p)\.current;'
         rf'.*?(?P=N)<0&&!(?P=M)(?:&&![A-Za-z0-9_$]+)?&&!(?P=O)\?\((?P=p)\.current=!1,(?P<bq>{IDENT_RE})\.delete\((?P=H)\)\):(?P=N)>0&&\s*'
         rf'(?P=L)&&!(?P=y)\.current&&!(?P=P)&&\((?P=p)\.current=!0\);(?P=Q)!==(?P=p)\.current&&\((?P=z)\(\),(?P<w>{IDENT_RE})\.current\?\.\((?P=p)\.current\)\);'
         rf'(?:![A-Za-z0-9_$]+\|\|(?P=L)\|\|(?P=y)\.current\|\|\({IDENT_RE}\(!0\),(?:(?P=J)|(?P=J2))=(?:(?P=H)\.scrollTop|{IDENT_RE}\((?P=H),(?:(?P=I)|(?P=I2))\))\);)?'
@@ -2121,7 +2163,7 @@ def _optimize_markdown_slug_effect(content):
         rf'for\(let\s+({IDENT_RE})\s+of\s+\5\.querySelectorAll\("\[data-slug-base\]"\)\)\{{'
         rf'if\(\7\.closest\("\[data-markdown-root\]"\)\!==\5\)continue;'
         rf'var\s+({IDENT_RE})=\7\.getAttribute\("data-slug-base"\)\?\?"";'
-        rf'\8=`user-content-\$\{{({IDENT_RE})\(\6,\s*\8\)\}}`;\7\.id!==\8&&\(\7\.id=\8\)\}}\}}\}}(?:,\s*\[(?P<deps>[^\]]+)\])?\);'
+        rf'\8=`user-content-\$\{{({IDENT_RE})\(\6,\s*\8\)\}}`;\s*\7\.id!==\8&&\(\7\.id=\8\)\}}\}}\}}(?:,\s*\[(?P<deps>[^\]]+)\])?\);'
     )
     matches = _find_in_windows(content, "[data-slug-base]", pat, 180, 260)
     if len(matches) != 1:

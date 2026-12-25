@@ -157,17 +157,17 @@ def sync_web_assets(extracted_dir: str, web_dir: str) -> int:
     return copied
 
 
-def pack_pristine_archive(bin_path: str, dest_tar_gz: str) -> str:
-    """Create pristine language_server.tar.gz atomically and return its SHA-256."""
-    os.makedirs(os.path.dirname(dest_tar_gz), exist_ok=True)
-    tmp_tar = dest_tar_gz + ".tmp"
-    with tarfile.open(tmp_tar, "w:gz", compresslevel=6) as tf:
+def pack_pristine_archive(bin_path: str, dest_tar_xz: str) -> str:
+    """Create pristine language_server.tar.xz atomically and return its SHA-256."""
+    os.makedirs(os.path.dirname(dest_tar_xz), exist_ok=True)
+    tmp_tar = dest_tar_xz + ".tmp"
+    with tarfile.open(tmp_tar, "w:xz", preset=6) as tf:
         ti = tf.gettarinfo(bin_path, arcname="language_server")
         ti.mode = 0o755
         with open(bin_path, "rb") as f:
             tf.addfile(ti, f)
-    os.replace(tmp_tar, dest_tar_gz)
-    return sha256_file(dest_tar_gz)
+    os.replace(tmp_tar, dest_tar_xz)
+    return sha256_file(dest_tar_xz)
 
 
 def replace_regex_once(path: str, pattern: str, repl: str, flags: int = 0) -> None:
@@ -202,7 +202,7 @@ def update_metadata_files(
 
     checksums_path = os.path.join(root, "modules", "core", "spec", "checksums.json")
     checksums = {
-        "archive": {"filename": "language_server.tar.gz", "sha256": archive_sha},
+        "archive": {"filename": "language_server.tar.xz", "sha256": archive_sha},
         "binary": {"filename": "language_server", "sha256": raw_sha, "size": raw_size},
     }
     with open(checksums_path, "w", encoding="utf-8") as f:
@@ -290,7 +290,7 @@ def cmd_apply(root: str, force: bool, summary_out: Optional[str]) -> int:
             raise RuntimeError("Patch verification failed on upstream binary")
 
         final_sha = sha256_file(patched_bin)
-        archive_path = os.path.join(root, "modules", "core", "pristine", "language_server.tar.gz")
+        archive_path = os.path.join(root, "modules", "core", "pristine", "language_server.tar.xz")
         archive_sha = pack_pristine_archive(ext_bin, archive_path)
 
         update_metadata_files(root, up_ver, up_tag, archive_sha, raw_sha, raw_size, final_sha)
