@@ -2407,7 +2407,7 @@ def _inject_mobile_settings_search(content):
         r'(?:[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\.get\("settings"\)\?\.navHeading;)?'
         r'(?:var\s+)?\{sharedNavItems:([A-Za-z0-9_$]+),globalScreens:[A-Za-z0-9_$]+,workspaces:[A-Za-z0-9_$]+,showWorkspacesSection:[A-Za-z0-9_$]+\}=[A-Za-z0-9_$]+\(\),'
         r'(?:[A-Za-z0-9_$]+=\2\.filter\([^)]+\),[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\([^)]+\),)?'
-        r'([A-Za-z0-9_$]+)=\[\.\.\.[A-Za-z0-9_$]+[^\n;]+\][,;]',
+        r'([A-Za-z0-9_$]+)=(\[\.\.\.[A-Za-z0-9_$]+[^\n;]+\])[,;]',
         win,
     )
     m2 = re.search(
@@ -2421,7 +2421,13 @@ def _inject_mobile_settings_search(content):
         print("[web-patch] WARNING: mobile Settings component pattern not matched", file=sys.stderr)
         return content, False
 
-    xk_var, shared_var, screens_var = m1.groups()
+    xk_var, shared_var, screens_var, screens_expr = m1.groups()
+    # Core 2.43.1 reassigns `q = q.includes(...)` and `q = t === 0` before render,
+    # so spreading `...q` throws `TypeError: q is not iterable`.
+    if re.search(rf'\b{re.escape(screens_var)}=(?!\s*=)', win[m1.end():m2.start()]):
+        screens_spread = screens_expr
+    else:
+        screens_spread = screens_var
     xk_call = f"{xk_var}()" if f"{xk_var}().settings" in m1.group(0) else xk_var
     # Core 2.42.0 reassigns `d = d.get("settings")?.navHeading;` right after
     # `d = qk()`, so calling `d.get(...)` later crashes with TypeError.
@@ -2450,7 +2456,7 @@ def _inject_mobile_settings_search(content):
     search_ui = (
         f'{settings_hdr},'
         f'_agSs&&{react_id}.createElement({pec_fn},'
-        f'{{screens:[...({shared_var}.includes("Account")?["Account"]:[]),...{screens_var}],'
+        f'{{screens:[...({shared_var}.includes("Account")?["Account"]:[]),...{screens_spread}],'
         f'query:_agSq,onQueryChange:_agSetSq,mobile:!0}}),'
         f'!_agSb&&{react_id}.createElement({react_id}.Fragment,null,{rest_children})'
     )

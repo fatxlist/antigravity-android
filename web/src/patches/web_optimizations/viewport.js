@@ -31,11 +31,6 @@ function installViewport(global, doc) {
         '    padding-right: 6px !important;' +
         '  }' +
         '  [data-agent-composer-root] .flex { flex-wrap: wrap; gap: 4px; }' +
-        '}' +
-        '@media (max-width: 480px) {' +
-        '  [data-agent-composer-root] {' +
-        '    padding-bottom: max(4px, var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px)));' +
-        '  }' +
         '}';
       doc.head.appendChild(foldCss);
     }
