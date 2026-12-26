@@ -1133,6 +1133,12 @@ public class MainActivity extends Activity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         refreshTheme();
+        if (insetsCoordinator != null) {
+            insetsCoordinator.resetPushedKey();
+        }
+        if (rootLayout != null) {
+            rootLayout.requestApplyInsets();
+        }
         if (contentColumn != null) {
             contentColumn.requestApplyInsets();
         }

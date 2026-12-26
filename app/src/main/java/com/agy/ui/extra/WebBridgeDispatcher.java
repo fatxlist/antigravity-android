@@ -238,16 +238,23 @@ public final class WebBridgeDispatcher {
                 + (active ? "true" : "false") + ");", null);
     }
 
-    public void syncFoldableViewport(View rootLayout, Handler handler, final ActiveCheck activeCheck) {
-        if (rootLayout != null) {
-            rootLayout.requestLayout();
+    private static String buildViewportSyncJs(View rootLayout, WebView wv) {
+        String dpPrefix = "";
+        View src = (rootLayout != null && rootLayout.getWidth() > 0 && rootLayout.getHeight() > 0)
+                ? rootLayout : wv;
+        if (src != null && src.getResources() != null) {
+            float density = src.getResources().getDisplayMetrics().density;
+            if (density <= 0f) {
+                density = 1f;
+            }
+            int wDp = Math.round(src.getWidth() / density);
+            int hDp = Math.round(src.getHeight() / density);
+            if (wDp > 0 && hDp > 0) {
+                dpPrefix = "window.__AG_VIEWPORT_DP__={w:" + wDp + ",h:" + hDp + "};";
+            }
         }
-        final WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        wv.requestLayout();
-        final String js = "(function(){try{"
+        return "(function(){try{"
+                + dpPrefix
                 + "if(window.scrollX||window.scrollY)window.scrollTo(0,0);"
                 + "var vv=window.visualViewport,de=document.documentElement;"
                 + "if(de){"
@@ -257,9 +264,21 @@ public final class WebBridgeDispatcher {
                 + "if(w>0)de.style.setProperty('--agy-vvw',Math.round(w)+'px');"
                 + "}"
                 + "window.dispatchEvent(new Event('resize'));"
+                + "if(vv&&typeof vv.dispatchEvent==='function')vv.dispatchEvent(new Event('resize'));"
                 + "window.dispatchEvent(new CustomEvent('agy:fold-layout'));"
                 + "}catch(e){}})();";
-        wv.evaluateJavascript(js, null);
+    }
+
+    public void syncFoldableViewport(final View rootLayout, Handler handler, final ActiveCheck activeCheck) {
+        if (rootLayout != null) {
+            rootLayout.requestLayout();
+        }
+        final WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        wv.requestLayout();
+        wv.evaluateJavascript(buildViewportSyncJs(rootLayout, wv), null);
         if (handler != null) {
             handler.postDelayed(new Runnable() {
                 @Override
@@ -267,7 +286,7 @@ public final class WebBridgeDispatcher {
                     if (activeCheck != null && activeCheck.isActive()
                             && webViewProvider != null && webViewProvider.getWebView() == wv) {
                         wv.requestLayout();
-                        wv.evaluateJavascript(js, null);
+                        wv.evaluateJavascript(buildViewportSyncJs(rootLayout, wv), null);
                     }
                 }
             }, 140L);
