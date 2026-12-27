@@ -14,8 +14,13 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 
 import com.agy.bridge.AndroidBridge;
+import com.agy.core.CoreLogWriter;
 import com.agy.util.SensitiveDataRedactor;
 import com.agy.util.TrustedCoreOrigin;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * Routes console output to logcat, popups to PopupWindowHandler, file chooser
@@ -24,6 +29,7 @@ import com.agy.util.TrustedCoreOrigin;
 public final class AgyWebChromeClient extends WebChromeClient {
 
     private static final String TAG = "WebViewHost";
+    private static final long JS_ERROR_LOG_MAX_BYTES = 256_000L;
 
     public interface FileChooserCallback {
         boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback,
@@ -40,6 +46,9 @@ public final class AgyWebChromeClient extends WebChromeClient {
     private final FileChooserCallback fileChooserCallback;
     private final AudioPermissionCallback audioPermissionCallback;
     private PermissionRequest pendingAudioPermissionRequest;
+    private CoreLogWriter.RotatingWriter jsErrorLog;
+    private final SimpleDateFormat jsErrorTsFormat =
+            new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
 
     public AgyWebChromeClient(Context context, AndroidBridge bridge,
                               PopupWindowHandler popupHandler,
@@ -75,6 +84,7 @@ public final class AgyWebChromeClient extends WebChromeClient {
             String tag = "AGY_JS";
             if (lvl == ConsoleMessage.MessageLevel.ERROR) {
                 Log.e(tag, "[" + src + ":" + line + "] " + msg);
+                persistJsError(src, line, msg);
             } else if (lvl == ConsoleMessage.MessageLevel.WARNING) {
                 Log.w(tag, "[" + src + ":" + line + "] " + msg);
             } else {
@@ -176,6 +186,25 @@ public final class AgyWebChromeClient extends WebChromeClient {
 
     public boolean hasPendingAudioPermissionRequest() {
         return pendingAudioPermissionRequest != null;
+    }
+
+    private static boolean isBenignJsError(String msg) {
+        if (msg == null) {
+            return true;
+        }
+        return msg.contains("ResizeObserver loop completed with undelivered notifications")
+                || msg.contains("ResizeObserver loop limit exceeded");
+    }
+
+    private synchronized void persistJsError(String src, int line, String safeMsg) {
+        if (context == null || isBenignJsError(safeMsg)) {
+            return;
+        }
+        if (jsErrorLog == null) {
+            jsErrorLog = CoreLogWriter.open(context.getFilesDir(), "js_errors.log", JS_ERROR_LOG_MAX_BYTES);
+        }
+        String ts = jsErrorTsFormat.format(new Date());
+        CoreLogWriter.writeRedactedLine(jsErrorLog, ts + " [" + src + ":" + line + "] " + safeMsg, true);
     }
 
     private boolean hasRecordAudioPermission() {

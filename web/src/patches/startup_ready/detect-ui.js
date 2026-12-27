@@ -25,8 +25,14 @@ function isUiRendered() {
     }
 
     // 3. Has any auth, landing, onboarding or welcome content rendered?
-    var hasContent = !!(root.firstElementChild || (root.children && root.children.length > 0));
+    var first = root.firstElementChild;
+    var hasContent = !!(first || (root.children && root.children.length > 0));
     if (hasContent) {
+      // Do not treat the ErrorBoundary fallback as a healthy mounted UI.
+      if (first && first.getAttribute && first.getAttribute('data-agy-error-boundary') === '1'
+          && (!root.children || root.children.length === 1)) {
+        return false;
+      }
       signal('root-has-content');
       return true;
     }

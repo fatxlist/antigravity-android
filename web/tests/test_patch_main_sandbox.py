@@ -206,5 +206,44 @@ class Level1And2MainPatchesTest(unittest.TestCase):
         self.assertEqual(out, out2)
 
 
+class ErrorBoundaryUiPatchTest(unittest.TestCase):
+    SAMPLE = (
+        'function vva({error:a}){var [b,c]=I.useState(!1);return I.createElement("div",{style:{padding:".5rem",maxWidth:"100%"}},'
+        'I.createElement("div",{style:{display:"flex",alignItems:"center",gap:".5rem"}},'
+        'I.createElement("strong",{style:{fontSize:"1rem"}},"Something went wrong!"),'
+        'I.createElement("button",{style:{appearance:"none",fontSize:".6em",border:"1px solid currentColor",padding:".1rem .2rem",fontWeight:"bold",borderRadius:".25rem"},onClick:()=>c(d=>!d)},b?"Hide Error":"Show Error")),'
+        'I.createElement("div",\n{style:{height:".25rem"}}),'
+        'b?I.createElement("div",null,I.createElement("pre",{style:{fontSize:".7em",border:"1px solid red",borderRadius:".25rem",padding:".3rem",color:"red",overflow:"auto"}},'
+        'a.message?I.createElement("code",null,a.message):null)):null)}'
+    )
+
+    def test_patches_error_boundary_with_safe_area_stack_and_logging(self):
+        out, changed = patch_main._patch_error_boundary_ui(self.SAMPLE)
+        self.assertTrue(changed)
+        self.assertIn('data-agy-error-boundary":"1"', out)
+        self.assertIn("--agy-safe-top", out)
+        self.assertIn("I.useState(!0)", out)
+        self.assertIn("a.stack||a.message", out)
+        self.assertIn('console.error("[ErrorBoundary] "+_agTxt)', out)
+        self.assertIn("window.__agLastUiError=_agTxt", out)
+        self.assertIn('"Copy"', out)
+        self.assertIn('"Reload"', out)
+
+        out2, changed2 = patch_main._patch_error_boundary_ui(out)
+        self.assertFalse(changed2)
+        self.assertEqual(out, out2)
+
+    def test_ambiguous_or_missing_leaves_untouched(self):
+        plain = 'function f(){return "Something went wrong!";}'
+        out, changed = patch_main._patch_error_boundary_ui(plain)
+        self.assertFalse(changed)
+        self.assertEqual(out, plain)
+
+        ambig = self.SAMPLE + "\n" + self.SAMPLE
+        out2, changed2 = patch_main._patch_error_boundary_ui(ambig)
+        self.assertFalse(changed2)
+        self.assertEqual(out2, ambig)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

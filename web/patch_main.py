@@ -2476,6 +2476,62 @@ def _inject_mobile_settings_search(content):
     return content, True
 
 
+def _patch_error_boundary_ui(content):
+    """Make TanStack Router's fallback error boundary safe-area aware, expanded, and logged."""
+    if "data-agy-error-boundary" in content:
+        print("[web-patch] Error boundary UI patch already present")
+        return content, False
+
+    pattern = re.compile(
+        r'function (' + IDENT_RE + r')\(\{error:(' + IDENT_RE + r')\}\)\{'
+        r'var\s*\[(' + IDENT_RE + r'),(' + IDENT_RE + r')\]=(' + IDENT_RE + r')\.useState\(!1\);'
+        r'return \5\.createElement\("div",\{style:\{padding:"\.5rem",maxWidth:"100%"\}\},'
+        r'\5\.createElement\("div",\{style:\{display:"flex",alignItems:"center",gap:"\.5rem"\}\},'
+        r'\5\.createElement\("strong",\{style:\{fontSize:"1rem"\}\},"Something went wrong!"\),'
+        r'\5\.createElement\("button",\{style:\{[^}]*\},onClick:\(\)=>\4\([^)]+\)\},\3\?"Hide Error":"Show Error"\)\),'
+        r'\5\.createElement\("div",\s*\{style:\{height:"\.25rem"\}\}\),'
+        r'\3\?\5\.createElement\("div",null,\5\.createElement\("pre",\{style:\{[^}]*\}\},\2\.message\?\5\.createElement\("code",null,\2\.message\):null\)\):null\)\}',
+        re.DOTALL,
+    )
+    matches = list(pattern.finditer(content))
+    if len(matches) != 1:
+        print(
+            f"[web-patch] WARNING: expected 1 ErrorBoundary fallback match, got {len(matches)}; skipping.",
+            file=sys.stderr,
+        )
+        return content, False
+
+    m = matches[0]
+    fn_name, err_var, show_var, set_show_var, react_id = m.groups()
+    btn_style = (
+        '{appearance:"none",fontSize:".8rem",border:"1px solid currentColor",'
+        'padding:".35rem .65rem",fontWeight:"600",borderRadius:".375rem",'
+        'background:"transparent",color:"inherit",cursor:"pointer"}'
+    )
+    replacement = (
+        f'function {fn_name}({{error:{err_var}}}){{'
+        f'var [{show_var},{set_show_var}]={react_id}.useState(!0),'
+        f'[_agCp,_agSetCp]={react_id}.useState(!1),'
+        f'_agTxt=({err_var}&&({err_var}.stack||{err_var}.message))?String({err_var}.stack||{err_var}.message):String({err_var}||"Unknown error");'
+        f'{react_id}.useEffect(()=>{{try{{window.__agLastUiError=_agTxt;console.error("[ErrorBoundary] "+_agTxt)}}catch(_){{}}}},[_agTxt]);'
+        f'var _agCopy=()=>{{try{{if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(_agTxt).then(()=>_agSetCp(!0)).catch(()=>{{}});return}}'
+        f'var _t=document.createElement("textarea");_t.value=_agTxt;document.body.appendChild(_t);_t.select();document.execCommand("copy");_t.remove();_agSetCp(!0)}}catch(_){{}}}};'
+        f'return {react_id}.createElement("div",{{"data-agy-error-boundary":"1",style:{{boxSizing:"border-box",height:"100%",maxHeight:"100%",overflow:"auto",maxWidth:"100%",'
+        f'padding:"calc(var(--agy-safe-top, env(safe-area-inset-top, 0px)) + 16px) max(16px, var(--agy-safe-right, env(safe-area-inset-right, 0px))) calc(var(--agy-safe-bottom, env(safe-area-inset-bottom, 0px)) + 16px) max(16px, var(--agy-safe-left, env(safe-area-inset-left, 0px)))",'
+        f'background:"var(--bg-main,#0b0d12)",color:"var(--text-primary,#f1f5f9)"}}}},'
+        f'{react_id}.createElement("div",{{style:{{display:"flex",flexWrap:"wrap",alignItems:"center",gap:".5rem"}}}},'
+        f'{react_id}.createElement("strong",{{style:{{fontSize:"1rem",marginRight:".25rem"}}}},"Something went wrong!"),'
+        f'{react_id}.createElement("button",{{style:{btn_style},onClick:()=>{set_show_var}(_d=>!_d)}},{show_var}?"Hide Error":"Show Error"),'
+        f'{react_id}.createElement("button",{{style:{btn_style},onClick:_agCopy}},_agCp?"Copied":"Copy"),'
+        f'{react_id}.createElement("button",{{style:{btn_style},onClick:()=>window.location.reload()}},"Reload")),'
+        f'{show_var}?{react_id}.createElement("pre",{{style:{{marginTop:".75rem",fontSize:".75rem",lineHeight:"1.4",border:"1px solid #ef4444",borderRadius:".375rem",padding:".75rem",color:"#ef4444",background:"rgba(239,68,68,.08)",overflow:"auto",whiteSpace:"pre-wrap",wordBreak:"break-word"}}}},'
+        f'{react_id}.createElement("code",null,_agTxt)):null)}}'
+    )
+    patched = content[:m.start()] + replacement + content[m.end():]
+    print(f"[web-patch] Patched ErrorBoundary UI ({fn_name}, react={react_id})")
+    return patched, True
+
+
 def patch_main(file_path):
     if not os.path.isfile(file_path):
         print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
@@ -2518,6 +2574,7 @@ def patch_main(file_path):
         _disable_hidden_overlay_scrollbar_and_mask,
         _expose_android_features,
         _inject_mobile_settings_search,
+        _patch_error_boundary_ui,
     ):
         patched, did = fn(patched)
         any_changed = any_changed or did
