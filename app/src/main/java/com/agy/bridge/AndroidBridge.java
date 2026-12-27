@@ -1045,6 +1045,147 @@ public final class AndroidBridge {
         }
     }
 
+    /** Atomically claims an exclusive MCP refresh slot shared with native McpHealthMonitor. */
+    @JavascriptInterface
+    public boolean tryClaimMcpRefresh(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.core.McpHealthMonitor.tryClaimRefresh(serverName);
+    }
+
+    /** Releases an in-flight MCP refresh claim while retaining its recorded backoff deadline. */
+    @JavascriptInterface
+    public void releaseMcpRefresh(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.McpHealthMonitor.releaseRefresh(serverName);
+    }
+
+    /** Clears backoff state for an MCP server once it reaches READY. */
+    @JavascriptInterface
+    public void markMcpServerReady(String token, String serverName) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.McpHealthMonitor.markServerReady(serverName);
+    }
+
+    /** Clears recorded MCP backoff deadlines in :core (e.g. on network recovery). */
+    @JavascriptInterface
+    public void resetMcpBackoff(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.core.CoreIpc.sendTriggerMcpRecovery(appContext, true);
+    }
+
+    @JavascriptInterface
+    public String getVoiceDictationLang(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return "";
+        }
+        return com.agy.ui.extra.VoiceDictationController.getPreferredLanguage(appContext);
+    }
+
+    @JavascriptInterface
+    public void setVoiceDictationLang(String token, String langTag) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.ui.extra.VoiceDictationController.setPreferredLanguage(appContext, langTag);
+    }
+
+    @JavascriptInterface
+    public boolean isVoiceDictationOffline(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return com.agy.ui.extra.VoiceDictationController.isPreferOffline(appContext);
+    }
+
+    @JavascriptInterface
+    public void setVoiceDictationOffline(String token, boolean preferOffline) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        com.agy.ui.extra.VoiceDictationController.setPreferOffline(appContext, preferOffline);
+    }
+
+    @JavascriptInterface
+    public boolean isKeepScreenOnEnabled(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .getBoolean("keep_screen_on_active", false);
+    }
+
+    @JavascriptInterface
+    public void setKeepScreenOnEnabled(String token, final boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("keep_screen_on_active", enabled).apply();
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(() -> act.syncKeepScreenOn());
+        }
+    }
+
+    @JavascriptInterface
+    public void setStreamWakeActive(String token, final boolean active) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(() -> act.setStreamWakeActive(active));
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isFlagSecureEnabled(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .getBoolean("flag_secure_enabled", false);
+    }
+
+    @JavascriptInterface
+    public void setFlagSecureEnabled(String token, final boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("flag_secure_enabled", enabled).apply();
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(() -> act.applyFlagSecure(enabled));
+        }
+    }
+
+    @JavascriptInterface
+    public boolean isAppLockEnabled(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        return appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .getBoolean("app_lock_enabled", false);
+    }
+
+    @JavascriptInterface
+    public void setAppLockEnabled(String token, boolean enabled) {
+        if (!matchesNativeBridgeToken(token)) {
+            return;
+        }
+        appContext.getSharedPreferences("agy_prefs", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("app_lock_enabled", enabled).apply();
+    }
+
     private boolean matchesNativeBridgeToken(String candidate) {
         if (candidate == null) {
             return false;

@@ -15,10 +15,16 @@ def extract_core(src_path: str, dest_path: str, binary_name: str = "language_ser
     os.makedirs(dest_dir, exist_ok=True)
 
     with open(src_path, "rb") as f:
-        magic = f.read(4)
+        magic = f.read(6)
 
+    tar_mode = None
     if magic[:2] == b"\x1f\x8b":
-        with tarfile.open(src_path, "r:gz") as tar:
+        tar_mode = "r:gz"
+    elif magic[:6] == b"\xfd7zXZ\x00":
+        tar_mode = "r:xz"
+
+    if tar_mode:
+        with tarfile.open(src_path, tar_mode) as tar:
             member = None
             for m in tar.getmembers():
                 if os.path.basename(m.name) == binary_name:

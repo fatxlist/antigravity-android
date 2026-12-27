@@ -9,9 +9,11 @@ def detect_type(file_path: str) -> str:
     if not os.path.isfile(file_path):
         return "not_found"
     with open(file_path, "rb") as f:
-        magic = f.read(4)
+        magic = f.read(6)
     if len(magic) >= 2 and magic[:2] == b"\x1f\x8b":
         return "tar_gz"
+    if len(magic) >= 6 and magic[:6] == b"\xfd7zXZ\x00":
+        return "tar_xz"
     if len(magic) >= 4 and magic[:4] == b"\x7fELF":
         return "elf"
     return "unknown"
@@ -23,7 +25,7 @@ def main():
     file_path = sys.argv[1]
     res = detect_type(file_path)
     print(res)
-    sys.exit(0 if res in ("tar_gz", "elf") else 1)
+    sys.exit(0 if res in ("tar_gz", "tar_xz", "elf") else 1)
 
 if __name__ == "__main__":
     main()

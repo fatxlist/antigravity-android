@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -88,6 +89,7 @@ public final class VoiceForegroundService extends Service {
     private boolean hasAudioFocus = false;
     private volatile boolean bluetoothRouted = false;
     private boolean sessionStarted = false;
+    private AudioDeviceCallback audioDeviceCallback;
     private final Runnable wifiLockTimeoutTask = new Runnable() {
         @Override
         public void run() {
@@ -341,6 +343,7 @@ public final class VoiceForegroundService extends Service {
         acquireWakeLock();
         configureGentleAudioFocus();
         configureBluetoothRouting();
+        registerAudioDeviceCallback();
 
         if (newlyStarted) {
             recordVoiceEvent("voice.session.started", true, muted);
@@ -358,6 +361,7 @@ public final class VoiceForegroundService extends Service {
         currentStatusText = "";
 
         releaseBluetoothRouting();
+        unregisterAudioDeviceCallback();
         releaseGentleAudioFocus();
         releaseWakeLock();
 
@@ -389,6 +393,7 @@ public final class VoiceForegroundService extends Service {
         muted = false;
         currentStatusText = "";
         releaseBluetoothRouting();
+        unregisterAudioDeviceCallback();
         releaseGentleAudioFocus();
         releaseWakeLock();
         try {
@@ -569,9 +574,10 @@ public final class VoiceForegroundService extends Service {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build();
                 audioFocusRequest = new AudioFocusRequest.Builder(
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                         .setAudioAttributes(attrs)
                         .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(true)
                         .setOnAudioFocusChangeListener(focusChangeListener)
                         .build();
                 focusResult = audioManager.requestAudioFocus(audioFocusRequest);
@@ -579,7 +585,7 @@ public final class VoiceForegroundService extends Service {
                 focusResult = audioManager.requestAudioFocus(
                         focusChangeListener,
                         AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+                        AudioManager.AUDIOFOCUS_GAIN_TRANSIENT);
             }
             hasAudioFocus = (focusResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
         } catch (Throwable t) {
@@ -683,6 +689,62 @@ public final class VoiceForegroundService extends Service {
     }
 
     @SuppressWarnings("deprecation")
+    private void registerAudioDeviceCallback() {
+        if (audioManager == null || audioDeviceCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+        audioDeviceCallback = new AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                if (!sessionStarted || addedDevices == null) {
+                    return;
+                }
+                for (AudioDeviceInfo dev : addedDevices) {
+                    int t = dev.getType();
+                    if (t == DEVICE_TYPE_BLE_HEADSET || t == DEVICE_TYPE_BLUETOOTH_SCO) {
+                        bluetoothRouted = false;
+                        configureBluetoothRouting();
+                        return;
+                    }
+                }
+            }
+
+            @Override
+            public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                if (!sessionStarted || removedDevices == null) {
+                    return;
+                }
+                for (AudioDeviceInfo dev : removedDevices) {
+                    int t = dev.getType();
+                    if (t == DEVICE_TYPE_BLE_HEADSET || t == DEVICE_TYPE_BLUETOOTH_SCO) {
+                        releaseBluetoothRouting();
+                        configureBluetoothRouting();
+                        return;
+                    }
+                }
+            }
+        };
+        try {
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, getMainHandler());
+        } catch (Throwable t) {
+            Log.w(TAG, "registerAudioDeviceCallback failed: " + t.getMessage());
+            audioDeviceCallback = null;
+        }
+    }
+
+    private void unregisterAudioDeviceCallback() {
+        if (audioManager == null || audioDeviceCallback == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            audioDeviceCallback = null;
+            return;
+        }
+        try {
+            audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+        } catch (Throwable ignored) {
+        } finally {
+            audioDeviceCallback = null;
+        }
+    }
+
     private void releaseBluetoothRouting() {
         if (audioManager == null || !bluetoothRouted) {
             activeAudioRoute = "default";

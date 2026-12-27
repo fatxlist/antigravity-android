@@ -26,6 +26,7 @@ public final class WebBridgeDispatcher {
 
     private final WebViewProvider webViewProvider;
     private String pendingCascadeId;
+    private String pendingLaunchAction;
     private final List<String> pendingSharedPayloads = new ArrayList<>();
 
     public WebBridgeDispatcher(WebViewProvider webViewProvider) {
@@ -73,6 +74,41 @@ public final class WebBridgeDispatcher {
         wv.evaluateJavascript(js, null);
     }
 
+    public void handleLaunchActionIntent(Intent intent, boolean uiReady) {
+        if (intent == null) {
+            return;
+        }
+        String raw = intent.getStringExtra(HostActivityResolver.EXTRA_LAUNCH_ACTION);
+        if (raw == null || raw.isEmpty()) {
+            return;
+        }
+        intent.removeExtra(HostActivityResolver.EXTRA_LAUNCH_ACTION);
+        String cleanAction = HostActivityResolver.sanitizeLaunchAction(raw);
+        if (cleanAction == null) {
+            return;
+        }
+        pendingLaunchAction = cleanAction;
+        if (uiReady) {
+            flushPendingLaunchAction();
+        }
+    }
+
+    public void flushPendingLaunchAction() {
+        if (pendingLaunchAction == null || pendingLaunchAction.isEmpty()) {
+            return;
+        }
+        WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        String action = pendingLaunchAction;
+        pendingLaunchAction = null;
+        String js = "(function(act){if(typeof window.__agLaunchAction==='function'){"
+                + "window.__agLaunchAction(act);"
+                + "}else{window.__AG_PENDING_LAUNCH_ACTION__=act;}})(" + quoteJsString(action) + ");";
+        wv.evaluateJavascript(js, null);
+    }
+
     public void handleSharedIntent(Intent intent, String extraKey, boolean uiReady) {
         if (intent == null) {
             return;
@@ -108,6 +144,7 @@ public final class WebBridgeDispatcher {
             flushPendingSharedPayloads();
         }
         flushPendingCascadeId();
+        flushPendingLaunchAction();
     }
 
     private void deliverSharedPayloadToJs(WebView webView, String payloadJson) {
@@ -201,16 +238,23 @@ public final class WebBridgeDispatcher {
                 + (active ? "true" : "false") + ");", null);
     }
 
-    public void syncFoldableViewport(View rootLayout, Handler handler, final ActiveCheck activeCheck) {
-        if (rootLayout != null) {
-            rootLayout.requestLayout();
+    private static String buildViewportSyncJs(View rootLayout, WebView wv) {
+        String dpPrefix = "";
+        View src = (rootLayout != null && rootLayout.getWidth() > 0 && rootLayout.getHeight() > 0)
+                ? rootLayout : wv;
+        if (src != null && src.getResources() != null) {
+            float density = src.getResources().getDisplayMetrics().density;
+            if (density <= 0f) {
+                density = 1f;
+            }
+            int wDp = Math.round(src.getWidth() / density);
+            int hDp = Math.round(src.getHeight() / density);
+            if (wDp > 0 && hDp > 0) {
+                dpPrefix = "window.__AG_VIEWPORT_DP__={w:" + wDp + ",h:" + hDp + "};";
+            }
         }
-        final WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
-        if (wv == null) {
-            return;
-        }
-        wv.requestLayout();
-        final String js = "(function(){try{"
+        return "(function(){try{"
+                + dpPrefix
                 + "if(window.scrollX||window.scrollY)window.scrollTo(0,0);"
                 + "var vv=window.visualViewport,de=document.documentElement;"
                 + "if(de){"
@@ -220,9 +264,21 @@ public final class WebBridgeDispatcher {
                 + "if(w>0)de.style.setProperty('--agy-vvw',Math.round(w)+'px');"
                 + "}"
                 + "window.dispatchEvent(new Event('resize'));"
+                + "if(vv&&typeof vv.dispatchEvent==='function')vv.dispatchEvent(new Event('resize'));"
                 + "window.dispatchEvent(new CustomEvent('agy:fold-layout'));"
                 + "}catch(e){}})();";
-        wv.evaluateJavascript(js, null);
+    }
+
+    public void syncFoldableViewport(final View rootLayout, Handler handler, final ActiveCheck activeCheck) {
+        if (rootLayout != null) {
+            rootLayout.requestLayout();
+        }
+        final WebView wv = webViewProvider != null ? webViewProvider.getWebView() : null;
+        if (wv == null) {
+            return;
+        }
+        wv.requestLayout();
+        wv.evaluateJavascript(buildViewportSyncJs(rootLayout, wv), null);
         if (handler != null) {
             handler.postDelayed(new Runnable() {
                 @Override
@@ -230,7 +286,7 @@ public final class WebBridgeDispatcher {
                     if (activeCheck != null && activeCheck.isActive()
                             && webViewProvider != null && webViewProvider.getWebView() == wv) {
                         wv.requestLayout();
-                        wv.evaluateJavascript(js, null);
+                        wv.evaluateJavascript(buildViewportSyncJs(rootLayout, wv), null);
                     }
                 }
             }, 140L);

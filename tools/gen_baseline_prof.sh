@@ -44,10 +44,15 @@ abs_path() {
 
 APK_ARG=""
 MAP_ARG=""
+OUT_DIR="$PROJECT_ROOT/env"
 while [ $# -gt 0 ]; do
     case "$1" in
         --map)
             MAP_ARG="${2:-}"
+            shift 2
+            ;;
+        --out-dir)
+            OUT_DIR="${2:-}"
             shift 2
             ;;
         *)
@@ -82,8 +87,9 @@ fi
 
 APK_ABS="$(abs_path "$APK_REL")"
 HRF_ABS="$(abs_path "$HRF_PATH")"
-OUT_PROF_ABS="$PROJECT_ROOT/env/baseline.prof"
-OUT_PROFM_ABS="$PROJECT_ROOT/env/baseline.profm"
+mkdir -p "$OUT_DIR"
+OUT_PROF_ABS="$(abs_path "$OUT_DIR")/baseline.prof"
+OUT_PROFM_ABS="$(abs_path "$OUT_DIR")/baseline.profm"
 
 TMP_BASE="${HOME:-/data/user/0/com.agy/files}/.tmp"
 mkdir -p "$TMP_BASE"

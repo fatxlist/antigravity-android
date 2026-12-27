@@ -36,15 +36,29 @@ function installTabletScale(globalObj, docRef) {
       }
     }
 
-    function deviceWidth() {
+    function deviceSize() {
       try {
-        return (globalObj.innerWidth || 0) * currentScale();
+        var dp = globalObj.__AG_VIEWPORT_DP__;
+        if (dp && dp.w > 0 && dp.h > 0) {
+          return { w: dp.w, h: dp.h };
+        }
+        var vv = globalObj.visualViewport;
+        if (vv && vv.width > 0 && vv.height > 0 && vv.scale > 0) {
+          return { w: vv.width * vv.scale, h: vv.height * vv.scale };
+        }
+        var s = currentScale();
+        return {
+          w: (globalObj.innerWidth || 0) * s,
+          h: (globalObj.innerHeight || 0) * s
+        };
       } catch (e) {
-        return 0;
+        return { w: 0, h: 0 };
       }
     }
 
-    function scaleFor(w) {
+    function scaleFor(w, h) {
+      // Never tablet-scale phones in portrait or landscape.
+      if (h > 0 && Math.min(w, h) < 600) return 1;
       if (w >= 900) return 1.4;
       if (w >= 700) return 1.3;
       if (w >= 600) return 1.2;
@@ -52,8 +66,9 @@ function installTabletScale(globalObj, docRef) {
     }
 
     function apply() {
-      var w = deviceWidth();
-      var s = scaleFor(w);
+      var size = deviceSize();
+      var w = size.w;
+      var s = scaleFor(w, size.h);
       try {
         if (s <= 1) {
           if (meta.getAttribute('content') !== original) {
@@ -75,6 +90,11 @@ function installTabletScale(globalObj, docRef) {
     apply();
     try {
       globalObj.addEventListener('resize', apply, { passive: true });
+      globalObj.addEventListener('orientationchange', apply, { passive: true });
+      globalObj.addEventListener('agy:fold-layout', apply, { passive: true });
+      if (globalObj.visualViewport && typeof globalObj.visualViewport.addEventListener === 'function') {
+        globalObj.visualViewport.addEventListener('resize', apply, { passive: true });
+      }
     } catch (e) {}
   } catch (e) {}
 }

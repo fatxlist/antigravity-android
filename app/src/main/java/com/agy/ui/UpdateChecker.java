@@ -178,12 +178,27 @@ public final class UpdateChecker {
                 return null;
             }
             try (InputStream in = conn.getInputStream()) {
-                byte[] bytes = IoUtil.readAllBytes(in);
+                byte[] bytes = readBoundedBytes(in, 1024 * 1024);
                 return new JSONObject(new String(bytes, StandardCharsets.UTF_8));
             }
         } finally {
             conn.disconnect();
         }
+    }
+
+    private static byte[] readBoundedBytes(InputStream in, int maxBytes) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream(4096);
+        byte[] buf = new byte[4096];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) {
+                throw new java.io.IOException("Release metadata exceeded " + maxBytes + " bytes");
+            }
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
     }
 
     private static void showUpdateDialog(final Activity activity, final String tag,

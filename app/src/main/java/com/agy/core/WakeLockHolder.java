@@ -1,6 +1,8 @@
 package com.agy.core;
 
 import android.content.Context;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -27,6 +29,8 @@ public final class WakeLockHolder {
 
     private static final String TAG = "WakeLockHolder";
     private static final String LOCK_TAG = "agy::core";
+    private static final String WIFI_LOCK_TAG = "agy::core-wifi";
+    private static final int WIFI_MODE_FULL_LOW_LATENCY = 4;
 
     public static final long BOOT_LEASE_MS = 90_000L;
     public static final long POST_BOOT_GRACE_MS = 10_000L;
@@ -71,6 +75,8 @@ public final class WakeLockHolder {
     private long nextRefreshAtMs;
 
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private boolean wifiHeld;
     private Context serviceContext;
     private Handler refreshHandler;
     private Runnable refreshRunnable;
@@ -310,10 +316,47 @@ public final class WakeLockHolder {
             wakeLock.acquire(timeout);
             hardwareHeld = true;
             hardwareHeldUntilMs = now() + timeout;
+            acquireWifiLock(context);
             Log.i(TAG, "partial wakelock acquired, timeoutMs=" + timeout);
         } catch (Exception e) {
             Log.w(TAG, "wakelock acquire failed", e);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void acquireWifiLock(Context context) {
+        if (context == null || wifiHeld) {
+            return;
+        }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) context.getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm == null) {
+                    return;
+                }
+                int mode = Build.VERSION.SDK_INT >= 29
+                        ? WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, WIFI_LOCK_TAG);
+                wifiLock.setReferenceCounted(false);
+            }
+            wifiLock.acquire();
+            wifiHeld = true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "wifilock acquire failed", e);
+        }
+    }
+
+    private void releaseWifiLock() {
+        try {
+            if (wifiLock != null && wifiHeld && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "wifilock release failed", e);
+        }
+        wifiHeld = false;
     }
 
     private void hardwareRefresh() {
@@ -339,6 +382,7 @@ public final class WakeLockHolder {
         }
         hardwareHeld = false;
         hardwareHeldUntilMs = 0L;
+        releaseWifiLock();
     }
 
     private long nextDeadlineLocked() {

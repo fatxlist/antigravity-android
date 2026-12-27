@@ -664,11 +664,89 @@ function installStyles(documentRef) {
       '  padding-right: var(--agy-safe-right);',
       '  padding-bottom: var(--agy-safe-bottom);',
       '}',
-      '.settings-modal-container, .onboarding-shell {',
+      '.settings-modal-container.rounded-none, .onboarding-shell {',
       '  padding-top: var(--agy-safe-top);',
       '  padding-bottom: var(--agy-safe-bottom);',
       '  padding-left: var(--agy-safe-left);',
       '  padding-right: var(--agy-safe-right);',
+      '}',
+      '.settings-modal-backdrop:not(.p-0) {',
+      '  padding: max(16px, var(--agy-safe-top)) max(16px, var(--agy-safe-right)) max(16px, var(--agy-safe-bottom)) max(16px, var(--agy-safe-left)) !important;',
+      '}',
+      '@media (orientation: landscape) and (max-height: 540px) {',
+      '  .agy-shell {',
+      '    padding-top: min(var(--agy-safe-top), 24px) !important;',
+      '    padding-bottom: min(var(--agy-safe-bottom), 14px) !important;',
+      '  }',
+      '  .agy-inset-shell {',
+      '    --card-gap: 4px;',
+      '    --card-radius: 10px;',
+      '    --titlebar-row-height: 36px;',
+      '    --sash-line-top: 36px;',
+      '  }',
+      '  .agy-shell [data-main-content-header] {',
+      '    height: 36px !important;',
+      '    min-height: 36px !important;',
+      '    padding-top: 0 !important;',
+      '  }',
+      '  [data-testid="conversation-view"] .pb-4:has([data-testid="agent-input-box"]) {',
+      '    padding-bottom: 4px !important;',
+      '  }',
+      '  .agy-shell .surface-composer {',
+      '    border-radius: 14px !important;',
+      '  }',
+      '  .agy-shell .surface-composer > .surface-composer-card {',
+      '    padding: 2px 6px !important;',
+      '    border-radius: 13px !important;',
+      '  }',
+      '  .agy-shell [data-agent-composer-root] textarea,',
+      '  .agy-shell [data-agent-composer-root] [contenteditable="true"],',
+      '  .agy-shell [data-testid="agent-input-box"] textarea,',
+      '  .agy-shell [data-testid="agent-input-box"] [contenteditable="true"] {',
+      '    max-height: 22vh !important;',
+      '    min-height: 28px !important;',
+      '    padding-top: 4px !important;',
+      '    padding-bottom: 4px !important;',
+      '  }',
+      '  .agy-shell .home-greeting-mark {',
+      '    display: none !important;',
+      '  }',
+      '  .agy-shell .home-greeting-title {',
+      '    margin-top: 0 !important;',
+      '    margin-bottom: 6px !important;',
+      '    font-size: 1.15rem !important;',
+      '    line-height: 1.25 !important;',
+      '  }',
+      '  .agy-shell [data-testid="new-conversation-button"] {',
+      '    min-height: 32px !important;',
+      '    padding-top: 4px !important;',
+      '    padding-bottom: 4px !important;',
+      '  }',
+      '  .agy-shell .agy-sidebar-row {',
+      '    min-height: 30px !important;',
+      '    padding-top: 3px !important;',
+      '    padding-bottom: 3px !important;',
+      '  }',
+      '  .settings-modal-backdrop:not(.p-0) {',
+      '    padding: max(4px, min(var(--agy-safe-top), 24px)) max(6px, var(--agy-safe-right)) max(4px, min(var(--agy-safe-bottom), 14px)) max(6px, var(--agy-safe-left)) !important;',
+      '  }',
+      '  .settings-modal-container:not(.rounded-none),',
+      '  html.agy-m3-expressive .settings-modal-container:not(.rounded-none) {',
+      '    max-width: 100% !important;',
+      '    max-height: 100% !important;',
+      '    border-radius: 14px !important;',
+      '    padding: 0 !important;',
+      '  }',
+      '  .settings-modal-container > button.absolute.z-30 {',
+      '    top: 6px !important;',
+      '    right: 6px !important;',
+      '    background-color: var(--background) !important;',
+      '    border-radius: 9999px !important;',
+      '  }',
+      '  .settings-modal-container [data-testid="settings-main-scroller"] > div {',
+      '    padding-right: 44px !important;',
+      '    box-sizing: border-box !important;',
+      '  }',
       '}',
       '*, *::before, *::after { -webkit-tap-highlight-color: transparent; }',
       'button, a, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"], input, select, textarea {',
@@ -679,6 +757,7 @@ function installStyles(documentRef) {
       '  overscroll-behavior-y: contain;',
       '  touch-action: pan-y pinch-zoom;',
       '  scroll-behavior: auto !important;',
+      '  overflow-anchor: auto;',
       '}',
       '.jetski-scrollable-element {',
       '  -webkit-overflow-scrolling: touch;',
@@ -707,11 +786,6 @@ function installStyles(documentRef) {
       '[data-turn-content], [data-testid="agent-response"], [data-testid="user-message"] {',
       '  contain: layout style;',
       '}',
-      '[data-testid="autoscroll-viewport"] .scroll-mt-4:not([data-turn-content="latest"]),',
-      '[data-testid="autoscroll-viewport"] [role="article"]:not([data-turn-content="latest"]) {',
-      '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 220px;',
-      '}',
       '[data-testid="autoscroll-viewport"] > div > .scroll-mt-4,',
       '.artifact-viewer, .artifact-card {',
       '  contain: style;',
@@ -720,17 +794,9 @@ function installStyles(documentRef) {
       '  contain: layout paint style;',
       '  overscroll-behavior-x: contain;',
       '}',
-      '[data-turn-content]:not(:nth-last-child(-n+2)) {',
+      '[data-agy-turn="final"] {',
       '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 220px;',
-      '}',
-      '[data-testid="autoscroll-viewport"] pre, [data-testid="autoscroll-viewport"] .md-table-scroll, .md-table-scroll, table {',
-      '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 120px;',
-      '}',
-      '[data-agy-long-chat="1"] [data-turn-content] {',
-      '  content-visibility: auto;',
-      '  contain-intrinsic-size: auto 220px;',
+      '  contain-intrinsic-size: auto var(--agy-turn-h, 220px);',
       '}',
       '.transition-\\[height\\], .transition-\\[width\\],',
       '[style*="transition: width 500ms"], [style*="transition: padding-left 500ms"], [style*="transition: padding-right 500ms"] {',
@@ -832,6 +898,68 @@ function installStyles(documentRef) {
       '  section[aria-label="Accounts"] button,',
       '  [data-testid="mcp-server-row"] button {',
       '    max-width: 100%;',
+      '  }',
+      '  [data-testid="plugin-detail"] > div > div,',
+      '  [data-testid="bundle-detail"] > div > div {',
+      '    padding-left: 14px !important; padding-right: 14px !important; padding-top: 14px !important;',
+      '  }',
+      '  [data-testid="plugin-detail"] > div > div > div,',
+      '  [data-testid="bundle-detail"] > div > div > div {',
+      '    padding-left: 0 !important; padding-right: 0 !important;',
+      '  }',
+      '  section[aria-label="Accounts"] div.flex.items-center:has(> input) {',
+      '    width: 100% !important; flex-wrap: wrap !important;',
+      '  }',
+      '  section[aria-label="Accounts"] div.flex.items-center:has(> input) > input {',
+      '    flex: 1 1 140px !important; width: auto !important; min-width: 0 !important; height: 32px !important;',
+      '  }',
+      '  section[aria-label="Accounts"] p.truncate {',
+      '    white-space: normal !important; overflow-wrap: anywhere !important;',
+      '  }',
+      '  [data-testid="plugin-detail"] div.rounded-md.border.flex.items-center.justify-between,',
+      '  [data-testid="bundle-detail"] div.rounded-md.border.flex.items-center.justify-between,',
+      '  [data-testid="mcp-server-browser-sign-in"] {',
+      '    flex-wrap: wrap !important; gap: 8px !important;',
+      '  }',
+      '  [data-testid="plugin-detail"] div.rounded-md.border.flex.items-center.justify-between > div,',
+      '  [data-testid="bundle-detail"] div.rounded-md.border.flex.items-center.justify-between > div {',
+      '    flex: 1 1 200px !important; min-width: min(100%, 200px) !important;',
+      '  }',
+      '  [data-testid="mcp-server-browser-sign-in"] > span {',
+      '    flex: 1 1 100% !important;',
+      '  }',
+      '  [data-testid="plugin-detail"] div.flex.items-center:has(> h1),',
+      '  [data-testid="bundle-detail"] div.flex.items-center:has(> h1) {',
+      '    flex-wrap: wrap !important; row-gap: 4px !important;',
+      '  }',
+      '  [data-testid="plugin-detail"] div.flex.items-center > h1,',
+      '  [data-testid="bundle-detail"] div.flex.items-center > h1 {',
+      '    white-space: normal !important; overflow-wrap: anywhere !important;',
+      '  }',
+      '  [role="tablist"][aria-label="Plugin details"] {',
+      '    flex-wrap: nowrap !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch;',
+      '    scrollbar-width: none; padding-bottom: 4px;',
+      '  }',
+      '  [role="tablist"][aria-label="Plugin details"]::-webkit-scrollbar { display: none; }',
+      '  [data-testid="plugin-sidecar-modal"] { max-width: 100vw !important; }',
+      '  [data-testid="sidecar-side-panel-callout"] {',
+      '    flex-direction: column !important; align-items: stretch !important; gap: 10px !important;',
+      '  }',
+      '  [data-testid="sidecar-side-panel-callout"] button {',
+      '    width: 100% !important; justify-content: center !important; height: 32px !important;',
+      '  }',
+      '  [data-testid^="sidecar-row-"] {',
+      '    flex-direction: column !important; align-items: flex-start !important; gap: 2px !important;',
+      '  }',
+      '  [data-testid^="sidecar-row-"] > span:last-child {',
+      '    white-space: normal !important; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;',
+      '  }',
+      '  [data-side-panel-open], [data-testid="aux-pane-split"], [data-side-panel-body] {',
+      '    width: 100% !important; max-width: 100vw !important;',
+      '  }',
+      '  [data-testid="side-panel-sash"], .side-panel-sash { display: none !important; }',
+      '  iframe[src*="swarm"], iframe[data-sidecar="swarm_board"] {',
+      '    width: 100% !important; height: 100% !important; border: 0 !important;',
       '  }',
       '}',
       '@keyframes agy-compositor-pulse {',
@@ -1009,46 +1137,164 @@ installFocusGuard(global, doc);
 installStyles(doc);
 installMediaErrorFallback(doc);
 
-function installLongChatDensity(documentRef) {
+function installDynamicTurnVisibility(win, documentRef) {
   try {
-    if (!documentRef || documentRef.__agLongChatDensityInstalled) return;
-    documentRef.__agLongChatDensityInstalled = true;
+    if (!win || !documentRef || win.__agDynTurnVisInstalled) return;
+    win.__agDynTurnVisInstalled = true;
     var LONG_CHAT_THRESHOLD = 80;
-    var scheduled = false;
-    function syncLongChatClass() {
-      scheduled = false;
+    var heights = typeof WeakMap === 'function' ? new WeakMap() : null;
+    var bottomObserver = null;
+    var observedViewport = null;
+    var sentinelEl = null;
+    var timer = 0;
+
+    function isInteractiveTurn(el, selectionNode) {
+      try {
+        if (!el) return false;
+        if (selectionNode && el.contains && el.contains(selectionNode)) return true;
+        if (el.matches && el.matches(':focus-within')) return true;
+        if (el.querySelector && el.querySelector('[role="menu"], [role="dialog"], [role="listbox"], [data-state="open"]')) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function ensureBottomObserver(vp) {
+      if (!vp || vp === observedViewport) return;
+      if (bottomObserver) {
+        try { bottomObserver.disconnect(); } catch (_) {}
+        bottomObserver = null;
+      }
+      observedViewport = vp;
+      if (typeof win.IntersectionObserver !== 'function') return;
+      try {
+        if (!sentinelEl || sentinelEl.parentNode !== vp) {
+          sentinelEl = documentRef.createElement('div');
+          sentinelEl.setAttribute('data-agy-bottom-sentinel', '1');
+          sentinelEl.setAttribute('aria-hidden', 'true');
+          sentinelEl.style.cssText = 'height:1px;width:100%;pointer-events:none;flex-shrink:0;';
+          vp.appendChild(sentinelEl);
+        } else if (vp.lastElementChild !== sentinelEl) {
+          vp.appendChild(sentinelEl);
+        }
+        bottomObserver = new win.IntersectionObserver(function (entries) {
+          if (entries && entries.length) {
+            win.__AG_AT_BOTTOM__ = !!entries[entries.length - 1].isIntersecting;
+          }
+        }, { root: vp, rootMargin: '72px' });
+        bottomObserver.observe(sentinelEl);
+      } catch (_) {}
+    }
+
+    function syncTurns() {
+      timer = 0;
+      if (win.__AG_IS_SCROLLING__ || win.__AG_TOUCH_SCROLLING__) {
+        // Never toggle content-visibility mid-scroll; wait until scrolling settles.
+        timer = setTimeout(syncTurns, 240);
+        return;
+      }
       try {
         var root = documentRef.documentElement;
-        if (!root || typeof documentRef.querySelectorAll !== 'function') return;
-        var count = documentRef.querySelectorAll(
-          '[data-testid="autoscroll-viewport"] [data-turn-content], [data-testid="autoscroll-viewport"] [role="article"]'
-        ).length;
-        if (count > LONG_CHAT_THRESHOLD) {
-          if (typeof root.setAttribute === 'function') root.setAttribute('data-agy-long-chat', '1');
-        } else if (typeof root.hasAttribute === 'function' && root.hasAttribute('data-agy-long-chat')) {
-          root.removeAttribute('data-agy-long-chat');
+        var vp = documentRef.querySelector && documentRef.querySelector('[data-testid="autoscroll-viewport"]');
+        if (!vp) {
+          if (root && root.hasAttribute && root.hasAttribute('data-agy-long-chat')) {
+            root.removeAttribute('data-agy-long-chat');
+          }
+          return;
+        }
+        ensureBottomObserver(vp);
+        if (typeof win.IntersectionObserver !== 'function') {
+          var maxS = Math.max(0, (vp.scrollHeight || 0) - (vp.clientHeight || 0));
+          win.__AG_AT_BOTTOM__ = (maxS - (vp.scrollTop || 0)) <= 72;
+        }
+        var turns = vp.querySelectorAll('[data-turn-content]');
+        var usingTurnContent = turns && turns.length > 0;
+        if (!usingTurnContent) {
+          turns = vp.querySelectorAll('.scroll-mt-4');
+        }
+        var len = turns.length;
+        var vpRect = vp.getBoundingClientRect ? vp.getBoundingClientRect() : null;
+        var vpH = (vpRect && vpRect.height) || vp.clientHeight || 0;
+        var keepMin = vpRect ? (vpRect.top - vpH) : -Infinity;
+        var keepMax = vpRect ? (vpRect.bottom + vpH) : Infinity;
+        var selNode = null;
+        try {
+          var sel = win.getSelection && win.getSelection();
+          if (sel && !sel.isCollapsed && sel.anchorNode) selNode = sel.anchorNode;
+        } catch (_) {}
+        // Pass 1: read geometry and layout heights without mutating the DOM.
+        var toClear = [];
+        var toMark = [];
+        var turnCount = usingTurnContent ? len : 0;
+        for (var i = 0; i < len; i++) {
+          var el = turns[i];
+          if (!el || !el.setAttribute) continue;
+          var isLatest = el.getAttribute('data-turn-content') === 'latest';
+          var isTail = i >= len - 2;
+          var alreadyFinal = el.getAttribute('data-agy-turn') === 'final';
+          var nearViewport = false;
+          if (vpRect && el.getBoundingClientRect) {
+            var r = el.getBoundingClientRect();
+            nearViewport = (r.bottom >= keepMin && r.top <= keepMax);
+          }
+          if (isLatest || isTail || nearViewport || isInteractiveTurn(el, selNode)) {
+            if (alreadyFinal) toClear.push(el);
+            continue;
+          }
+          if (alreadyFinal) {
+            // Keep existing measured height; never re-read offsetHeight while collapsed.
+            continue;
+          }
+          var h = heights ? heights.get(el) : 0;
+          if (!h) {
+            var measured = el.offsetHeight;
+            if (measured > 0) {
+              h = measured;
+              if (heights) heights.set(el, h);
+            }
+          }
+          if (h > 0) toMark.push(el, h);
+        }
+        // Pass 2: apply DOM writes together to avoid interleaved forced reflows.
+        if (root) {
+          var isLong = turnCount > LONG_CHAT_THRESHOLD;
+          if (isLong) {
+            if (root.setAttribute) root.setAttribute('data-agy-long-chat', '1');
+          } else if (root.hasAttribute && root.hasAttribute('data-agy-long-chat')) {
+            root.removeAttribute('data-agy-long-chat');
+          }
+        }
+        for (var c = 0; c < toClear.length; c++) {
+          toClear[c].removeAttribute('data-agy-turn');
+        }
+        for (var m = 0; m < toMark.length; m += 2) {
+          var mel = toMark[m];
+          mel.style.setProperty('--agy-turn-h', toMark[m + 1] + 'px');
+          mel.setAttribute('data-agy-turn', 'final');
         }
       } catch (_) {}
     }
-    function scheduleSync() {
-      if (scheduled) return;
-      scheduled = true;
-      if (typeof global.setTimeout === 'function') {
-        global.setTimeout(syncLongChatClass, 200);
-      } else {
-        syncLongChatClass();
-      }
+
+    function schedule() {
+      if (timer) return;
+      timer = setTimeout(syncTurns, 180);
     }
-    syncLongChatClass();
-    if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
-      global.__AG_DOM_HUB__.subscribe(scheduleSync, { structuralOnly: true });
-    } else if (typeof global.MutationObserver === 'function' && (documentRef.body || documentRef.documentElement)) {
-      var obs = new global.MutationObserver(scheduleSync);
+
+    if (win.__AG_DOM_HUB__ && typeof win.__AG_DOM_HUB__.subscribe === 'function') {
+      win.__AG_DOM_HUB__.subscribe(schedule, { structuralOnly: true });
+    } else if (typeof win.MutationObserver === 'function' && (documentRef.body || documentRef.documentElement)) {
+      var obs = new win.MutationObserver(schedule);
       obs.observe(documentRef.body || documentRef.documentElement, { childList: true, subtree: true });
     }
+    if (typeof win.addEventListener === 'function') {
+      win.addEventListener('agy:stream-idle', schedule, { passive: true });
+    }
+    documentRef.addEventListener('focusin', schedule, { capture: true, passive: true });
+    syncTurns();
   } catch (_) {}
 }
-installLongChatDensity(doc);
+installDynamicTurnVisibility(global, doc);
 
 function installScrollLtpoBridge(win, documentRef) {
   try {
@@ -1061,6 +1307,7 @@ function installScrollLtpoBridge(win, documentRef) {
       if (active === next) return;
       active = next;
       win.__AG_TOUCH_SCROLLING__ = next;
+      win.__AG_IS_SCROLLING__ = next;
       try {
         if (win.Android && typeof win.Android.onWebScrollState === 'function' && win.__AG_NATIVE_BRIDGE_TOKEN__) {
           win.Android.onWebScrollState(String(win.__AG_NATIVE_BRIDGE_TOKEN__), next);

@@ -412,72 +412,82 @@ public final class CoreServerService extends Service {
     }
 
     private void startBackgroundDaemon() {
-        daemonStarterFuture = bgExecutor.submit(() -> {
-            // Env install (phase 2) can take longer on first run; retry with backoff until the
-            // native binary or python daemon appears or the service is destroyed.
-            final int maxAttempts = 10;
-            for (int attempt = 1; attempt <= maxAttempts && CoreRuntimeState.serviceActive && !destroyed; attempt++) {
-                File nativeUsrAgy = new File(getFilesDir(), "usr/bin/agy");
-                File nativeRtAgy = new File(getFilesDir(), "runtime/bin/agy");
-                boolean hasNativeAgy = (!"1".equals(System.getenv("AGY_DISABLE_NATIVE")))
-                        && ((nativeUsrAgy.isFile() && nativeUsrAgy.canExecute())
-                        || (nativeRtAgy.isFile() && nativeRtAgy.canExecute()));
-                long delayMs = attempt == 1 ? (hasNativeAgy ? 1500L : 3000L)
-                        : (attempt <= 4 ? 3000L : (attempt <= 7 ? 6000L : 10000L));
-                try {
-                    Thread.sleep(delayMs);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                File filesDir = getFilesDir();
-                File prefix = new File(filesDir, "usr");
-                com.agy.runtime.ShellBridgeInstaller.repairPluginLaunchers(prefix, filesDir);
-                if (!hasNativeAgy) {
-                    File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
-                    if (!daemonBin.isFile()) {
-                        continue;
-                    }
-                    if (!daemonBin.canExecute() && !daemonBin.setExecutable(true, false)) {
-                        Log.w(TAG, "agy-daemon exists but is not executable");
-                        continue;
-                    }
-                    File python3 = new File(getFilesDir(), "usr/bin/python3");
-                    if (!python3.isFile()) {
-                        continue;
-                    }
-                }
-                try {
-                    Log.i(TAG, "Starting autonomous background daemon (attempt " + attempt + ")...");
-                    ProcessBuilder pb = new ProcessBuilder(buildDaemonCommand(getFilesDir(), "start"));
-                    pb.directory(getFilesDir());
-                    pb.redirectErrorStream(true);
-                    configureDaemonProcess(pb, getFilesDir(), getPackageName(), resolveGatewayPort());
-                    Process p = pb.start();
-                    boolean finished = p.waitFor(5000, TimeUnit.MILLISECONDS);
-                    if (!finished) {
-                        Log.w(TAG, "agy-daemon start timed out after 5000ms (attempt " + attempt + ")");
-                        p.destroyForcibly();
-                        continue;
-                    }
-                    int rc = p.exitValue();
-                    String output = readBoundedProcessOutput(p, rc != 0);
-                    if (rc == 0) {
-                        Log.i(TAG, "agy-daemon started successfully"
-                                + (output.isEmpty() ? "" : ": " + output));
-                        return;
-                    }
-                    Log.w(TAG, "agy-daemon start exited with code " + rc
-                            + " (attempt " + attempt + ")"
-                            + (output.isEmpty() ? "" : ": " + output));
-                } catch (Exception e) {
-                    Log.w(TAG, "Failed to start agy-daemon (attempt " + attempt + "): " + e.getMessage());
-                }
-            }
-            if (CoreRuntimeState.serviceActive && !destroyed) {
+        scheduleBackgroundDaemonAttempt(1);
+    }
+
+    private void scheduleBackgroundDaemonAttempt(final int attempt) {
+        final int maxAttempts = 10;
+        if (attempt > maxAttempts || !CoreRuntimeState.serviceActive || destroyed) {
+            if (attempt > maxAttempts && CoreRuntimeState.serviceActive && !destroyed) {
                 Log.w(TAG, "agy-daemon not started: binary missing or failed after retries");
             }
-        });
+            return;
+        }
+        File nativeUsrAgy = new File(getFilesDir(), "usr/bin/agy");
+        File nativeRtAgy = new File(getFilesDir(), "runtime/bin/agy");
+        boolean hasNativeAgy = (!"1".equals(System.getenv("AGY_DISABLE_NATIVE")))
+                && ((nativeUsrAgy.isFile() && nativeUsrAgy.canExecute())
+                || (nativeRtAgy.isFile() && nativeRtAgy.canExecute()));
+        long delayMs = attempt == 1 ? (hasNativeAgy ? 1500L : 3000L)
+                : (attempt <= 4 ? 3000L : (attempt <= 7 ? 6000L : 10000L));
+        daemonStarterFuture = schedExecutor.schedule(() -> {
+            if (!CoreRuntimeState.serviceActive || destroyed) {
+                return;
+            }
+            File filesDir = getFilesDir();
+            File prefix = new File(filesDir, "usr");
+            com.agy.runtime.ShellBridgeInstaller.repairPluginLaunchers(prefix, filesDir);
+            File usrAgy = new File(filesDir, "usr/bin/agy");
+            File rtAgy = new File(filesDir, "runtime/bin/agy");
+            boolean nativeAvailable = (!"1".equals(System.getenv("AGY_DISABLE_NATIVE")))
+                    && ((usrAgy.isFile() && usrAgy.canExecute())
+                    || (rtAgy.isFile() && rtAgy.canExecute()));
+            if (!nativeAvailable) {
+                File daemonBin = new File(filesDir, "usr/bin/agy-daemon");
+                if (!daemonBin.isFile()) {
+                    scheduleBackgroundDaemonAttempt(attempt + 1);
+                    return;
+                }
+                if (!daemonBin.canExecute() && !daemonBin.setExecutable(true, false)) {
+                    Log.w(TAG, "agy-daemon exists but is not executable");
+                    scheduleBackgroundDaemonAttempt(attempt + 1);
+                    return;
+                }
+                File python3 = new File(filesDir, "usr/bin/python3");
+                if (!python3.isFile()) {
+                    scheduleBackgroundDaemonAttempt(attempt + 1);
+                    return;
+                }
+            }
+            try {
+                Log.i(TAG, "Starting autonomous background daemon (attempt " + attempt + ")...");
+                ProcessBuilder pb = new ProcessBuilder(buildDaemonCommand(filesDir, "start"));
+                pb.directory(filesDir);
+                pb.redirectErrorStream(true);
+                configureDaemonProcess(pb, filesDir, getPackageName(), resolveGatewayPort());
+                Process p = pb.start();
+                boolean finished = p.waitFor(5000, TimeUnit.MILLISECONDS);
+                if (!finished) {
+                    Log.w(TAG, "agy-daemon start timed out after 5000ms (attempt " + attempt + ")");
+                    p.destroyForcibly();
+                    scheduleBackgroundDaemonAttempt(attempt + 1);
+                    return;
+                }
+                int rc = p.exitValue();
+                String output = readBoundedProcessOutput(p, rc != 0);
+                if (rc == 0) {
+                    Log.i(TAG, "agy-daemon started successfully"
+                            + (output.isEmpty() ? "" : ": " + output));
+                    return;
+                }
+                Log.w(TAG, "agy-daemon start exited with code " + rc
+                        + " (attempt " + attempt + ")"
+                        + (output.isEmpty() ? "" : ": " + output));
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to start agy-daemon (attempt " + attempt + "): " + e.getMessage());
+            }
+            scheduleBackgroundDaemonAttempt(attempt + 1);
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     private static void stopBackgroundDaemon(File filesDir, String packageName, int gatewayPort) {
@@ -839,6 +849,11 @@ public final class CoreServerService extends Service {
             }
             case CoreIpc.CMD_CHECK_QUOTA_RESETS: {
                 bgExecutor.execute(() -> com.agy.oauth.QuotaResetNotifier.checkAndNotify(CoreServerService.this));
+                break;
+            }
+            case CoreIpc.CMD_TRIGGER_MCP_RECOVERY: {
+                boolean resetBackoff = intent.getBooleanExtra(CoreIpc.EXTRA_ACTIVE, false);
+                McpHealthMonitor.triggerRecovery(this, resetBackoff);
                 break;
             }
             default:

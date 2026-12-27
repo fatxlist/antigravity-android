@@ -45,7 +45,9 @@ public final class SharePayloadExtractor {
             return false;
         }
         String action = intent.getAction();
-        return Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
+        return Intent.ACTION_SEND.equals(action)
+                || Intent.ACTION_SEND_MULTIPLE.equals(action)
+                || Intent.ACTION_PROCESS_TEXT.equals(action);
     }
 
     public static boolean hasStreamUris(Intent intent) {
@@ -103,6 +105,16 @@ public final class SharePayloadExtractor {
     }
 
     private static String extractText(Intent intent) {
+        if (Intent.ACTION_PROCESS_TEXT.equals(intent.getAction())) {
+            CharSequence proc = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+            if (proc != null && proc.length() > 0) {
+                return proc.toString();
+            }
+            String procStr = intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT);
+            if (procStr != null && !procStr.isEmpty()) {
+                return procStr;
+            }
+        }
         CharSequence cs = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if (cs != null && cs.length() > 0) {
             return cs.toString();

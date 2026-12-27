@@ -537,7 +537,7 @@ function createMockDom() {
   assert.ok(oledToggle, 'AMOLED Pure Black toggle must exist in Android Tools');
   assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black defaults off on main');
   oledToggle.dispatchEvent(new windowObj.Event('click', { bubbles: true, cancelable: true }));
-  assert.equal(windowObj.__agMobileBridge.isOledBlack(), true, 'AMOLED Pure Black toggle turns on');
+  assert.equal(windowObj.__agMobileBridge.isOledBlack(), false, 'AMOLED Pure Black toggle turns off');
   const m3Toggle = document.getElementById('ag-mb-toggle-m3-expressive');
   assert.ok(m3Toggle, 'Material 3 Expressive toggle must exist in Android Tools');
   assert.equal(windowObj.__agMobileBridge.isM3Expressive(), false, 'Material 3 Expressive defaults off');
@@ -952,7 +952,10 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('html.agy-extra-keys'), 'Extra-keys bottom safe-area override must be present');
   assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
   assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility on latest');
-  assert.ok(injectedStyle.textContent.includes(':not([data-turn-content="latest"])'), 'Non-latest turns must be scoped for content-visibility');
+  assert.ok(injectedStyle.textContent.includes('[data-agy-turn="final"]'), 'Finalized offscreen turns must use single [data-agy-turn="final"] rule');
+  assert.ok(injectedStyle.textContent.includes('overflow-anchor: auto'), 'Autoscroll viewport must preserve overflow-anchor: auto');
+  assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto var(--agy-turn-h, 220px)'), 'Finalized turns must use measured --agy-turn-h');
+  assert.ok(!injectedStyle.textContent.includes('.scroll-mt-4:not([data-turn-content="latest"])'), 'Competing broad content-visibility selector must be removed');
   assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Scoped content-visibility:auto must be enabled');
   assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto'), 'contain-intrinsic-size:auto must be paired with content-visibility');
   assert.equal(document.documentElement.classList.contains('no-animations'), true, 'no-animations class must be opt-out (on by default)');
@@ -967,6 +970,10 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('steps('), 'low-FPS stepped animation timing must be present');
   assert.ok(!injectedStyle.textContent.includes('will-change: transform'), 'permanent will-change: transform must be removed');
   assert.ok(injectedStyle.textContent.includes('[data-testid="autoscroll-viewport"],'), 'Autoscroll viewport must suppress its mask-image');
+  assert.ok(!injectedStyle.textContent.includes('.settings-modal-container, .onboarding-shell'), 'Settings inner safe-area padding must not apply to non-fullscreen dialogs');
+  assert.ok(injectedStyle.textContent.includes('.settings-modal-container.rounded-none, .onboarding-shell'), 'Fullscreen portrait Settings and onboarding must keep safe-area padding');
+  assert.ok(injectedStyle.textContent.includes('.settings-modal-backdrop:not(.p-0)'), 'Non-fullscreen Settings modal must apply safe-area padding on backdrop');
+  assert.ok(injectedStyle.textContent.includes('@media (orientation: landscape) and (max-height: 540px)'), 'Phone landscape media query must be present');
 
   let resizeCalls = 0;
   let vvResizeCalls = 0;
@@ -3207,5 +3214,151 @@ function createMockDom() {
   assert.ok(webOptCheck.includes('data-agy-long-chat'), 'web_optimizations.js must include data-agy-long-chat');
   assert.ok(mobileBridgeSrc.includes('document.hidden'), 'mobile_bridge.js must guard voice meter with document.hidden');
 
+  // Verify custom_provider.js never injects Custom Providers into Settings modal,
+  // while still injecting into a genuine model-selector-panel.
+  {
+    const wMenu = createMockDom();
+    wMenu.windowObj.localStorage = (() => {
+      const m = {};
+      return { getItem: (k) => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: (k) => { delete m[k]; } };
+    })();
+    wMenu.windowObj.document.head = wMenu.document.head;
+    wMenu.windowObj.document.readyState = 'complete';
+    wMenu.windowObj.__AG_ASSET_VERSION__ = 'v42';
+    wMenu.windowObj.AgyCustomProvider = { __lazy: true };
+    const origQsa = wMenu.MockElement.prototype.querySelectorAll;
+    wMenu.MockElement.prototype.matches = function (sel) {
+      return sel.split(',').some((part) => {
+        const s = part.trim();
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        if (s.startsWith('[')) {
+          const m = s.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+          return m ? (m[2] === undefined ? this.hasAttribute(m[1]) : this.getAttribute(m[1]) === m[2]) : false;
+        }
+        return this.tagName === s.toUpperCase();
+      });
+    };
+    const origInsertBefore = wMenu.MockElement.prototype.insertBefore;
+    if (!origInsertBefore) {
+      wMenu.MockElement.prototype.insertBefore = function (node, ref) {
+        node.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, node);
+        else this.children.push(node);
+        node.isConnected = true;
+        return node;
+      };
+    }
+    wMenu.MockElement.prototype.remove = function () {
+      if (this.parentNode && this.parentNode.removeChild) this.parentNode.removeChild(this);
+    };
+    Object.defineProperty(wMenu.MockElement.prototype, 'parentElement', {
+      get() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; },
+      configurable: true
+    });
+    Object.defineProperty(wMenu.MockElement.prototype, 'nextElementSibling', {
+      get() {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.children.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentNode.children.length ? this.parentNode.children[idx + 1] : null;
+      },
+      configurable: true
+    });
+    wMenu.MockElement.prototype.replaceChildren = function (...nodes) {
+      this.children = [];
+      for (const n of nodes) this.appendChild(n);
+    };
+    void origQsa;
+
+    const settingsDlg = wMenu.document.createElement('div');
+    settingsDlg.setAttribute('role', 'dialog');
+    settingsDlg.className = 'agy-dialog settings-modal-container';
+    const modelsHeading = wMenu.document.createElement('h2');
+    modelsHeading.textContent = 'Models';
+    const geminiBtn = wMenu.document.createElement('button');
+    geminiBtn.textContent = 'Gemini Neon';
+    const claudeBtn = wMenu.document.createElement('button');
+    claudeBtn.textContent = 'Claude Opus';
+    settingsDlg.appendChild(modelsHeading);
+    settingsDlg.appendChild(geminiBtn);
+    settingsDlg.appendChild(claudeBtn);
+    const strayCp = wMenu.document.createElement('div');
+    strayCp.setAttribute('data-agy-cp-injected', '1');
+    settingsDlg.appendChild(strayCp);
+    wMenu.document.body.appendChild(settingsDlg);
+
+    const modelPanel = wMenu.document.createElement('div');
+    modelPanel.setAttribute('data-testid', 'model-selector-panel');
+    wMenu.document.body.appendChild(modelPanel);
+
+    vm.runInNewContext(
+      fs.readFileSync(path.resolve(GEN_DIR, '..', 'src', 'patches', 'custom_provider', 'install.js'), 'utf8')
+        + '\ncpInstallModelMenu();',
+      Object.assign(wMenu.windowObj, {
+        cpGlobal: wMenu.windowObj,
+        cpDoc: wMenu.document,
+        cpStore: {
+          active: () => null,
+          list: () => [],
+          subscribe: () => {}
+        },
+        cpUI: { mount() {}, updateTheme() {}, open() {}, openModel() {} },
+        cpScriptUrl: 'https://127.0.0.1/generated/patches/custom_provider.js',
+        cpElement: (tag, cls, text) => {
+          const el = wMenu.document.createElement(tag);
+          if (cls) el.className = cls;
+          if (text !== undefined) el.textContent = text;
+          return el;
+        }
+      })
+    );
+    assert.equal(settingsDlg.querySelector('[data-agy-cp-injected="1"]'), null, 'Settings modal must never receive Custom Providers menu');
+    assert.ok(modelPanel.querySelector('[data-agy-cp-injected="1"]'), 'Genuine model-selector-panel must still receive Custom Providers menu');
+  }
+
   console.log('test android_settings & custom_provider: OK');
+}
+
+// Launch action contract (Quick Settings tiles: new_run / voice_run)
+{
+  const env = createMockDom();
+  let newConvClicked = 0;
+  let dictationStarted = 0;
+  const newBtn = env.document.createElement('button');
+  newBtn.setAttribute('data-testid', 'new-conversation-button');
+  newBtn.click = () => { newConvClicked += 1; };
+  env.document.body.appendChild(newBtn);
+
+  const composer = env.document.createElement('textarea');
+  composer.setAttribute('placeholder', 'Ask anything');
+  env.document.body.appendChild(composer);
+
+  env.windowObj.Android = {
+    startVoiceDictation() { dictationStarted += 1; return true; },
+    stopVoiceDictation() { return true; },
+    isVoiceDictating() { return false; }
+  };
+
+  vm.runInNewContext(fs.readFileSync(path.join(GEN_DIR, 'patches', 'mobile_bridge.js'), 'utf8'), env.windowObj);
+  assert.equal(typeof env.windowObj.__agLaunchAction, 'function', '__agLaunchAction must be exposed');
+  assert.equal(typeof env.windowObj.__agMobileBridge.launchAction, 'function', '__agMobileBridge.launchAction must be exposed');
+
+  const invalidRes = env.windowObj.__agLaunchAction('bogus');
+  assert.equal(invalidRes.ok, false, 'invalid launch action must be rejected');
+  assert.equal(newConvClicked, 0);
+
+  const newRunRes = env.windowObj.__agLaunchAction('new_run');
+  assert.equal(newRunRes.ok, true);
+  assert.equal(newRunRes.action, 'new_run');
+  assert.equal(newConvClicked, 1, 'new_run must click new conversation button');
+  assert.equal(env.document.activeElement, composer, 'new_run must focus composer');
+  assert.equal(dictationStarted, 0, 'new_run must not start voice dictation');
+
+  const voiceRunRes = env.windowObj.__agLaunchAction('voice_run');
+  assert.equal(voiceRunRes.ok, true);
+  assert.equal(voiceRunRes.action, 'voice_run');
+  assert.equal(newConvClicked, 2, 'voice_run must click new conversation button');
+  assert.equal(dictationStarted, 1, 'voice_run must start native voice dictation');
+
+  console.log('test launch_action: OK');
 }

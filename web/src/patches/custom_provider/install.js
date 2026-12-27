@@ -16,16 +16,35 @@ function cpInstallModelMenu() {
     }
     return null;
   }
+  function isSettingsDialog(node) {
+    if (!node) return false;
+    var element = node.nodeType === 1 ? node : node.parentElement;
+    if (!element) return false;
+    if (typeof element.closest === 'function' && element.closest('.settings-modal-container')) return true;
+    var aria = typeof element.getAttribute === 'function' ? (element.getAttribute('aria-label') || '') : '';
+    if (/^Settings$/i.test(aria.trim())) return true;
+    if (typeof element.querySelector === 'function' && (
+      element.querySelector('input[data-settings-search="true"]') ||
+      element.querySelector('[data-testid="settings-main-scroller"]')
+    )) return true;
+    return false;
+  }
+  function isHiddenDescendant(node) {
+    var element = node && (node.nodeType === 1 ? node : node.parentElement);
+    return !!(element && typeof element.closest === 'function' && element.closest('[hidden],[aria-hidden="true"],[style*="display: none"],[style*="display:none"]'));
+  }
   function isModelMenu(menu, usage) {
-    if (own(menu) || menu.closest('[hidden],[aria-hidden="true"],[data-state="closed"]')) return false;
+    if (own(menu) || isSettingsDialog(menu) || menu.closest('[hidden],[aria-hidden="true"],[data-state="closed"]')) return false;
     if (menu.matches(panelSelector)) return true;
     // Prefer the inner host panel, not its popover/dialog ancestor.
     if (menu.querySelector(panelSelector)) return false;
     if (usage) return true;
     var titled = /^Models?$/i.test(menu.getAttribute('aria-label') || '');
-    menu.querySelectorAll('h1,h2,h3,[role="heading"]').forEach(function (heading) { if (/^Models?$/i.test(text(heading))) titled = true; });
+    menu.querySelectorAll('h1,h2,h3,[role="heading"]').forEach(function (heading) {
+      if (!isHiddenDescendant(heading) && /^Models?$/i.test(text(heading))) titled = true;
+    });
     var models = Array.prototype.filter.call(menu.querySelectorAll('button,[role="menuitem"],[role="option"],[data-testid="model-selector-effort-group"]'), function (row) {
-      return !own(row) && /^(Gemini|Claude|GPT|OpenAI|Grok|DeepSeek|Llama)\b/i.test(text(row));
+      return !own(row) && !isHiddenDescendant(row) && /^(Gemini|Claude|GPT|OpenAI|Grok|DeepSeek|Llama)\b/i.test(text(row));
     });
     // Some menu portals put the Model heading outside the menu content.
     return models.length > 0 && (titled || models.filter(function (row) { return !models.some(function (other) { return other !== row && other.contains(row); }); }).length >= 2);
@@ -85,6 +104,14 @@ function cpInstallModelMenu() {
   }
   function scan() {
     timer = null;
+    if (cpDoc.querySelectorAll) {
+      Array.prototype.forEach.call(cpDoc.querySelectorAll('.settings-modal-container'), function (dlg) {
+        Array.prototype.forEach.call(dlg.querySelectorAll('[data-agy-cp-injected="1"]'), function (el) {
+          if (typeof el.remove === 'function') el.remove();
+          else if (el.parentNode) el.parentNode.removeChild(el);
+        });
+      });
+    }
     var candidates = Array.prototype.filter.call(cpDoc.querySelectorAll(menuSelector), function (menu) { return isModelMenu(menu, usageRow(menu)); });
     candidates.forEach(function (menu) {
       if (!candidates.some(function (other) { return other !== menu && menu.contains(other); })) render(menu, usageRow(menu));
@@ -92,18 +119,35 @@ function cpInstallModelMenu() {
   }
   function schedule() { if (timer === null) timer = cpGlobal.setTimeout(scan, 200); }
   cpStore.subscribe(function () { revision++; schedule(); });
-  if (cpGlobal.MutationObserver) {
+  if (cpGlobal.__AG_DOM_HUB__ && typeof cpGlobal.__AG_DOM_HUB__.subscribe === 'function') {
+    cpGlobal.__AG_DOM_HUB__.subscribe(function (changes) {
+      if (!changes || !changes.length) { schedule(); return; }
+      if (changes.some(function (change) {
+        if (own(change.target)) return false;
+        return Array.prototype.some.call(change.addedNodes || [], function (node) { return !own(node); }) ||
+          Array.prototype.some.call(change.removedNodes || [], function (node) {
+            return !own(node) || (node.nodeType === 1 && node.getAttribute('data-agy-cp-injected') === '1');
+          });
+      })) schedule();
+    }, { structuralOnly: true, outsideChatOnly: true });
+  } else if (cpGlobal.MutationObserver) {
     var observer = new cpGlobal.MutationObserver(function (changes) {
       if (changes.some(function (change) {
         if (own(change.target)) return false;
-        if (change.type !== 'childList') return true;
+        if (change.type !== 'childList') return false;
         return Array.prototype.some.call(change.addedNodes, function (node) { return !own(node); }) || Array.prototype.some.call(change.removedNodes, function (node) {
           return !own(node) || (node.nodeType === 1 && node.getAttribute('data-agy-cp-injected') === '1');
         });
       })) schedule();
     });
-    observer.observe(cpDoc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'data-state'] });
+    observer.observe(cpDoc.body, { childList: true, subtree: true });
   }
+  cpDoc.addEventListener('click', function (ev) {
+    var t = ev && ev.target;
+    if (t && t.closest && t.closest('[data-testid="model-selector-trigger"], [aria-haspopup="menu"], [aria-haspopup="listbox"]')) {
+      cpGlobal.setTimeout(schedule, 80);
+    }
+  }, true);
   scan();
 }
 function cpInstall() {

@@ -199,12 +199,21 @@ public final class AdaptiveFrameRateController {
             }
         }
         if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession == null) {
-            int[] tids = discoverUiAndRenderTids(uiTid);
-            renderThreadAttached = tids.length > 1;
-            perfHintSession = Api31PerfHintHelper.open(activity, tids, 16_666_667L);
+            renderThreadAttached = false;
+            renderThreadProbeAttempts = 0;
+            renderThreadNextProbeNs = 0L;
+            perfHintSession = Api31PerfHintHelper.open(activity, new int[]{uiTid}, 16_666_667L);
         }
         if (activity != null && Build.VERSION.SDK_INT >= 31 && perfHintSession != null) {
             installFrameMetricsListener();
+            if (!renderThreadAttached && frameMetricsHandler != null) {
+                frameMetricsHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        tryAttachRenderThread();
+                    }
+                });
+            }
         }
         touchingOrFlinging = false;
         webScrolling = false;
@@ -431,11 +440,7 @@ public final class AdaptiveFrameRateController {
                     return;
                 }
                 if (!renderThreadAttached) {
-                    int[] tids = discoverUiAndRenderTids(uiTid);
-                    if (tids.length > 1) {
-                        renderThreadAttached = true;
-                        Api31PerfHintHelper.setThreads(perfHintSession, tids);
-                    }
+                    tryAttachRenderThread();
                 }
                 boolean active = touchingOrFlinging || imeAnimating || webScrolling || agentStreaming;
                 if (!active) {
@@ -476,6 +481,26 @@ public final class AdaptiveFrameRateController {
             } catch (Throwable ignored) {
             }
             frameMetricsListener = null;
+        }
+    }
+
+    private volatile int renderThreadProbeAttempts = 0;
+    private volatile long renderThreadNextProbeNs = 0L;
+
+    private void tryAttachRenderThread() {
+        if (renderThreadAttached || perfHintSession == null || renderThreadProbeAttempts >= 6) {
+            return;
+        }
+        long nowNs = System.nanoTime();
+        if (nowNs < renderThreadNextProbeNs) {
+            return;
+        }
+        renderThreadProbeAttempts++;
+        renderThreadNextProbeNs = nowNs + (500_000_000L * renderThreadProbeAttempts);
+        int[] tids = discoverUiAndRenderTids(uiTid);
+        if (tids.length > 1) {
+            renderThreadAttached = true;
+            Api31PerfHintHelper.setThreads(perfHintSession, tids);
         }
     }
 

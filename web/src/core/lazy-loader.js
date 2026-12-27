@@ -160,9 +160,10 @@
     var list = ROUTES[routeName];
     if (!list) return Promise.resolve();
     if (routePromises[routeName]) return routePromises[routeName];
-    var p = Promise.all([load('routes/' + routeName + '.js')].concat(list.map(function (rel) {
+    // Load route patches directly; skip redundant routes/<name>.js wrapper fetch.
+    var p = Promise.all(list.map(function (rel) {
       return load(rel).catch(function () {});
-    }))).catch(function () {});
+    })).catch(function () {});
     routePromises[routeName] = p;
     return p;
   }
@@ -324,17 +325,22 @@
         : function (fn, fallbackMs) { global.setTimeout(fn, fallbackMs); };
       schedule(function () {
         lazy.load('patches/back_navigation.js').catch(function () {});
-        lazy.load('patches/i18n.js').catch(function () {});
+        var uiLoc = '';
+        try { uiLoc = String(global.localStorage && global.localStorage.getItem('ag_ui_locale') || '').toLowerCase(); } catch (_) {}
+        if (uiLoc && uiLoc !== 'en' && uiLoc !== 'default') {
+          lazy.load('patches/i18n.js').catch(function () {});
+        }
         lazy.load('patches/swarm_pane_chip.js').catch(function () {});
         lazy.load('patches/chat_ergonomics.js').catch(function () {});
+        lazy.load('patches/mcp_auto_recovery.js').catch(function () {});
+        if (doc.querySelector && doc.querySelector('[data-testid="autoscroll-viewport"], pre, code[class*="language-"]')) {
+          ensurePrism();
+        }
         if (pendingTriggers.account) {
           pendingTriggers.account = false;
           loadRoute('account');
         }
       }, 600, 2000);
-      if (!global.Prism) {
-        schedule(ensurePrism, 1500, 2500);
-      }
     }, { once: true, passive: true });
   }
   if (typeof doc.addEventListener === 'function') {
@@ -345,6 +351,17 @@
   }
 
   var unsub = null;
+  var prismChatUnsub = null;
+  function maybeUnsubAll() {
+    if (global.Prism && typeof prismChatUnsub === 'function') {
+      try { prismChatUnsub(); } catch (_) {}
+      prismChatUnsub = null;
+    }
+    if (allTriggered() && (global.Prism || prismChatUnsub !== null) && typeof unsub === 'function') {
+      try { unsub(); } catch (_) {}
+      unsub = null;
+    }
+  }
   function onDomBatch(records) {
     if (Array.isArray(records)) {
       for (var i = 0; i < records.length; i++) {
@@ -362,10 +379,7 @@
     } else {
       scanNodeForTriggers(doc);
     }
-    if (allTriggered() && typeof unsub === 'function') {
-      try { unsub(); } catch (_) {}
-      unsub = null;
-    }
+    maybeUnsubAll();
   }
 
   if (doc.readyState && doc.readyState !== 'loading') {
@@ -374,6 +388,17 @@
 
   if (global.__AG_DOM_HUB__ && typeof global.__AG_DOM_HUB__.subscribe === 'function') {
     unsub = global.__AG_DOM_HUB__.subscribe(onDomBatch, { structuralOnly: true, outsideChatOnly: true });
+    if (!global.Prism) {
+      prismChatUnsub = global.__AG_DOM_HUB__.subscribe(function () {
+        if (global.Prism) {
+          maybeUnsubAll();
+          return;
+        }
+        if (doc.querySelector && doc.querySelector('pre, code[class*="language-"]')) {
+          ensurePrism().then(maybeUnsubAll, maybeUnsubAll);
+        }
+      }, { structuralOnly: true });
+    }
   } else if (typeof global.MutationObserver === 'function' && doc.documentElement) {
     try {
       var obs = new global.MutationObserver(onDomBatch);

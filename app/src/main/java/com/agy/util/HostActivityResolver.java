@@ -17,6 +17,9 @@ import com.agy.ui.launcher.LauncherLightActivity;
 public final class HostActivityResolver {
 
     public static final String EXTRA_CASCADE_ID = "com.agy.EXTRA_CASCADE_ID";
+    public static final String EXTRA_LAUNCH_ACTION = "com.agy.EXTRA_LAUNCH_ACTION";
+    public static final String ACTION_NEW_RUN = "new_run";
+    public static final String ACTION_VOICE_RUN = "voice_run";
 
     private HostActivityResolver() {
     }
@@ -67,6 +70,28 @@ public final class HostActivityResolver {
             }
         }
         return MainActivity.class;
+    }
+
+    /** Validates a launch action extra, returning "new_run" or "voice_run", or null. */
+    public static String sanitizeLaunchAction(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (ACTION_NEW_RUN.equals(trimmed) || ACTION_VOICE_RUN.equals(trimmed)) {
+            return trimmed;
+        }
+        return null;
+    }
+
+    /** Builds a reusable launch Intent targeting the resolved host Activity with optional launch action. */
+    public static Intent createLaunchActionIntent(Context context, String action) {
+        Intent intent = createOpenIntent(context);
+        String cleanAction = sanitizeLaunchAction(action);
+        if (cleanAction != null) {
+            intent.putExtra(EXTRA_LAUNCH_ACTION, cleanAction);
+        }
+        return intent;
     }
 
     /** Builds a reusable launch Intent targeting the resolved host Activity. */

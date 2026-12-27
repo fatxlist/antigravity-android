@@ -11,6 +11,7 @@ import ssl
 import copy
 import time
 import json
+import fcntl
 import shlex
 import zlib
 import pathlib
@@ -284,16 +285,58 @@ def load_tasks():
 
 def save_tasks(tasks):
     _ensure_private_dir(CONFIG_DIR)
-    tmp_path = TASKS_FILE + ".tmp"
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(tasks, f, indent=2, ensure_ascii=False)
-    os.replace(tmp_path, TASKS_FILE)
-    os.chmod(TASKS_FILE, 0o600)
+    lock_path = TASKS_FILE + ".lock"
+    lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        tmp_path = f"{TASKS_FILE}.tmp.{os.getpid()}.{threading.get_ident()}"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(tasks, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, TASKS_FILE)
+        os.chmod(TASKS_FILE, 0o600)
+    finally:
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
+        finally:
+            os.close(lfd)
     with _TASKS_CACHE_LOCK:
         _TASKS_CACHE["key"] = None
         _TASKS_CACHE["tasks"] = []
+
+
+def update_tasks(mutator):
+    """Atomically reads, mutates, and persists tasks.json under an exclusive flock."""
+    _ensure_private_dir(CONFIG_DIR)
+    lock_path = TASKS_FILE + ".lock"
+    lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        try:
+            with open(TASKS_FILE, "r", encoding="utf-8") as f:
+                tasks = json.load(f)
+            if not isinstance(tasks, list):
+                tasks = []
+        except Exception:
+            tasks = []
+        result = mutator(tasks)
+        tmp_path = f"{TASKS_FILE}.tmp.{os.getpid()}.{threading.get_ident()}"
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(tasks, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, TASKS_FILE)
+        os.chmod(TASKS_FILE, 0o600)
+    finally:
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
+        finally:
+            os.close(lfd)
+    with _TASKS_CACHE_LOCK:
+        _TASKS_CACHE["key"] = None
+        _TASKS_CACHE["tasks"] = []
+    return result
 
 
 def wake_antigravity_app():

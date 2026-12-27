@@ -39,6 +39,7 @@ src/patches/web_optimizations/terminal_scroll.js
 src/patches/web_optimizations/code-readability.js
 src/patches/web_optimizations/agent-notifications.js
 src/patches/web_optimizations/sidebar-reconcile.js
+src/patches/web_optimizations/streaming.js
 
 bundle iife patches/touch_model_menu.js
 src/patches/touch_model_menu/config.js
@@ -106,6 +107,9 @@ src/patches/startup_ready/public-api.js
 
 bundle iife patches/android_settings.js
 src/patches/android_settings/install.js
+
+bundle iife patches/mcp_auto_recovery.js
+src/patches/mcp_auto_recovery/install.js
 
 bundle iife patches/custom_provider.js
 src/patches/custom_provider/store.js

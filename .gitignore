@@ -17,6 +17,7 @@ tools/r8.jar
 *.bin
 *.idsig
 !modules/core/pristine/language_server.tar.gz
+!modules/core/pristine/language_server.tar.xz
 env/bootstrap/bootstrap.tar.gz
 web/generated/
 web.old_backup/

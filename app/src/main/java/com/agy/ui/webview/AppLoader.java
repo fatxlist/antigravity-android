@@ -112,6 +112,12 @@ public final class AppLoader {
                 + bridge.isVoiceDictating(tok);
     }
 
+    public static void clearCache() {
+        cachedRawIndexHtml = null;
+        cachedHtmlKey = null;
+        cachedInjectedHtml = null;
+    }
+
     private static String resolveAssetVersion(Context context) {
         String base = com.agy.BuildConfig.APP_VERSION_CODE + "_" + com.agy.BuildConfig.CORE_VERSION;
         if (context == null) {

@@ -187,12 +187,16 @@ var cpUI = (function () {
     if (renderTimer !== null) return;
     renderTimer = cpGlobal.setTimeout(function () {
       renderTimer = null;
-      var nearBottom = refs.messages.scrollHeight - refs.messages.scrollTop - refs.messages.clientHeight < 110;
-      var last = refs.messages.lastElementChild;
+      var msgEl = refs.messages;
+      if (!msgEl) return;
+      var nearBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight < 110;
+      var last = msgEl.lastElementChild;
       var message = conversation && conversation.messages[conversation.messages.length - 1];
-      if (last && message && message.role === 'assistant') last.replaceWith(messageNode(message));
-      if (nearBottom) refs.messages.scrollTop = refs.messages.scrollHeight;
-    }, 45);
+      if (last && message && message.role === 'assistant') {
+        last.replaceWith(messageNode(message));
+        if (nearBottom) msgEl.scrollTop = msgEl.scrollHeight;
+      }
+    }, 90);
   }
   function setBusy(value) {
     busy = value;

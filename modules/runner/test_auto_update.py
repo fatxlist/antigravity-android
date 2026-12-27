@@ -22,8 +22,16 @@ class TestAutoUpdate(unittest.TestCase):
         with tempfile.NamedTemporaryFile() as binary:
             binary.write(b"ELF ephemeral self-signed cert" + pem[:-40])
             binary.flush()
-            with self.assertRaisesRegex(RuntimeError, "loopback TLS"):
-                auto_update.require_bundled_cert(binary.name, root)
+            # With per-boot session pinning present in CoreReadyProbe.java, ephemeral Core 2.42+ is allowed.
+            auto_update.require_bundled_cert(binary.name, root)
+            # Without per-boot pinning, a missing static cert must fail closed.
+            with tempfile.TemporaryDirectory() as fake_root:
+                raw_dir = os.path.join(fake_root, "app/src/main/res/raw")
+                os.makedirs(raw_dir, exist_ok=True)
+                with open(os.path.join(raw_dir, "agy_core_cert.pem"), "wb") as out:
+                    out.write(pem)
+                with self.assertRaisesRegex(RuntimeError, "loopback TLS"):
+                    auto_update.require_bundled_cert(binary.name, fake_root)
             binary.write(pem[-40:] + b"\0")
             binary.flush()
             auto_update.require_bundled_cert(binary.name, root)

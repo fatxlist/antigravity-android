@@ -447,24 +447,48 @@ def _open_tar_stream_from_ar(deb_path: str, member_prefix: str):
         dec = bz2.BZ2File(slc, "rb")
         return raw_f, None, dec, tarfile.open(fileobj=dec, mode="r|")
     if mname.endswith(".zst"):
-        data = slc.read()
-        raw_f.close()
         proc = subprocess.Popen(["zstd", "-dc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        stdout_data, _ = proc.communicate(data)
-        if proc.returncode != 0:
-            raise ValueError(f"zstd decode failed for {mname}")
-        bio = io.BytesIO(stdout_data)
-        return None, None, bio, tarfile.open(fileobj=bio, mode="r|")
+        def _feed_zst():
+            try:
+                while True:
+                    chunk = slc.read(65536)
+                    if not chunk:
+                        break
+                    proc.stdin.write(chunk)
+            except Exception:
+                pass
+            finally:
+                try: proc.stdin.close()
+                except Exception: pass
+                raw_f.close()
+        import threading as _th
+        feeder = _th.Thread(target=_feed_zst, daemon=True)
+        feeder.start()
+        return proc, feeder, proc.stdout, tarfile.open(fileobj=proc.stdout, mode="r|")
     return raw_f, None, slc, tarfile.open(fileobj=slc, mode="r|")
 
 
-def _close_ar_stream(raw_f, _unused, dec, tf) -> None:
-    for obj in (tf, dec, raw_f):
+def _close_ar_stream(raw_f, extra, dec, tf) -> None:
+    for obj in (tf, dec):
         if obj is not None:
             try:
                 obj.close()
             except Exception:
                 pass
+    if isinstance(raw_f, subprocess.Popen):
+        try:
+            raw_f.wait(timeout=10)
+        except Exception:
+            try: raw_f.kill()
+            except Exception: pass
+        if extra is not None:
+            try: extra.join(timeout=2)
+            except Exception: pass
+    elif raw_f is not None:
+        try:
+            raw_f.close()
+        except Exception:
+            pass
 
 
 def strip_data_member_path(raw_path: str, strip_count: Optional[int] = 6) -> Tuple[bool, str]:
@@ -776,12 +800,19 @@ def stage_install_deb(
                     rel_files.append(rel)
             elif member.isfile():
                 fobj = tf.extractfile(member)
-                data = fobj.read() if fobj is not None else b""
-                patched = _patch_bytes(data, prefix)
-                if patched is not None:
-                    data = patched
-                with open(dst, "wb") as out:
-                    out.write(data)
+                if fobj is None:
+                    with open(dst, "wb"):
+                        pass
+                elif member.size > 2 * 1024 * 1024:
+                    with open(dst, "wb") as out:
+                        shutil.copyfileobj(fobj, out, length=65536)
+                else:
+                    data = fobj.read()
+                    patched = _patch_bytes(data, prefix)
+                    if patched is not None:
+                        data = patched
+                    with open(dst, "wb") as out:
+                        out.write(data)
                 os.chmod(dst, stat.S_IMODE(member.mode) if member.mode else 0o644)
                 if rel not in seen:
                     seen.add(rel)

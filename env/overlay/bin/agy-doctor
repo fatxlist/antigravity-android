@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# agy-doctor - Unified Antigravity Android environment health check.
+set -uo pipefail
+
+HOME_DIR="${HOME:-/data/user/0/com.agy/files}"
+PREFIX_DIR="${PREFIX:-$HOME_DIR/usr}"
+OK=0
+WARN=0
+FAIL=0
+
+pass() { printf '[OK]   %s\n' "$1"; OK=$((OK + 1)); }
+warn() { printf '[WARN] %s\n' "$1"; WARN=$((WARN + 1)); }
+fail() { printf '[FAIL] %s\n' "$1"; FAIL=$((FAIL + 1)); }
+
+echo "=== Antigravity Doctor ==="
+echo "HOME:   $HOME_DIR"
+echo "PREFIX: $PREFIX_DIR"
+
+# Core state
+STATE_FILE="$HOME_DIR/logs/core.state.json"
+if [ -s "$STATE_FILE" ]; then
+    pass "core.state.json present ($STATE_FILE)"
+    python3 - "$STATE_FILE" <<'PY' 2>/dev/null || warn "core.state.json parse failed"
+import json, os, sys
+d = json.load(open(sys.argv[1]))
+pid = d.get("pid", -1)
+alive = isinstance(pid, int) and pid > 1 and os.path.exists(f"/proc/{pid}")
+print(f"       port={d.get('https_port')} gw={d.get('gateway_port')} pid={pid} alive={alive} ready={d.get('ready')}")
+PY
+else
+    warn "core.state.json missing (core may be stopped)"
+fi
+
+# Gateway port/token
+if [ -s "$HOME_DIR/logs/gateway.port" ] && [ -s "$HOME_DIR/logs/gateway.token" ]; then
+    pass "gateway port/token present (port=$(cat "$HOME_DIR/logs/gateway.port"))"
+else
+    warn "gateway.port or gateway.token missing"
+fi
+
+# TLS cert & DNS
+[ -s "$PREFIX_DIR/etc/tls/cert.pem" ] && pass "CA bundle present" || fail "missing $PREFIX_DIR/etc/tls/cert.pem"
+[ -s "$HOME_DIR/etc/resolv.conf" ] && pass "resolv.conf present" || warn "missing $HOME_DIR/etc/resolv.conf"
+
+# rish / Shizuku
+if command -v rish >/dev/null 2>&1; then
+    if rish -c "id" >/dev/null 2>&1; then
+        pass "Shizuku/rish responsive"
+    else
+        warn "rish found but Shizuku server is not running"
+    fi
+else
+    warn "rish not found in PATH"
+fi
+
+# Daemon
+DAEMON_PID="$HOME_DIR/.gemini/antigravity-app/daemon/daemon.pid"
+if [ -s "$DAEMON_PID" ] && kill -0 "$(cat "$DAEMON_PID" 2>/dev/null)" 2>/dev/null; then
+    pass "agy-daemon running (pid=$(cat "$DAEMON_PID"))"
+else
+    warn "agy-daemon not running"
+fi
+
+# Disk space
+AVAIL_MB="$(python3 -c 'import shutil, sys; print(shutil.disk_usage(sys.argv[1]).free // (1024*1024))' "$HOME_DIR" 2>/dev/null || echo 0)"
+if [ "${AVAIL_MB:-0}" -ge 500 ] 2>/dev/null; then
+    pass "free disk: ${AVAIL_MB} MB"
+else
+    warn "low disk: ${AVAIL_MB} MB free"
+fi
+
+# CPU / atomics
+if grep -q 'atomics' /proc/cpuinfo 2>/dev/null; then
+    pass "CPU supports native ARMv8.1 LSE atomics"
+else
+    pass "CPU ARMv8.0 baseline (liblse_compat emulation path)"
+fi
+
+echo "--- Summary: OK=$OK WARN=$WARN FAIL=$FAIL ---"
+[ "$FAIL" -eq 0 ]

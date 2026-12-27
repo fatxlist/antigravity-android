@@ -4,6 +4,7 @@ probe_server.py - Probes the standalone core HTTP server until active or timeout
 with fail-fast process liveness checks.
 """
 import os
+import ssl
 import sys
 import time
 import urllib.request
@@ -74,7 +75,7 @@ def is_process_alive(pid: int) -> bool:
         return False
 
 def probe(port: int = 45159, timeout_sec: int = 20, pid: Optional[Union[str, int]] = None) -> bool:
-    url = f"http://127.0.0.1:{port}"
+    url = f"https://127.0.0.1:{port}"
     target_pid = resolve_target_pid(pid)
     pid_msg = f" (monitoring PID: {target_pid})" if target_pid else ""
     print(f"[*] Probing core server at {url} (timeout: {timeout_sec}s){pid_msg}...")
@@ -91,8 +92,9 @@ def probe(port: int = 45159, timeout_sec: int = 20, pid: Optional[Union[str, int
             return False
 
         try:
+            ctx = ssl._create_unverified_context()
             req = urllib.request.Request(url, headers={"User-Agent": "AntigravityProbe/1.0"})
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
+            with urllib.request.urlopen(req, timeout=1.5, context=ctx) as resp:
                 status = resp.status
                 print(f"[OK] Server responded with HTTP status {status} in {time.time() - start:.2f}s!")
                 return True

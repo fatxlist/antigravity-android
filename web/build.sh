@@ -209,7 +209,7 @@ else
 
     if command -v node >/dev/null 2>&1; then
         [ -f "$SCRIPT_DIR/tools/split_main.cjs" ] || die "split_main.cjs not found"
-        node --max-old-space-size=512 "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
+        node --max-old-space-size=1024 "$SCRIPT_DIR/tools/split_main.cjs" "$GEN_DIR/main.js" "$MAIN_SPLIT_DIR" "$MAIN_CHUNKS" \
             || die "split_main failed"
     else
         printf 'build.sh: WARNING: node not found; writing unsplit main-00.js fallback\n' >&2

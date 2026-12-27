@@ -38,6 +38,8 @@ public final class NotificationHandler {
     private static final long POST_DEDUPE_MS = 15_000L;
     private static final int MAX_RECENT_POSTS = 64;
     private static final Map<String, Long> RECENT_POSTS = new LinkedHashMap<>();
+    private static volatile boolean channelsInitialized = false;
+    private static volatile int cachedIconResId = -1;
 
     private final Context context;
     private final NotificationManager manager;
@@ -49,7 +51,13 @@ public final class NotificationHandler {
     }
 
     private void initChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
+        if (channelsInitialized || Build.VERSION.SDK_INT < Build.VERSION_CODES.O || manager == null) {
+            return;
+        }
+        synchronized (NotificationHandler.class) {
+            if (channelsInitialized) {
+                return;
+            }
             NotificationChannel tasks = new NotificationChannel(
                     CHANNEL_TASKS, "Antigravity Tasks", NotificationManager.IMPORTANCE_DEFAULT);
             tasks.setDescription("Notifications for ongoing AI agent and environment tasks");
@@ -65,6 +73,7 @@ public final class NotificationHandler {
             subagents.setDescription("Live progress and cancellation controls for running subagents and swarms");
             subagents.setShowBadge(false);
             manager.createNotificationChannel(subagents);
+            channelsInitialized = true;
         }
     }
 

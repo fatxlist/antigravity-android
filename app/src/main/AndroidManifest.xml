@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.agy"
-    android:versionCode="34"
-    android:versionName="2.10.6">
+    android:versionCode="35"
+    android:versionName="2.10.7">
 
     <!-- targetSdk 28 is REQUIRED: Android 10+ (W^X) only allows exec of a binary
          from the app data dir when the app targets API <= 28. The core + glibc
@@ -181,6 +181,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+            <intent-filter android:label="@string/process_text_label">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <receiver
@@ -250,6 +255,28 @@
             android:foregroundServiceType="microphone" />
 
         <service
+            android:name="com.agy.ui.tiles.NewRunTileService"
+            android:label="@string/tile_new_run_label"
+            android:icon="@drawable/ic_qs_new_run"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.agy.ui.tiles.VoiceRunTileService"
+            android:label="@string/tile_voice_run_label"
+            android:icon="@drawable/ic_qs_voice_run"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name="com.agy.accessibility.AgyAccessibilityService"
             android:process=":core"
             android:label="@string/app_name"
@@ -273,6 +300,18 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name="com.agy.ui.widget.AgyAppWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_agy_info" />
+        </receiver>
 
         <provider
             android:name="com.agy.util.AppFileProvider"

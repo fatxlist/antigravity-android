@@ -169,10 +169,8 @@ function installFetchRewrite() {
       if (!resp || typeof resp.clone !== 'function' || typeof global.__agQuotaDetected !== 'function') return;
       if (resp.status === 429) return;
       var clRaw = resp.headers && resp.headers.get ? resp.headers.get('content-length') : null;
-      if (clRaw !== null && clRaw !== '') {
-        var clNum = Number(clRaw);
-        if (isFinite(clNum) && clNum > 65536) return;
-      }
+      var clNum = (clRaw !== null && clRaw !== '') ? Number(clRaw) : NaN;
+      if (isFinite(clNum) && clNum > 65536) return;
       var ct = resp.headers && resp.headers.get ? (resp.headers.get('content-type') || '') : '';
       var ctLower = ct.toLowerCase();
       if (ct && ctLower.indexOf('json') === -1 && ctLower.indexOf('grpc-web') === -1) return;

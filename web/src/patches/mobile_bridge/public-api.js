@@ -50,6 +50,52 @@ function openConversation(cascadeId) {
   return { ok: true, cascadeId: id, path: targetPath };
 }
 
+function findNewConversationButton() {
+  if (!doc || !doc.querySelectorAll) return null;
+  var btns = doc.querySelectorAll('button, [role="button"]');
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    var tid = (b.getAttribute && b.getAttribute('data-testid') || '').toLowerCase();
+    var aria = (b.getAttribute && b.getAttribute('aria-label') || '').toLowerCase();
+    var txt = (b.textContent || '').trim().toLowerCase();
+    if (tid.indexOf('new-conversation') >= 0 || aria.indexOf('new conversation') >= 0 || txt === 'new conversation') {
+      return b;
+    }
+  }
+  return null;
+}
+
+function handleLaunchAction(action) {
+  var act = typeof action === 'string' ? action.trim() : '';
+  if (act !== 'new_run' && act !== 'voice_run') {
+    return { ok: false, reason: 'invalid_launch_action' };
+  }
+  var newBtn = findNewConversationButton();
+  if (newBtn && typeof newBtn.click === 'function') {
+    try { newBtn.click(); } catch (_) {}
+  }
+  var attempts = 0;
+  var maxAttempts = 10;
+  function focusAndMaybeStartVoice() {
+    attempts++;
+    var composer = findComposer();
+    if (composer && typeof composer.focus === 'function') {
+      try { composer.focus(); } catch (_) {}
+      if (act === 'voice_run') {
+        startNativeVoiceDictation();
+      }
+      return;
+    }
+    if (attempts < maxAttempts && typeof global.setTimeout === 'function') {
+      global.setTimeout(focusAndMaybeStartVoice, 120);
+    } else if (act === 'voice_run') {
+      startNativeVoiceDictation();
+    }
+  }
+  focusAndMaybeStartVoice();
+  return { ok: true, action: act };
+}
+
 function installMobileBridge() {
   if (state.installed) return;
   state.installed = true;
@@ -62,9 +108,6 @@ function installMobileBridge() {
       cachedDesktopMode = null;
     });
   }
-  installVoiceWebSocketHook();
-  installMicTrackObserver();
-  installMicrophonePermissionShim();
   installClipboardImageInterceptor();
   installPathClickInterceptor();
   installDesktopComposerErgonomics();
@@ -81,6 +124,11 @@ function installMobileBridge() {
     global.__AG_PENDING_CASCADE_ID__ = null;
     openConversation(pendingConv);
   }
+  if (global.__AG_PENDING_LAUNCH_ACTION__) {
+    var pendingAction = global.__AG_PENDING_LAUNCH_ACTION__;
+    global.__AG_PENDING_LAUNCH_ACTION__ = null;
+    handleLaunchAction(pendingAction);
+  }
 }
 
 // Install WebSocket/mic/permission hooks immediately so early voice checks and connections are observed.
@@ -91,6 +139,7 @@ installMicrophonePermissionShim();
 // Expose top-level native callback hooks immediately (before main.js / onUiReady).
 global.__agDeliverSharedPayload = deliverSharedPayload;
 global.__agOpenConversation = openConversation;
+global.__agLaunchAction = handleLaunchAction;
 global.__agExtraKey = dispatchExtraKey;
 global.__agExtraKeysVisibilityChanged = onExtraKeysVisibilityChanged;
 global.__agDeliverVoiceText = deliverVoiceText;
@@ -102,6 +151,7 @@ global.__agMobileBridge = {
   __installed: true,
   deliverSharedPayload: deliverSharedPayload,
   openConversation: openConversation,
+  launchAction: handleLaunchAction,
   dispatchExtraKey: dispatchExtraKey,
   deliverVoiceText: deliverVoiceText,
   deliverPastedImage: deliverPastedImage,
@@ -115,6 +165,7 @@ global.__agMobileBridge = {
   closeDrawer: function () { setDrawerOpen(false); },
   toggleDrawer: function () { setDrawerOpen(!state.drawerOpen); },
   injectSettingsControls: tryInjectSettingsSection,
+  buildAndroidToolsCard: buildAndroidToolsCard,
   isDesktopMode: getDesktopModeState,
   setDesktopMode: setDesktopModeState,
   isExtraKeysVisible: getExtraKeysState,

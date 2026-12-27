@@ -77,6 +77,7 @@ function installViewport(global, doc) {
     }
     if (typeof global.addEventListener === 'function') {
       global.addEventListener('resize', scheduleViewportSync, { passive: true });
+      global.addEventListener('orientationchange', scheduleViewportSync, { passive: true });
       global.addEventListener('agy:fold-layout', scheduleViewportSync, { passive: true });
     }
   } catch (e) {}

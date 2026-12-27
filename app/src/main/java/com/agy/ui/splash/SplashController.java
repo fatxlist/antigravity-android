@@ -3,12 +3,16 @@ package com.agy.ui.splash;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 
 import com.agy.theme.ThemeColors;
 import com.agy.theme.ThemeManager;
@@ -31,7 +35,10 @@ public final class SplashController {
     private final FrameLayout container;
     private final NativeSplashDotsView nativeDotsView;
 
-    private WebView errorWebView;
+    private View errorOverlayView;
+    private TextView errorTitleView;
+    private TextView errorMessageView;
+    private Button errorRetryButton;
     private SplashRetryListener retryListener;
     private boolean dismissed = false;
     private boolean destroyed = false;
@@ -73,8 +80,8 @@ public final class SplashController {
 
     public void setRetryListener(SplashRetryListener listener) {
         this.retryListener = listener;
-        if (errorWebView != null) {
-            SplashRetryBridge.bind(errorWebView, context, listener);
+        if (errorRetryButton != null) {
+            errorRetryButton.setVisibility(listener != null && lastRetryable ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -178,9 +185,8 @@ public final class SplashController {
         container.setBackgroundColor(backgroundInt());
         nativeDotsView.setDark(isDark());
         nativeDotsView.setAccentColor(splashAccentColor());
-        if (errorWebView != null && !dismissed && (mode == MODE_TRANSIENT || mode == MODE_ERROR)) {
-            SplashOverlayHtml.show(errorWebView, lastTitle, lastMessage,
-                    foreground(), background(), lastRetryable);
+        if (errorOverlayView != null && !dismissed && (mode == MODE_TRANSIENT || mode == MODE_ERROR)) {
+            updateErrorOverlayStyle();
         }
     }
 
@@ -220,56 +226,114 @@ public final class SplashController {
         nativeDotsView.setAccentColor(splashAccentColor());
         nativeDotsView.setVisibility(View.VISIBLE);
         nativeDotsView.startAnimation();
-        if (errorWebView != null) {
-            errorWebView.setVisibility(View.GONE);
+        if (errorOverlayView != null) {
+            errorOverlayView.setVisibility(View.GONE);
         }
     }
 
     private void showErrorOverlay() {
         nativeDotsView.stopAnimation();
         nativeDotsView.setVisibility(View.GONE);
-        WebView wv = ensureErrorWebView();
-        wv.setVisibility(View.VISIBLE);
-        SplashRetryBridge.bind(wv, context, retryListener);
-        SplashOverlayHtml.show(wv, lastTitle, lastMessage,
-                foreground(), background(), lastRetryable);
+        View overlay = ensureErrorOverlay();
+        overlay.setVisibility(View.VISIBLE);
+        if (errorTitleView != null) {
+            errorTitleView.setText(lastTitle != null ? lastTitle : "");
+        }
+        if (errorMessageView != null) {
+            errorMessageView.setText(lastMessage != null ? lastMessage : "");
+        }
+        if (errorRetryButton != null) {
+            errorRetryButton.setVisibility(lastRetryable && retryListener != null ? View.VISIBLE : View.GONE);
+        }
+        updateErrorOverlayStyle();
     }
 
-    private WebView ensureErrorWebView() {
-        if (errorWebView == null) {
-            errorWebView = new WebView(context);
-            errorWebView.setBackgroundColor(Color.TRANSPARENT);
-            WebSettings settings = errorWebView.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            SplashRetryBridge.bind(errorWebView, context, retryListener);
-            container.addView(errorWebView, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
+    private View ensureErrorOverlay() {
+        if (errorOverlayView != null) {
+            return errorOverlayView;
         }
-        return errorWebView;
+        float d = context.getResources().getDisplayMetrics().density;
+        int pad = Math.round(24 * d);
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(pad, pad, pad, pad);
+
+        errorTitleView = new TextView(context);
+        errorTitleView.setTextSize(18f);
+        errorTitleView.setTypeface(Typeface.DEFAULT_BOLD);
+        errorTitleView.setGravity(Gravity.CENTER);
+        card.addView(errorTitleView);
+
+        errorMessageView = new TextView(context);
+        errorMessageView.setTextSize(13f);
+        errorMessageView.setTypeface(Typeface.MONOSPACE);
+        errorMessageView.setPadding(0, Math.round(12 * d), 0, Math.round(18 * d));
+        errorMessageView.setTextIsSelectable(true);
+        card.addView(errorMessageView);
+
+        errorRetryButton = new Button(context);
+        errorRetryButton.setText("Retry");
+        errorRetryButton.setAllCaps(false);
+        GradientDrawable btnBg = new GradientDrawable();
+        btnBg.setCornerRadius(10 * d);
+        btnBg.setColor(0xFF0284C7);
+        errorRetryButton.setBackground(btnBg);
+        errorRetryButton.setTextColor(Color.WHITE);
+        errorRetryButton.setPadding(Math.round(24 * d), Math.round(10 * d), Math.round(24 * d), Math.round(10 * d));
+        errorRetryButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SplashRetryListener l = retryListener;
+                if (l != null) {
+                    l.onRetry();
+                }
+            }
+        });
+        card.addView(errorRetryButton, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
+        FrameLayout centerWrap = new FrameLayout(context);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        centerWrap.addView(card, lp);
+        scroll.addView(centerWrap, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        errorOverlayView = scroll;
+        container.addView(errorOverlayView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return errorOverlayView;
+    }
+
+    private void updateErrorOverlayStyle() {
+        int bg = backgroundInt();
+        int fg = isDark() ? 0xFFF4F4F5 : 0xFF18181B;
+        int subFg = isDark() ? 0xFFA1A1AA : 0xFF52525B;
+        if (errorOverlayView != null) {
+            errorOverlayView.setBackgroundColor(bg);
+        }
+        if (errorTitleView != null) {
+            errorTitleView.setTextColor(fg);
+        }
+        if (errorMessageView != null) {
+            errorMessageView.setTextColor(subFg);
+        }
     }
 
     private void destroyErrorWebView() {
-        WebView wv = errorWebView;
-        errorWebView = null;
-        if (wv == null) {
-            return;
-        }
-        try {
-            container.removeView(wv);
-        } catch (Throwable ignored) {
-        }
-        try {
-            wv.removeJavascriptInterface("SplashRetry");
-        } catch (Throwable ignored) {
-        }
-        try {
-            wv.stopLoading();
-            wv.setWebViewClient(null);
-            wv.setWebChromeClient(null);
-            wv.destroy();
-        } catch (Throwable ignored) {
+        View v = errorOverlayView;
+        errorOverlayView = null;
+        errorTitleView = null;
+        errorMessageView = null;
+        errorRetryButton = null;
+        if (v != null) {
+            try {
+                container.removeView(v);
+            } catch (Throwable ignored) {
+            }
         }
     }
 

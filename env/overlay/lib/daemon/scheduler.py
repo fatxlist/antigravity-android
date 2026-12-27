@@ -387,20 +387,34 @@ def _compute_sleep_seconds(tasks, now, watcher_state=None):
     return max(2.0, min(30.0, wait_sec))
 
 
+_CRON_NEXT_CACHE = {}
+
+
 def _next_cron_epoch_sec(cron_expr, now_ts):
     if not cron_expr or not isinstance(cron_expr, str):
         return None
     base_min = (int(now_ts // 60) + 1) * 60
+    cache_key = (cron_expr, base_min)
+    cached = _CRON_NEXT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    result = None
     for offset in range(1440):
         cand_ts = base_min + offset * 60
         if matches_cron(cron_expr, datetime.fromtimestamp(cand_ts)):
-            return float(cand_ts)
-    # Weekly / day-of-week crons may not match within 24h; search remaining 6 days cleanly.
-    for offset in range(1440, 7 * 1440, 1):
-        cand_ts = base_min + offset * 60
-        if matches_cron(cron_expr, datetime.fromtimestamp(cand_ts)):
-            return float(cand_ts)
-    return None
+            result = float(cand_ts)
+            break
+    if result is None:
+        # Weekly / day-of-week crons may not match within 24h; search remaining 6 days cleanly.
+        for offset in range(1440, 7 * 1440, 1):
+            cand_ts = base_min + offset * 60
+            if matches_cron(cron_expr, datetime.fromtimestamp(cand_ts)):
+                result = float(cand_ts)
+                break
+    if len(_CRON_NEXT_CACHE) > 64:
+        _CRON_NEXT_CACHE.clear()
+    _CRON_NEXT_CACHE[cache_key] = result
+    return result
 
 
 def _compute_next_alarm_epoch_ms(tasks, now=None):

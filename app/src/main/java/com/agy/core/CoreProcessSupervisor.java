@@ -98,12 +98,14 @@ public final class CoreProcessSupervisor {
 
     public void start() {
         stopping = false;
+        CoreReadyProbe.resetSessionCertDigest();
         worker = new Thread(this::runCore, "CoreServerThread");
         worker.start();
     }
 
     public void stop() {
         stopping = true;
+        CoreReadyProbe.resetSessionCertDigest();
         CoreRuntimeState.corePid = -1;
         clearCoreStateFile(appContext.getFilesDir());
         destroy(process);
@@ -136,6 +138,7 @@ public final class CoreProcessSupervisor {
             try {
                 CoreRuntimeState.lastError = null;
                 CoreRuntimeState.restarting = false;
+                CoreReadyProbe.resetSessionCertDigest();
                 CoreRuntimeState.notifyStateChanged();
                 Process proc = CoreLauncher.launch(runtime, appContext.getFilesDir());
                 process = proc;
@@ -146,11 +149,12 @@ public final class CoreProcessSupervisor {
                 }
 
                 final CoreLogWriter.RotatingWriter streamWriter = log;
-                Thread streamer = new Thread(() -> streamLog(proc, streamWriter), "CoreStreamThread");
+                java.util.concurrent.atomic.AtomicBoolean bound = new java.util.concurrent.atomic.AtomicBoolean();
+                Thread streamer = new Thread(() -> streamLog(proc, streamWriter, bound), "CoreStreamThread");
                 streamer.setDaemon(true);
                 streamer.start();
 
-                if (!waitForReady(proc, log)) {
+                if (!waitForReady(proc, log, bound)) {
                     clearCoreStateFile(appContext.getFilesDir());
                     if (stopping) {
                         break;
@@ -247,7 +251,8 @@ public final class CoreProcessSupervisor {
         }
     }
 
-    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log) {
+    private boolean waitForReady(Process proc, CoreLogWriter.RotatingWriter log,
+                                 java.util.concurrent.atomic.AtomicBoolean bound) {
         long start = System.currentTimeMillis();
         String csrf = runtime.getCsrfToken();
         int port = CoreRuntimeState.httpsPort;
@@ -266,7 +271,8 @@ public final class CoreProcessSupervisor {
                 CoreRuntimeState.notifyStateChanged();
                 return false;
             }
-            if (CoreReadyProbe.probeOnce(appContext, port)) {
+            // Only pin after this child confirms ownership of the fixed HTTPS port.
+            if (bound.get() && CoreReadyProbe.probeOnce(appContext, port) && ProcessUtils.isAlive(proc)) {
                 long readyAt = System.currentTimeMillis();
                 long pid = extractPid(proc);
                 CoreRuntimeState.corePid = pid > 0L ? (int) pid : -1;
@@ -320,11 +326,16 @@ public final class CoreProcessSupervisor {
         return body.contains("ERROR");
     }
 
-    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log) {
+    private void streamLog(Process proc, CoreLogWriter.RotatingWriter log,
+                           java.util.concurrent.atomic.AtomicBoolean bound) {
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (!bound.get() && line.contains("listening on fixed port at "
+                        + CoreRuntimeState.httpsPort + " for HTTPS")) {
+                    bound.set(true);
+                }
                 String safeLine = SensitiveDataRedactor.redactLine(line);
                 if (BuildConfig.DEBUG) {
                     Log.d(TAG, safeLine);
@@ -359,6 +370,7 @@ public final class CoreProcessSupervisor {
         JSONObject state = new JSONObject();
         try {
             state.put("ready", true);
+            state.put(CoreIpc.EXTRA_TLS_CERT, CoreReadyProbe.sessionCertificate());
             state.put("https_port", httpsPort);
             state.put("csrf_token", csrfToken != null ? csrfToken : "");
             state.put("base_url", "https://127.0.0.1:" + httpsPort);
@@ -569,6 +581,9 @@ public final class CoreProcessSupervisor {
         return true;
     }
 
+    private static volatile long procScanBackoffUntilNs = 0L;
+    private static final long PROC_SCAN_COOLDOWN_NS = 60_000_000_000L;
+
     private static void reclaimNodeChildren(File agyBin, int parentPid) {
         File taskDir = new File("/proc/" + parentPid + "/task");
         File[] tasks = taskDir.listFiles();
@@ -576,6 +591,7 @@ public final class CoreProcessSupervisor {
         int processed = 0;
         if (tasks != null) {
             Set<Integer> seen = new HashSet<>();
+            byte[] cbuf = new byte[512];
             for (File tDir : tasks) {
                 if (processed >= MAX_RECLAIM_CHILDREN) {
                     break;
@@ -583,34 +599,43 @@ public final class CoreProcessSupervisor {
                 File childrenFile = new File(tDir, "children");
                 try (FileInputStream in = new FileInputStream(childrenFile)) {
                     readAnyChildren = true;
-                    byte[] cbuf = new byte[512];
-                    StringBuilder sb = new StringBuilder();
                     int cn;
+                    int val = 0;
+                    boolean inNum = false;
                     while ((cn = in.read(cbuf)) > 0) {
-                        sb.append(new String(cbuf, 0, cn, StandardCharsets.US_ASCII));
-                    }
-                    String trimmed = sb.toString().trim();
-                    if (!trimmed.isEmpty()) {
-                        String[] tokens = trimmed.split("\\s+");
-                        for (String tok : tokens) {
-                            if (!isAllDigits(tok)) {
-                                continue;
-                            }
-                            int childPid = Integer.parseInt(tok);
-                            if (childPid <= 1 || !seen.add(childPid)) {
-                                continue;
-                            }
-                            if (isNodeProcess(new File("/proc/" + childPid))) {
-                                if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
-                                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
-                                            "--mode", "pageout", "--anon-only");
-                                }
-                                processed++;
-                                if (processed >= MAX_RECLAIM_CHILDREN) {
-                                    break;
+                        for (int i = 0; i < cn; i++) {
+                            byte b = cbuf[i];
+                            if (b >= '0' && b <= '9') {
+                                val = val * 10 + (b - '0');
+                                inNum = true;
+                            } else if (inNum) {
+                                int childPid = val;
+                                val = 0;
+                                inNum = false;
+                                if (childPid > 1 && seen.add(childPid)
+                                        && isNodeProcess(new File("/proc/" + childPid))) {
+                                    if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
+                                        runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
+                                                "--mode", "pageout", "--anon-only");
+                                    }
+                                    processed++;
+                                    if (processed >= MAX_RECLAIM_CHILDREN) {
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        if (processed >= MAX_RECLAIM_CHILDREN) {
+                            break;
+                        }
+                    }
+                    if (inNum && val > 1 && processed < MAX_RECLAIM_CHILDREN
+                            && seen.add(val) && isNodeProcess(new File("/proc/" + val))) {
+                        if (!NativeProcessBridge.tryMemReclaim(val, "pageout", true, 0) && agyBin != null) {
+                            runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(val),
+                                    "--mode", "pageout", "--anon-only");
+                        }
+                        processed++;
                     }
                 } catch (Throwable ignored) {
                 }
@@ -619,6 +644,12 @@ public final class CoreProcessSupervisor {
         if (readAnyChildren) {
             return;
         }
+        // Avoid repeated full /proc scans when kernel/SELinux denies /task/*/children.
+        long nowNs = System.nanoTime();
+        if (nowNs < procScanBackoffUntilNs) {
+            return;
+        }
+        procScanBackoffUntilNs = nowNs + PROC_SCAN_COOLDOWN_NS;
         File[] entries = new File("/proc").listFiles();
         if (entries == null) {
             return;

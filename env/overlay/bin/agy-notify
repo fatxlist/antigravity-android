@@ -1,4 +1,4 @@
-#!/data/user/0/com.agy/files/usr/bin/bash
+#!/usr/bin/env bash
 # agy-notify - Post and manage Android notifications.
 set -e
 

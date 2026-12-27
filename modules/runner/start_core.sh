@@ -120,12 +120,17 @@ if [ -f "$LSE_COMPAT" ]; then
     CMD+=(--preload "$LSE_COMPAT")
 fi
 
+IDE_VER="2.43.1"
+if [ -f "$PROJECT_ROOT/config/app.env" ]; then
+    _cfg_ver="$(grep -E '^IDE_VERSION=' "$PROJECT_ROOT/config/app.env" | head -n1 | cut -d= -f2- | tr -d '"'\'' ')"
+    [ -n "$_cfg_ver" ] && IDE_VER="$_cfg_ver"
+fi
 CMD+=(
     "$CORE"
     --standalone
     --override_ide_name "antigravity"
     --subclient_type "hub"
-    --override_ide_version "2.11.0"
+    --override_ide_version "$IDE_VER"
     --override_user_agent_name "antigravity"
     --https_server_port "$PORT"
     --csrf_token "$CSRF_TOKEN"

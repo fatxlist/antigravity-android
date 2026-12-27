@@ -1,4 +1,4 @@
-#!/data/data/com.agy/files/usr/bin/bash
+#!/usr/bin/env bash
 # util.sh -- shared helpers for pkg.
 
 PKG_VERSION="0.1.0"

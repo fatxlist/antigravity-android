@@ -18,13 +18,13 @@ sys.path.insert(0, os.path.join(MODULES_ROOT, "core", "unpack"))
 import pipeline
 import extractor
 
-EXPECTED_FINAL_SHA = "8cf295ee4692525b74b668aeee15e0201dc35a49e36f391f97fd7af8fd59231f"
+EXPECTED_FINAL_SHA = "825bfdc95709e0b70ad073002e7c69e63aae12a43b8d2a5fd56905af816fe77e"
 
 class TestFullPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp_dir = tempfile.mkdtemp()
-        cls.archive_path = os.path.join(MODULES_ROOT, "core", "pristine", "language_server.tar.gz")
+        cls.archive_path = os.path.join(MODULES_ROOT, "core", "pristine", "language_server.tar.xz")
         shared = os.environ.get("AGY_TEST_CORE_BIN", "").strip()
         if shared and os.path.isfile(shared):
             if os.environ.get("AGY_TEST_CORE_BIN_INPLACE") == "1":

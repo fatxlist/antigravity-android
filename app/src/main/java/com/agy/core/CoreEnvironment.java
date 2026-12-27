@@ -9,7 +9,10 @@ import com.agy.runtime.RuntimeManager;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.IOException;
 import java.util.Locale;
 import java.util.Map;
 
@@ -65,9 +68,7 @@ public final class CoreEnvironment {
         File prefix = new File(files, com.agy.install.EnvPaths.PREFIX_DIR);
         File prefixCert = new File(prefix, "etc/tls/cert.pem");
         File certFile = prefixCert.isFile() ? prefixCert : rm.getCertFile();
-        env.put("SSL_CERT_FILE", certFile.getAbsolutePath());
-        env.put("CURL_CA_BUNDLE", certFile.getAbsolutePath());
-        env.put("GIT_SSL_CAINFO", certFile.getAbsolutePath());
+        applyTlsEnv(env, certFile, new File(rm.appContext().getCacheDir(), "agy-ca-bundle.pem"));
         File opensslConf = new File(prefix, "etc/tls/openssl.cnf");
         if (opensslConf.isFile()) {
             env.put("OPENSSL_CONF", opensslConf.getAbsolutePath());
@@ -186,6 +187,67 @@ public final class CoreEnvironment {
         // RuntimeManager.coreCommand() already preloads it into language_server via the
         // glibc loader's CLI argument: --preload <path>/liblse_compat.so.
         env.remove("LD_PRELOAD");
+    }
+
+    /**
+     * Points TLS-aware tools at {@code baseCert}, or at a merged bundle combining {@code baseCert}
+     * with {@code NODE_EXTRA_CA_CERTS} / {@code REQUESTS_CA_BUNDLE} when either is set to an existing file.
+     */
+    public static void applyTlsEnv(Map<String, String> env, File baseCert, File mergedOut) {
+        if (env == null || baseCert == null) {
+            return;
+        }
+        String bundlePath = baseCert.getAbsolutePath();
+        String extraNode = env.get("NODE_EXTRA_CA_CERTS");
+        String extraReq = env.get("REQUESTS_CA_BUNDLE");
+        File fNode = (extraNode != null && !extraNode.isEmpty()) ? new File(extraNode) : null;
+        File fReq = (extraReq != null && !extraReq.isEmpty()) ? new File(extraReq) : null;
+        if (fNode != null && (!fNode.isFile() || fNode.equals(baseCert))) fNode = null;
+        if (fReq != null && (!fReq.isFile() || fReq.equals(baseCert) || fReq.equals(fNode))) fReq = null;
+
+        if ((fNode != null || fReq != null) && mergedOut != null && baseCert.isFile()) {
+            try {
+                File parent = mergedOut.getParentFile();
+                if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                File tmp = new File(mergedOut.getAbsolutePath() + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    appendFile(baseCert, out);
+                    if (fNode != null) {
+                        out.write('\n');
+                        appendFile(fNode, out);
+                    }
+                    if (fReq != null) {
+                        out.write('\n');
+                        appendFile(fReq, out);
+                    }
+                }
+                if (tmp.renameTo(mergedOut)) {
+                    bundlePath = mergedOut.getAbsolutePath();
+                } else {
+                    tmp.delete();
+                }
+            } catch (IOException e) {
+                Log.w(TAG, "failed to merge proxy CA bundle; using base cert", e);
+            }
+        }
+        env.put("SSL_CERT_FILE", bundlePath);
+        env.put("CURL_CA_BUNDLE", bundlePath);
+        env.put("GIT_SSL_CAINFO", bundlePath);
+        env.put("REQUESTS_CA_BUNDLE", bundlePath);
+        env.put("PIP_CERT", bundlePath);
+        env.put("AWS_CA_BUNDLE", bundlePath);
+        env.put("GRPC_DEFAULT_SSL_ROOTS_FILE_PATH", bundlePath);
+        env.put("npm_config_cafile", bundlePath);
+    }
+
+    private static void appendFile(File src, FileOutputStream out) throws IOException {
+        byte[] buf = new byte[8192];
+        try (FileInputStream in = new FileInputStream(src)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                out.write(buf, 0, n);
+            }
+        }
     }
 
     /** Computes a bounded Go soft memory limit (224..384 MiB, ~3.1% of device RAM, default 288 MiB). */

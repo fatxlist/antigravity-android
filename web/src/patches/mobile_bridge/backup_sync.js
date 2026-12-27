@@ -79,7 +79,7 @@ function buildBackupSyncRows(card) {
         statusLine.textContent = res.restoredCount !== undefined
           ? ('Restored ' + res.restoredCount + ' files (skipped ' + (res.skippedCount || 0) + ')')
           : ('Exported ' + (res.fileCount || 0) + ' files (' + Math.round((res.bytes || 0) / 1024) + ' KB)');
-        if (typeof showToast === 'function') showToast(statusLine.textContent);
+        if (typeof showBridgeToast === 'function') showBridgeToast(statusLine.textContent);
       } else {
         statusLine.textContent = 'Backup error: ' + (res.error || 'unknown');
       }

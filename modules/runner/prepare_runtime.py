@@ -19,7 +19,7 @@ import assemble
 import manifest_verifier
 import pipeline
 
-TARGET_SHA = "8cf295ee4692525b74b668aeee15e0201dc35a49e36f391f97fd7af8fd59231f"
+TARGET_SHA = "825bfdc95709e0b70ad073002e7c69e63aae12a43b8d2a5fd56905af816fe77e"
 DEFAULT_DEST = "/data/user/0/com.agy/files/standalone_runtime"
 
 def _can_reuse_existing(dest_runtime_dir: str, core_dir: str, target_sha: str, native_agy_bin: str) -> bool:
@@ -55,7 +55,7 @@ def prepare(dest_runtime_dir: str = DEFAULT_DEST, native_agy_bin: str = "", reus
 
     dest_runtime_dir = os.path.abspath(dest_runtime_dir)
     core_dir = os.path.join(MODULES_DIR, "core")
-    archive_path = os.path.join(core_dir, "pristine", "language_server.tar.gz")
+    archive_path = os.path.join(core_dir, "pristine", "language_server.tar.xz")
 
     target_sha = TARGET_SHA
     if (reuse_existing or os.environ.get("AGY_REUSE_RUNTIME") == "1") and _can_reuse_existing(dest_runtime_dir, core_dir, target_sha, native_agy_bin):
