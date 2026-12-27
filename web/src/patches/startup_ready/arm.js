@@ -13,8 +13,9 @@ function arm() {
   try {
     if (global.MutationObserver) {
       observer = new MutationObserver(function () {
-        if (isUiRendered()) {
+        if (isUiRendered() || state.signalled) {
           try { observer.disconnect(); } catch (e) {}
+          observer = null;
         }
       });
       var target = global.document.getElementById('root') || global.document.body || global.document.documentElement;
@@ -24,20 +25,11 @@ function arm() {
     }
   } catch (e) {}
 
-  var poller = global.setInterval(function () {
-    if (isUiRendered() || state.signalled) {
-      global.clearInterval(poller);
-      if (observer) {
-        try { observer.disconnect(); } catch (e) {}
-      }
-    }
-  }, 150);
-
   // Fallback: 5.5 seconds maximum waiting time
   global.setTimeout(function () {
-    global.clearInterval(poller);
     if (observer) {
       try { observer.disconnect(); } catch (e) {}
+      observer = null;
     }
     if (isUiRendered()) {
       return;

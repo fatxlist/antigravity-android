@@ -119,18 +119,35 @@ function cpInstallModelMenu() {
   }
   function schedule() { if (timer === null) timer = cpGlobal.setTimeout(scan, 200); }
   cpStore.subscribe(function () { revision++; schedule(); });
-  if (cpGlobal.MutationObserver) {
+  if (cpGlobal.__AG_DOM_HUB__ && typeof cpGlobal.__AG_DOM_HUB__.subscribe === 'function') {
+    cpGlobal.__AG_DOM_HUB__.subscribe(function (changes) {
+      if (!changes || !changes.length) { schedule(); return; }
+      if (changes.some(function (change) {
+        if (own(change.target)) return false;
+        return Array.prototype.some.call(change.addedNodes || [], function (node) { return !own(node); }) ||
+          Array.prototype.some.call(change.removedNodes || [], function (node) {
+            return !own(node) || (node.nodeType === 1 && node.getAttribute('data-agy-cp-injected') === '1');
+          });
+      })) schedule();
+    }, { structuralOnly: true, outsideChatOnly: true });
+  } else if (cpGlobal.MutationObserver) {
     var observer = new cpGlobal.MutationObserver(function (changes) {
       if (changes.some(function (change) {
         if (own(change.target)) return false;
-        if (change.type !== 'childList') return true;
+        if (change.type !== 'childList') return false;
         return Array.prototype.some.call(change.addedNodes, function (node) { return !own(node); }) || Array.prototype.some.call(change.removedNodes, function (node) {
           return !own(node) || (node.nodeType === 1 && node.getAttribute('data-agy-cp-injected') === '1');
         });
       })) schedule();
     });
-    observer.observe(cpDoc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-hidden', 'data-state'] });
+    observer.observe(cpDoc.body, { childList: true, subtree: true });
   }
+  cpDoc.addEventListener('click', function (ev) {
+    var t = ev && ev.target;
+    if (t && t.closest && t.closest('[data-testid="model-selector-trigger"], [aria-haspopup="menu"], [aria-haspopup="listbox"]')) {
+      cpGlobal.setTimeout(schedule, 80);
+    }
+  }, true);
   scan();
 }
 function cpInstall() {

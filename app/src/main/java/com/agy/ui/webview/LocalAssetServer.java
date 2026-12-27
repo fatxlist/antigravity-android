@@ -119,7 +119,7 @@ public final class LocalAssetServer {
         return Collections.unmodifiableMap(headers);
     }
 
-    private static boolean hasVersionQueryParam(String encodedQuery) {
+    public static boolean hasVersionQueryParam(String encodedQuery) {
         if (encodedQuery == null || encodedQuery.isEmpty()) {
             return false;
         }

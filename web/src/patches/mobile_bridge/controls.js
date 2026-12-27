@@ -447,8 +447,18 @@ function buildAndroidToolsCard(onActionDone) {
     langSelect.value = global.__agI18n.getLocale();
   }
   langSelect.addEventListener('change', function () {
+    var nextLoc = langSelect.value;
+    try {
+      if (global.localStorage) global.localStorage.setItem('ag_ui_locale', nextLoc);
+    } catch (_) {}
     if (global.__agI18n && typeof global.__agI18n.setLocale === 'function') {
-      global.__agI18n.setLocale(langSelect.value);
+      global.__agI18n.setLocale(nextLoc);
+    } else if (global.__agLazy && typeof global.__agLazy.load === 'function') {
+      global.__agLazy.load('patches/i18n.js').then(function () {
+        if (global.__agI18n && typeof global.__agI18n.setLocale === 'function') {
+          global.__agI18n.setLocale(nextLoc);
+        }
+      }, function () {});
     }
   });
   langRow.appendChild(langText);
@@ -888,6 +898,13 @@ function scheduleSettingsScan(mutations) {
   if (global.__AG_ANDROID_SETTINGS_TAB__ || doc.getElementById('agy-settings-nav-btn')) {
     var dupSec = doc.getElementById('ag-mb-settings-section');
     if (dupSec && dupSec.parentNode) dupSec.parentNode.removeChild(dupSec);
+    if (typeof settingsObserver === 'function') {
+      try { settingsObserver(); } catch (_) {}
+      settingsObserver = null;
+    } else if (settingsObserver && typeof settingsObserver.disconnect === 'function') {
+      try { settingsObserver.disconnect(); } catch (_) {}
+      settingsObserver = null;
+    }
     return;
   }
   var existing = doc.getElementById('ag-mb-settings-section');

@@ -23,7 +23,6 @@ var STORAGE_KEYS = {
   m3Expressive: 'ag_m3_expressive',
   m3DynamicColor: 'ag_m3_dynamic_color',
   reduceAnimations: 'ag_reduce_animations',
-  pillTop: 'ag_mb_pill_top',
   previewPort: 'ag_mb_preview_port'
 };
 

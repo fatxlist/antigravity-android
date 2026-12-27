@@ -166,6 +166,11 @@ public class MainActivity extends Activity
     private long startupBeginMs = 0L;
     private long lastQuotaCheckElapsedMs = 0L;
     private Boolean lastScheduledLauncherDark = null;
+    private String lastPushedThemeKey = null;
+    private boolean streamWakeActive = false;
+    private boolean appLockPending = false;
+    private boolean appLockRequiredOnResume = false;
+    private static final int REQUEST_APP_LOCK = 2006;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -545,7 +550,6 @@ public class MainActivity extends Activity
         };
         VoiceForegroundService.setStateListener(voiceServiceStateListener);
         coreIpcCoordinator.register(this);
-        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
 
         handleSharedIntent(getIntent());
         handleNotificationIntent(getIntent());
@@ -559,6 +563,10 @@ public class MainActivity extends Activity
             }
         });
         rootLayout.requestApplyInsets();
+        applyFlagSecure(getSharedPreferences("agy_prefs", MODE_PRIVATE).getBoolean("flag_secure_enabled", false));
+        syncKeepScreenOn();
+        installDragAndDrop(rootLayout);
+        registerStaticShortcutsIfNeeded();
         requestStoragePermissions();
 
         rootLayout.post(webViewPreloadTask);
@@ -877,7 +885,158 @@ public class MainActivity extends Activity
         if (VoiceForegroundService.isActive()) {
             notifyVoiceServiceStateChanged(true, VoiceForegroundService.isMuted());
         }
+        syncKeepScreenOn();
+        com.agy.core.BatteryOptimizationHelper.maybePromptOnce(this);
         UpdateChecker.checkSilentlyIfDue(this);
+    }
+
+    public void applyFlagSecure(boolean enabled) {
+        try {
+            if (enabled) {
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            } else {
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void setStreamWakeActive(boolean active) {
+        streamWakeActive = active;
+        syncKeepScreenOn();
+    }
+
+    public void syncKeepScreenOn() {
+        try {
+            boolean pref = getSharedPreferences("agy_prefs", MODE_PRIVATE)
+                    .getBoolean("keep_screen_on_active", false);
+            boolean hold = pref && (streamWakeActive || VoiceForegroundService.isActive()
+                    || (voiceDictation != null && voiceDictation.isListening()));
+            if (hold) {
+                getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void maybeRequestAppLock() {
+        if (appLockPending || !appLockRequiredOnResume) {
+            return;
+        }
+        boolean enabled = getSharedPreferences("agy_prefs", MODE_PRIVATE)
+                .getBoolean("app_lock_enabled", false);
+        if (!enabled) {
+            appLockRequiredOnResume = false;
+            return;
+        }
+        try {
+            android.app.KeyguardManager km =
+                    (android.app.KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            if (km == null || !km.isDeviceSecure()) {
+                appLockRequiredOnResume = false;
+                return;
+            }
+            Intent confirm = km.createConfirmDeviceCredentialIntent("Unlock Antigravity", null);
+            if (confirm != null) {
+                appLockPending = true;
+                startActivityForResult(confirm, REQUEST_APP_LOCK);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void installDragAndDrop(View target) {
+        if (target == null) {
+            return;
+        }
+        target.setOnDragListener(new View.OnDragListener() {
+            @Override
+            public boolean onDrag(View v, android.view.DragEvent event) {
+                if (event == null) {
+                    return false;
+                }
+                int action = event.getAction();
+                if (action == android.view.DragEvent.ACTION_DRAG_STARTED) {
+                    return true;
+                }
+                if (action != android.view.DragEvent.ACTION_DROP) {
+                    return true;
+                }
+                android.content.ClipData clip = event.getClipData();
+                if (clip == null || clip.getItemCount() == 0) {
+                    return false;
+                }
+                android.view.DragAndDropPermissions perms = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    try {
+                        perms = requestDragAndDropPermissions(event);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+                    StringBuilder text = new StringBuilder();
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        android.content.ClipData.Item item = clip.getItemAt(i);
+                        if (item.getUri() != null) {
+                            uris.add(item.getUri());
+                        } else if (item.getText() != null) {
+                            if (text.length() > 0) text.append('\n');
+                            text.append(item.getText());
+                        }
+                    }
+                    Intent synth = new Intent(uris.size() > 1 ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND);
+                    if (!uris.isEmpty()) {
+                        if (uris.size() == 1) {
+                            synth.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+                        } else {
+                            synth.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                        }
+                    }
+                    if (text.length() > 0) {
+                        synth.putExtra(Intent.EXTRA_TEXT, text.toString());
+                    }
+                    handleSharedIntent(synth);
+                    return true;
+                } finally {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && perms != null) {
+                        try { perms.release(); } catch (Throwable ignored) {}
+                    }
+                }
+            }
+        });
+    }
+
+    private void registerStaticShortcutsIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) {
+            return;
+        }
+        try {
+            android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+            if (sm == null) {
+                return;
+            }
+            java.util.List<android.content.pm.ShortcutInfo> list = new java.util.ArrayList<>(2);
+            Intent newIntent = com.agy.util.HostActivityResolver.createLaunchActionIntent(this, com.agy.util.HostActivityResolver.ACTION_NEW_RUN);
+            list.add(new android.content.pm.ShortcutInfo.Builder(this, "new_run")
+                    .setShortLabel("New Chat")
+                    .setLongLabel("Start New Chat")
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(this, com.agy.R.drawable.ic_qs_new_run))
+                    .setIntent(newIntent)
+                    .build());
+            Intent voiceIntent = com.agy.util.HostActivityResolver.createLaunchActionIntent(this, com.agy.util.HostActivityResolver.ACTION_VOICE_RUN);
+            list.add(new android.content.pm.ShortcutInfo.Builder(this, "voice_run")
+                    .setShortLabel("Voice")
+                    .setLongLabel("Start Voice Dictation")
+                    .setIcon(android.graphics.drawable.Icon.createWithResource(this, com.agy.R.drawable.ic_qs_voice_run))
+                    .setIntent(voiceIntent)
+                    .build());
+            sm.setDynamicShortcuts(list);
+        } catch (Throwable ignored) {
+        }
     }
 
     public void setExtraKeysVisible(boolean visible) {
@@ -1056,7 +1215,6 @@ public class MainActivity extends Activity
         if (coreIpcCoordinator != null) {
             coreIpcCoordinator.unregister(this);
         }
-        com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
         handler.removeCallbacks(backgroundTrimTask);
         handler.removeCallbacks(backgroundUiReclaimTask);
@@ -1178,7 +1336,6 @@ public class MainActivity extends Activity
             awaitingStorageSettingsReturn = false;
         }
         CoreRuntimeState.removeStateListener(coreStateListener);
-        com.agy.runtime.NetworkMonitorHolder.removeNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
         handler.removeCallbacks(splashDeadlineTask);
         if (webViewHost != null) {
@@ -1214,6 +1371,9 @@ public class MainActivity extends Activity
             AppLifecycle.setRendererPriority(wv, false);
             AppLifecycle.pause(wv);
             webViewPaused = true;
+        }
+        if (!activityResumed && !destroying && !isChangingConfigurations()) {
+            appLockRequiredOnResume = true;
         }
         if (!activityResumed && !destroying && !isChangingConfigurations() && !shouldKeepWebViewAlive()) {
             handler.removeCallbacks(backgroundTrimTask);
@@ -1266,10 +1426,13 @@ public class MainActivity extends Activity
         }
         if (!CoreRuntimeState.serviceActive || CoreRuntimeState.serverUrl == null) {
             CoreIpc.verifyCoreAliveOrResync(this);
+        } else {
+            CoreIpc.sendTriggerMcpRecovery(getApplicationContext(), false);
         }
+        syncKeepScreenOn();
+        maybeRequestAppLock();
         ensureCoreServiceRunningIfNeeded();
         CoreRuntimeState.addStateListener(coreStateListener);
-        com.agy.runtime.NetworkMonitorHolder.addNetworkChangeListener(networkChangeListener);
         handler.removeCallbacks(coreWatchTask);
         watchCore();
     }
@@ -1333,16 +1496,21 @@ public class MainActivity extends Activity
         }
         if (webViewHost != null && webViewHost.getWebView() != null) {
             String resolved = themeManager != null ? themeManager.getTheme() : "light";
-            String paletteUpdate = "";
-            if (themeManager != null && themeManager.isM3Expressive()) {
-                paletteUpdate = "if(window.__agApplyM3Palette){window.__agApplyM3Palette("
-                        + themeManager.getM3PaletteJson() + "," + themeManager.isM3DynamicColor() + ");}";
+            boolean m3On = themeManager != null && themeManager.isM3Expressive();
+            boolean dynOn = themeManager != null && themeManager.isM3DynamicColor();
+            String paletteJson = m3On ? themeManager.getM3PaletteJson() : "";
+            String themeKey = resolved + "|" + m3On + "|" + dynOn + "|" + paletteJson;
+            if (!themeKey.equals(lastPushedThemeKey)) {
+                lastPushedThemeKey = themeKey;
+                String paletteUpdate = m3On
+                        ? "if(window.__agApplyM3Palette){window.__agApplyM3Palette(" + paletteJson + "," + dynOn + ");}"
+                        : "";
+                webViewHost.getWebView().evaluateJavascript(
+                        "window.__AG_RESOLVED_THEME__='" + resolved + "';"
+                                + paletteUpdate
+                                + "window.__agOnSystemThemeChanged && window.__agOnSystemThemeChanged();",
+                        null);
             }
-            webViewHost.getWebView().evaluateJavascript(
-                    "window.__AG_RESOLVED_THEME__='" + resolved + "';"
-                            + paletteUpdate
-                            + "window.__agOnSystemThemeChanged && window.__agOnSystemThemeChanged();",
-                    null);
         }
     }
 
@@ -1503,6 +1671,15 @@ public class MainActivity extends Activity
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_APP_LOCK) {
+            appLockPending = false;
+            if (resultCode == RESULT_OK) {
+                appLockRequiredOnResume = false;
+            } else {
+                moveTaskToBack(true);
+            }
+            return;
+        }
         if (requestCode == REQUEST_CHAT_IMPORT_FOLDER) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 final android.net.Uri treeUri = data.getData();

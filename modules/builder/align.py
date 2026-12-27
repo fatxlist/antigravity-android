@@ -19,6 +19,7 @@ import zlib
 _STORED_SUFFIXES = (
     ".gz", ".tgz", ".zip", ".png", ".jpg", ".jpeg", ".webp",
     ".mp3", ".ogg", ".aac", ".mp4", ".woff2", ".deb", ".xz", ".zst",
+    ".prof", ".profm",
 )
 _CHUNK_SIZE = 65536
 _SPOOL_THRESHOLD = 2 * 1024 * 1024

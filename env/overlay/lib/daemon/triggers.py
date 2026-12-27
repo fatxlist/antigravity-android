@@ -36,17 +36,20 @@ def check_github_repo(trigger_info, endpoint_type="pulls"):
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
-        last_count_key = f"last_{endpoint_type}_count"
-        last_count = trigger_info.get(last_count_key)
-        current_count = len(data)
-        trigger_info[last_count_key] = current_count
+        last_ids_key = f"last_{endpoint_type}_ids"
+        last_ids = trigger_info.get(last_ids_key)
+        curr_ids = [item.get("id") for item in data if isinstance(item, dict) and item.get("id") is not None]
+        trigger_info[f"last_{endpoint_type}_count"] = len(data)
+        trigger_info[last_ids_key] = curr_ids[:100]
         trigger_info["last_check_ts"] = time.time()
 
-        if last_count is not None and current_count > last_count:
-            item = data[0] if data else {}
-            title = item.get("title", f"New {endpoint_type}")
-            log(f"GitHub trigger fired for {repo} ({endpoint_type}): '{title}'")
-            return True
+        if isinstance(last_ids, list):
+            seen = set(last_ids)
+            new_items = [item for item in data if isinstance(item, dict) and item.get("id") not in seen]
+            if new_items:
+                title = new_items[0].get("title", f"New {endpoint_type}")
+                log(f"GitHub trigger fired for {repo} ({endpoint_type}): '{title}'")
+                return True
     except Exception as e:
         log(f"GitHub check error for {repo}: {redact_secrets(e, (token,))}")
     return False
@@ -75,6 +78,13 @@ def check_battery_condition(trigger_info):
     target_level = trigger_info.get("below_level")
     if target_level is None:
         return False
+    for sys_path in ("/sys/class/power_supply/battery/capacity", "/sys/class/power_supply/BAT0/capacity"):
+        try:
+            with open(sys_path, "r", encoding="utf-8") as bf:
+                val = int(bf.read().strip())
+                return val <= target_level
+        except Exception:
+            pass
     try:
         p = subprocess.run([RISH_BIN, "-c", "dumpsys battery"], stdout=subprocess.PIPE, text=True, timeout=5)
         for line in p.stdout.splitlines():

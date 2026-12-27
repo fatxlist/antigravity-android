@@ -347,7 +347,7 @@ public final class NativeHttpBridge {
                 }
                 return;
             } catch (Throwable ignored) {
-                messagePort = null;
+                // Fall back to evaluateJavascript for this event only; keep port for later chunks.
             }
         }
         // JSON escaping also covers quotes/backslashes in IDs, headers and errors.

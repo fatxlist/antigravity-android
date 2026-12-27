@@ -18,6 +18,7 @@
   var observer = null;
   var observingAttrs = false;
   var pendingRecords = [];
+  var pendingOverflow = false;
   var flushScheduled = false;
   var flushDeferrals = 0;
 
@@ -67,6 +68,7 @@
     flushScheduled = false;
     if (!pendingRecords.length || !subscribers.length) {
       pendingRecords.length = 0;
+      pendingOverflow = false;
       flushDeferrals = 0;
       return;
     }
@@ -81,17 +83,19 @@
     flushDeferrals = 0;
     var batch = pendingRecords;
     pendingRecords = [];
-    var meta = {};
+    var overflowed = pendingOverflow;
+    pendingOverflow = false;
+    var meta = { overflowed: overflowed };
     var list = subscribers;
     dispatchDepth++;
     try {
       for (var i = 0; i < list.length; i++) {
         var sub = list[i];
-        if (sub.structuralOnly) {
+        if (sub.structuralOnly && !overflowed) {
           if (meta.hasStructuralChange === undefined) meta.hasStructuralChange = hasStructuralAddition(batch);
           if (!meta.hasStructuralChange) continue;
         }
-        if (sub.outsideChatOnly) {
+        if (sub.outsideChatOnly && !overflowed) {
           if (meta.hasOutsideChatChange === undefined) meta.hasOutsideChatChange = hasOutsideChatAddition(batch);
           if (!meta.hasOutsideChatChange) continue;
         }
@@ -125,6 +129,7 @@
         observingAttrs = false;
       }
       pendingRecords.length = 0;
+      pendingOverflow = false;
       return;
     }
     var needAttrs = false;
@@ -140,7 +145,17 @@
       try {
         observer = new global.MutationObserver(function (records) {
           if (!records || !records.length) return;
-          for (var i = 0; i < records.length; i++) pendingRecords.push(records[i]);
+          var MAX_PENDING = 400;
+          if (!pendingOverflow) {
+            for (var i = 0; i < records.length; i++) {
+              if (pendingRecords.length >= MAX_PENDING) {
+                pendingOverflow = true;
+                pendingRecords.length = 0;
+                break;
+              }
+              pendingRecords.push(records[i]);
+            }
+          }
           scheduleFlush();
         });
       } catch (_) {

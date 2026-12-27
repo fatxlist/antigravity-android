@@ -69,6 +69,7 @@ public final class CoreIpc {
     public static final String CMD_JS_AGENT_ACTIVE = "js_agent_active";
     public static final String CMD_IDLE_TIMEOUT_CHANGED = "idle_timeout_changed";
     public static final String CMD_CHECK_QUOTA_RESETS = "check_quota_resets";
+    public static final String CMD_TRIGGER_MCP_RECOVERY = "trigger_mcp_recovery";
 
     public static final String EXTRA_FOREGROUND = "foreground";
     public static final String EXTRA_STATUS = "status";
@@ -406,6 +407,12 @@ public final class CoreIpc {
 
     public static void sendCheckQuotaResets(Context context) {
         sendInternal(context, commandIntent(CMD_CHECK_QUOTA_RESETS));
+    }
+
+    public static void sendTriggerMcpRecovery(Context context, boolean resetBackoff) {
+        Intent i = commandIntent(CMD_TRIGGER_MCP_RECOVERY);
+        i.putExtra(EXTRA_ACTIVE, resetBackoff);
+        sendInternal(context, i);
     }
 
     /** Pure-JVM parser for {@code files/logs/core.state.json}. */

@@ -1,4 +1,4 @@
-#!/data/data/com.agy/files/usr/bin/bash
+#!/usr/bin/env bash
 # fetch.sh -- download with sha256 verification and cache.
 # Requires curl, sha256sum, log, die.
 
@@ -32,7 +32,7 @@ fetch() {
     printf 'Get:%s %s%s\n' "$idx" "$url" "$sz_str"
     local cacert_args=()
     [ -s "${PKG_CERT:-}" ] && cacert_args=(--cacert "$PKG_CERT")
-    curl --proto '=https' --tlsv1.2 -# -fL --retry 3 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" \
+    curl --proto '=https' --tlsv1.2 -# -fL --retry 3 --connect-timeout 20 --max-time 300 "${cacert_args[@]}" -o "$out.part" "$url" \
         || { rm -f "$out.part"; die "download failed: $url"; }
     if [ -n "$sha" ]; then
         have="$(sha256sum "$out.part" | cut -d' ' -f1)"
@@ -121,7 +121,7 @@ fetch_batch() {
                 mkdir -p "$(dirname "$out")"
                 local cacert_args=()
                 [ -s "${PKG_CERT:-}" ] && cacert_args=(--cacert "$PKG_CERT")
-                curl --proto '=https' --tlsv1.2 -sSfL --retry 2 --connect-timeout 20 "${cacert_args[@]}" -o "$out.part" "$url" || rm -f "$out.part"
+                curl --proto '=https' --tlsv1.2 -sSfL --retry 2 --connect-timeout 20 --max-time 300 "${cacert_args[@]}" -o "$out.part" "$url" || rm -f "$out.part"
             done
         fi
 

@@ -108,6 +108,13 @@ elif [ -n "$TARGET_CPU" ]; then
     fi
 fi
 
+STAMP_FILE="$OUT_DIR/.libagy_jni.stamp"
+STAMP_VAL="$CPU_FLAG|$(stat -c '%Y:%s' "$SRC_FILE" 2>/dev/null || echo 0)"
+if [ -s "$OUT_SO" ] && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE" 2>/dev/null)" = "$STAMP_VAL" ]; then
+    echo "[OK] Reusing up-to-date JNI library: $OUT_SO ($(stat -c%s "$OUT_SO") bytes)"
+    exit 0
+fi
+
 "$CC_BIN" "${TARGET_FLAGS[@]}" \
     -shared -fPIC -O3 "$CPU_FLAG" \
     -fvisibility=hidden -ffunction-sections -fdata-sections \
@@ -120,5 +127,6 @@ fi
 if [ ! -s "$OUT_SO" ]; then
     fail_or_warn "Compiled JNI library is missing or empty: $OUT_SO"
 fi
+printf '%s' "$STAMP_VAL" > "$STAMP_FILE"
 
 echo "[OK] Built JNI library: $OUT_SO ($(stat -c%s "$OUT_SO") bytes)"

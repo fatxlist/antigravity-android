@@ -108,9 +108,6 @@ function installMobileBridge() {
       cachedDesktopMode = null;
     });
   }
-  installVoiceWebSocketHook();
-  installMicTrackObserver();
-  installMicrophonePermissionShim();
   installClipboardImageInterceptor();
   installPathClickInterceptor();
   installDesktopComposerErgonomics();
@@ -168,6 +165,7 @@ global.__agMobileBridge = {
   closeDrawer: function () { setDrawerOpen(false); },
   toggleDrawer: function () { setDrawerOpen(!state.drawerOpen); },
   injectSettingsControls: tryInjectSettingsSection,
+  buildAndroidToolsCard: buildAndroidToolsCard,
   isDesktopMode: getDesktopModeState,
   setDesktopMode: setDesktopModeState,
   isExtraKeysVisible: getExtraKeysState,

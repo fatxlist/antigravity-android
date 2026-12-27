@@ -528,14 +528,19 @@ function wrapStreamingFetch(origFetch, url, opts) {
       scheduleStreamIdle();
     }
 
+    var frameParseNeeded = 0;
+
     function containsImmediateControlFrame(chunk) {
       try {
         if (!chunk || !chunk.byteLength) return false;
         frameParseBuf.push(chunk);
         frameParseLen += chunk.byteLength;
-        var buf = mergeByteChunks(frameParseBuf, frameParseLen);
+        // Fast path: skip O(N^2) merge while waiting for a large in-flight frame body.
+        if (frameParseNeeded > 0 && frameParseLen < frameParseNeeded) return false;
+        var buf = frameParseBuf.length === 1 ? frameParseBuf[0] : mergeByteChunks(frameParseBuf, frameParseLen);
         var pos = frameParseOffset;
         var immediate = false;
+        frameParseNeeded = 0;
         while (pos + 5 <= buf.byteLength) {
           var flags = buf[pos];
           if ((flags & ~0x83) !== 0) {
@@ -543,6 +548,7 @@ function wrapStreamingFetch(origFetch, url, opts) {
             frameParseBuf = [];
             frameParseLen = 0;
             frameParseOffset = 0;
+            frameParseNeeded = 0;
             return true;
           }
           var len = ((buf[pos + 1] << 24) >>> 0) + (buf[pos + 2] << 16) + (buf[pos + 3] << 8) + buf[pos + 4];
@@ -551,16 +557,20 @@ function wrapStreamingFetch(origFetch, url, opts) {
             frameParseBuf = [];
             frameParseLen = 0;
             frameParseOffset = 0;
+            frameParseNeeded = 0;
             return true;
           }
           if ((flags & 0x82) !== 0) {
             immediate = true;
           }
-          if (pos + 5 + len > buf.byteLength) break;
+          if (pos + 5 + len > buf.byteLength) {
+            frameParseNeeded = 5 + len;
+            break;
+          }
           pos += 5 + len;
         }
         if (pos > 0) {
-          var rem = buf.slice(pos);
+          var rem = buf.subarray(pos);
           frameParseBuf = rem.byteLength ? [rem] : [];
           frameParseLen = rem.byteLength;
           frameParseOffset = 0;

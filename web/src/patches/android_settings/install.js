@@ -263,8 +263,124 @@ function buildPane(onClose) {
   if (bridge && typeof bridge.relaunchApp === 'function') {
     toolActions.appendChild(makeButton('Relaunch Core', function () { bridge.relaunchApp(getToken()); }));
   }
+  toolActions.appendChild(makeButton('Reconnect MCP', function () {
+    if (global.__AG_MCP_RECOVERY__ && typeof global.__AG_MCP_RECOVERY__.checkAndRecover === 'function') {
+      global.__AG_MCP_RECOVERY__.checkAndRecover({ force: true, resetBackoff: true });
+    } else if (global.__agLazy && typeof global.__agLazy.load === 'function') {
+      global.__agLazy.load('patches/mcp_auto_recovery.js').then(function () {
+        if (global.__AG_MCP_RECOVERY__ && typeof global.__AG_MCP_RECOVERY__.checkAndRecover === 'function') {
+          global.__AG_MCP_RECOVERY__.checkAndRecover({ force: true, resetBackoff: true });
+        }
+      }, function () {});
+    }
+  }));
   gTools.appendChild(toolActions);
   pane.appendChild(gTools);
+
+  // 2b. Full Android Host Controls (shared single source of truth from mobile_bridge)
+  if (mb && typeof mb.buildAndroidToolsCard === 'function') {
+    var gHost = makeGroup('Host, Appearance & Sync');
+    gHost.appendChild(mb.buildAndroidToolsCard(null));
+    pane.appendChild(gHost);
+  }
+
+  // 2c. Voice Dictation, Wake & Security
+  var gVoiceSec = makeGroup('Dictation, Screen & Security');
+  var langSelect = doc.createElement('select');
+  langSelect.className = 'agy-set-btn';
+  langSelect.setAttribute('aria-label', 'Dictation Language');
+  [['', 'System'], ['ru-RU', 'Русский'], ['en-US', 'English'], ['zh-CN', '中文']].forEach(function (pair) {
+    var o = doc.createElement('option');
+    o.value = pair[0];
+    o.textContent = pair[1];
+    langSelect.appendChild(o);
+  });
+  try {
+    if (bridge && typeof bridge.getVoiceDictationLang === 'function') {
+      langSelect.value = String(bridge.getVoiceDictationLang(getToken()) || '');
+    }
+  } catch (_) {}
+  langSelect.addEventListener('change', function () {
+    try {
+      if (bridge && typeof bridge.setVoiceDictationLang === 'function') {
+        bridge.setVoiceDictationLang(getToken(), langSelect.value);
+      }
+    } catch (_) {}
+  });
+  gVoiceSec.appendChild(makeRow('Dictation Language', 'Speech recognition language.', langSelect));
+
+  var offlineOn = false;
+  try {
+    if (bridge && typeof bridge.isVoiceDictationOffline === 'function') {
+      offlineOn = !!bridge.isVoiceDictationOffline(getToken());
+    }
+  } catch (_) {}
+  gVoiceSec.appendChild(makeRow(
+    'Prefer Offline Dictation',
+    'Use on-device speech model when available.',
+    makeSwitch(offlineOn, function (next) {
+      try {
+        if (bridge && typeof bridge.setVoiceDictationOffline === 'function') {
+          bridge.setVoiceDictationOffline(getToken(), !!next);
+        }
+      } catch (_) {}
+    })
+  ));
+
+  var keepScreenOn = false;
+  try {
+    if (bridge && typeof bridge.isKeepScreenOnEnabled === 'function') {
+      keepScreenOn = !!bridge.isKeepScreenOnEnabled(getToken());
+    }
+  } catch (_) {}
+  gVoiceSec.appendChild(makeRow(
+    'Keep Screen On (Voice / Stream)',
+    'Prevent display sleep while agent is streaming or voice is active.',
+    makeSwitch(keepScreenOn, function (next) {
+      try {
+        if (bridge && typeof bridge.setKeepScreenOnEnabled === 'function') {
+          bridge.setKeepScreenOnEnabled(getToken(), !!next);
+        }
+      } catch (_) {}
+    })
+  ));
+
+  var secureOn = false;
+  try {
+    if (bridge && typeof bridge.isFlagSecureEnabled === 'function') {
+      secureOn = !!bridge.isFlagSecureEnabled(getToken());
+    }
+  } catch (_) {}
+  gVoiceSec.appendChild(makeRow(
+    'Block Screenshots (FLAG_SECURE)',
+    'Hide app content from screenshots and recents.',
+    makeSwitch(secureOn, function (next) {
+      try {
+        if (bridge && typeof bridge.setFlagSecureEnabled === 'function') {
+          bridge.setFlagSecureEnabled(getToken(), !!next);
+        }
+      } catch (_) {}
+    })
+  ));
+
+  var appLockOn = false;
+  try {
+    if (bridge && typeof bridge.isAppLockEnabled === 'function') {
+      appLockOn = !!bridge.isAppLockEnabled(getToken());
+    }
+  } catch (_) {}
+  gVoiceSec.appendChild(makeRow(
+    'App Lock',
+    'Require device screen lock / biometrics when returning to the app.',
+    makeSwitch(appLockOn, function (next) {
+      try {
+        if (bridge && typeof bridge.setAppLockEnabled === 'function') {
+          bridge.setAppLockEnabled(getToken(), !!next);
+        }
+      } catch (_) {}
+    })
+  ));
+  pane.appendChild(gVoiceSec);
 
   // 3. Chat Transfer & Termux Sync
   var gTransfer = makeGroup('Chat Transfer & Termux Sync');

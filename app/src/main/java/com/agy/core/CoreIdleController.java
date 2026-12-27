@@ -231,7 +231,7 @@ public final class CoreIdleController {
             return finishOffThreadEvaluation(targetHost, snapshotEpoch, offThreadBusy);
         }
 
-        Thread t = new Thread(new Runnable() {
+        idleProbeExecutor.execute(new Runnable() {
             @Override
             public void run() {
                 boolean offThreadBusy = true;
@@ -242,11 +242,16 @@ public final class CoreIdleController {
                 }
                 finishOffThreadEvaluation(targetHost, snapshotEpoch, offThreadBusy);
             }
-        }, "CoreIdleCheck");
-        t.setDaemon(true);
-        t.start();
+        });
         return false;
     }
+
+    private static final java.util.concurrent.ExecutorService idleProbeExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "CoreIdleCheck");
+                t.setDaemon(true);
+                return t;
+            });
 
     private boolean finishOffThreadEvaluation(Host targetHost, long snapshotEpoch, boolean offThreadBusy) {
         boolean shouldStop = false;

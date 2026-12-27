@@ -737,10 +737,11 @@ public final class SystemGatewayServer {
         }
         boolean forbiddenManifest = "manifest.json".equalsIgnoreCase(relPath)
                 || (relPath.length() >= 14 && relPath.regionMatches(true, relPath.length() - 14, "/manifest.json", 0, 14));
+        boolean hasVersion = com.agy.ui.webview.LocalAssetServer.hasVersionQueryParam(query);
         LocalAssetServer.ResolvedAsset asset = (relPath.isEmpty() || relPath.startsWith("/")
                 || relPath.contains("..") || relPath.indexOf('\0') >= 0 || forbiddenManifest || canonicalWeb == null)
                 ? null
-                : staticAssetServer.resolveAsset(webDir, canonicalWeb, relPath);
+                : staticAssetServer.resolveAsset(webDir, canonicalWeb, relPath, hasVersion);
         String cors = assetCorsHeaders(headers);
         if (asset == null) {
             byte[] nf = "Not Found".getBytes(StandardCharsets.UTF_8);
@@ -768,7 +769,6 @@ public final class SystemGatewayServer {
                     null,
                     keepAlive);
         }
-        boolean hasVersion = query.contains("v=");
         String cacheControl = hasVersion ? "public, max-age=31536000, immutable" : "no-cache";
         String ctype = asset.encoding != null ? (asset.mime + "; charset=" + asset.encoding) : asset.mime;
         String hdr = "HTTP/1.1 200 OK\r\n"
@@ -798,7 +798,8 @@ public final class SystemGatewayServer {
                         false);
             }
         }
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        int initialCapacity = asset.length > 0 ? (int) Math.min(asset.length, 64L * 1024L) : 4096;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(initialCapacity);
         try (InputStream body = asset.openStream()) {
             if (body != null) {
                 byte[] buf = new byte[16 * 1024];

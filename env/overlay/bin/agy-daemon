@@ -290,7 +290,7 @@ def cmd_status(args):
 # -----------------------------------------------------------------------------
 def cmd_task_add(args):
     tasks = load_tasks()
-    task_id = f"task_{int(time.time() * 1000) % 1000000}"
+    task_id = f"task_{int(time.time() * 1000)}_{os.getpid() % 1000}"
     trigger = {}
 
     if args.delay:
@@ -420,6 +420,7 @@ def cmd_task_remove(args):
             print(json.dumps({"status": "error", "message": msg}))
         else:
             print(f"[agy-daemon] {msg}")
+        sys.exit(1)
 
 
 def cmd_task_pause(args):
@@ -443,6 +444,7 @@ def cmd_task_pause(args):
             print(json.dumps({"status": "error", "message": msg}))
         else:
             print(f"[agy-daemon] {msg}")
+        sys.exit(1)
 
 
 def cmd_task_resume(args):
@@ -467,6 +469,7 @@ def cmd_task_resume(args):
             print(json.dumps({"status": "error", "message": msg}))
         else:
             print(f"[agy-daemon] {msg}")
+        sys.exit(1)
 
 
 def cmd_task_set_quiet(args, quiet_value):
@@ -491,6 +494,7 @@ def cmd_task_set_quiet(args, quiet_value):
             print(json.dumps({"status": "error", "message": msg}))
         else:
             print(f"[agy-daemon] {msg}")
+        sys.exit(1)
 
 
 def cmd_task_run_now(args):
@@ -506,7 +510,7 @@ def cmd_task_run_now(args):
             print(json.dumps({"status": "error", "message": msg}))
         else:
             print(f"[agy-daemon] {msg}")
-        return
+        sys.exit(1)
 
     if getattr(args, "json", False):
         execute_action_async(target_task)
@@ -528,6 +532,7 @@ def cmd_task_logs(args):
             print(t.get("last_output", "(no output recorded)"))
             return
     print(f"[agy-daemon] Task not found: {args.id}")
+    sys.exit(1)
 
 
 def cmd_clear(args):
@@ -650,7 +655,9 @@ def main():
         cmd_stop(args)
     elif args.subcommand == "restart":
         cmd_stop(args)
-        time.sleep(1)
+        deadline = time.time() + 5.0
+        while time.time() < deadline and os.path.exists(PID_FILE):
+            time.sleep(0.1)
         cmd_start(args)
     elif args.subcommand == "status":
         cmd_status(args)

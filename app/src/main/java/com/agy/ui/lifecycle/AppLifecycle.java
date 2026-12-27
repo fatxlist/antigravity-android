@@ -59,6 +59,9 @@ public final class AppLifecycle {
             @Override
             public void run() {
                 host.clearAssetCache();
+                if (criticalTrim || webViewPaused) {
+                    com.agy.ui.webview.AppLoader.clearCache();
+                }
                 WebView wv = host.getWebView();
                 if (!webViewPaused && wv != null) {
                     try {

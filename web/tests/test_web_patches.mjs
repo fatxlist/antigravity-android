@@ -952,7 +952,10 @@ function createMockDom() {
   assert.ok(injectedStyle.textContent.includes('html.agy-extra-keys'), 'Extra-keys bottom safe-area override must be present');
   assert.ok(injectedStyle.textContent.includes('[data-turn-content]'), 'Turn content must be a contain target');
   assert.ok(/\[data-turn-content\][^}]*contain: layout style/s.test(injectedStyle.textContent), 'Turn content must isolate layout/style without content-visibility on latest');
-  assert.ok(injectedStyle.textContent.includes(':not([data-turn-content="latest"])'), 'Non-latest turns must be scoped for content-visibility');
+  assert.ok(injectedStyle.textContent.includes('[data-agy-turn="final"]'), 'Finalized offscreen turns must use single [data-agy-turn="final"] rule');
+  assert.ok(injectedStyle.textContent.includes('overflow-anchor: auto'), 'Autoscroll viewport must preserve overflow-anchor: auto');
+  assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto var(--agy-turn-h, 220px)'), 'Finalized turns must use measured --agy-turn-h');
+  assert.ok(!injectedStyle.textContent.includes('.scroll-mt-4:not([data-turn-content="latest"])'), 'Competing broad content-visibility selector must be removed');
   assert.ok(injectedStyle.textContent.includes('content-visibility: auto'), 'Scoped content-visibility:auto must be enabled');
   assert.ok(injectedStyle.textContent.includes('contain-intrinsic-size: auto'), 'contain-intrinsic-size:auto must be paired with content-visibility');
   assert.equal(document.documentElement.classList.contains('no-animations'), true, 'no-animations class must be opt-out (on by default)');

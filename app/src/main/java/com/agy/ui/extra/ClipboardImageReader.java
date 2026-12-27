@@ -6,6 +6,8 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,7 +38,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class ClipboardImageReader {
 
     private static final String TAG = "ClipboardImageReader";
-    public static final int MAX_IMAGE_BYTES = 12 * 1024 * 1024; // 12 MiB
+    public static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024; // 16 MiB raw read limit
+    private static final int TARGET_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+    private static final int HARD_MAX_PAYLOAD_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_IMAGE_DIMENSION = 2048;
 
     public static final class ImageRef {
         public final Uri uri;
@@ -127,6 +132,11 @@ public final class ClipboardImageReader {
         if (cm == null || !cm.hasPrimaryClip()) {
             return null;
         }
+        // Check MIME metadata before getPrimaryClip() to avoid Android 12+ paste toast on non-image clips.
+        ClipDescription previewDesc = cm.getPrimaryClipDescription();
+        if (previewDesc == null || !hasAnyImageMime(previewDesc)) {
+            return null;
+        }
         ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) {
             return null;
@@ -144,6 +154,19 @@ public final class ClipboardImageReader {
             }
         }
         return null;
+    }
+
+    private static boolean hasAnyImageMime(ClipDescription desc) {
+        if (desc.hasMimeType("image/*")) {
+            return true;
+        }
+        int count = desc.getMimeTypeCount();
+        for (int i = 0; i < count; i++) {
+            if (isImageMime(desc.getMimeType(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static String detectImageMime(Context context, Uri uri, ClipDescription desc) {
@@ -256,9 +279,94 @@ public final class ClipboardImageReader {
             throw new IOException("empty image");
         }
 
+        if (bytes.length > TARGET_MAX_PAYLOAD_BYTES) {
+            if ("image/gif".equalsIgnoreCase(resolvedMime)) {
+                if (bytes.length > HARD_MAX_PAYLOAD_BYTES) {
+                    throw new IOException("GIF exceeds 6 MiB payload limit");
+                }
+            } else {
+                ScaledResult scaled = downscaleAndCompress(bytes, resolvedMime);
+                if (scaled == null || scaled.bytes.length > HARD_MAX_PAYLOAD_BYTES) {
+                    throw new IOException("oversized image could not be compressed under 6 MiB");
+                }
+                bytes = scaled.bytes;
+                resolvedMime = scaled.mimeType;
+            }
+        }
+
         String name = resolveFileName(context, uri, resolvedMime);
         String base64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
         return new ImagePayload(base64, resolvedMime, name);
+    }
+
+    private static final class ScaledResult {
+        final byte[] bytes;
+        final String mimeType;
+
+        ScaledResult(byte[] bytes, String mimeType) {
+            this.bytes = bytes;
+            this.mimeType = mimeType;
+        }
+    }
+
+    private static ScaledResult downscaleAndCompress(byte[] raw, String origMime) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(raw, 0, raw.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return null;
+        }
+
+        int sample = 1;
+        int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+        while ((maxDim / sample) > MAX_IMAGE_DIMENSION) {
+            sample *= 2;
+        }
+
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length, opts);
+        if (bmp == null) {
+            return null;
+        }
+
+        try {
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            int longest = Math.max(w, h);
+            if (longest > MAX_IMAGE_DIMENSION) {
+                float scale = (float) MAX_IMAGE_DIMENSION / (float) longest;
+                int nw = Math.max(1, Math.round(w * scale));
+                int nh = Math.max(1, Math.round(h * scale));
+                Bitmap resized = Bitmap.createScaledBitmap(bmp, nw, nh, true);
+                if (resized != bmp) {
+                    bmp.recycle();
+                    bmp = resized;
+                }
+            }
+
+            boolean keepAlpha = bmp.hasAlpha()
+                    && ("image/png".equalsIgnoreCase(origMime) || "image/webp".equalsIgnoreCase(origMime));
+            ByteArrayOutputStream out = new ByteArrayOutputStream(256 * 1024);
+            if (keepAlpha) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
+                if (out.size() <= TARGET_MAX_PAYLOAD_BYTES) {
+                    return new ScaledResult(out.toByteArray(), "image/png");
+                }
+            }
+
+            int[] qualities = new int[]{88, 76, 64, 52};
+            for (int q : qualities) {
+                out.reset();
+                bmp.compress(Bitmap.CompressFormat.JPEG, q, out);
+                if (out.size() <= TARGET_MAX_PAYLOAD_BYTES || q == qualities[qualities.length - 1]) {
+                    return new ScaledResult(out.toByteArray(), "image/jpeg");
+                }
+            }
+            return null;
+        } finally {
+            bmp.recycle();
+        }
     }
 
     private static InputStream openSafeStream(Context context, Uri uri) throws IOException {
@@ -298,7 +406,7 @@ public final class ClipboardImageReader {
         while ((n = in.read(buf)) != -1) {
             total += n;
             if (total > maxBytes) {
-                throw new IOException("image exceeds 12 MiB limit");
+                throw new IOException("image exceeds " + (maxBytes / (1024 * 1024)) + " MiB limit");
             }
             out.write(buf, 0, n);
         }

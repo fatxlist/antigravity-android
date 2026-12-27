@@ -259,8 +259,21 @@ public final class CoreIdlePolicy {
     }
 
     private static boolean isValidCronExpr(String expr) {
-        String[] fields = expr.trim().split("\\s+");
-        return fields.length == 5;
+        if (expr == null) {
+            return false;
+        }
+        int count = 0;
+        boolean inTok = false;
+        for (int i = 0; i < expr.length(); i++) {
+            boolean ws = Character.isWhitespace(expr.charAt(i));
+            if (!ws && !inTok) {
+                count++;
+                inTok = true;
+            } else if (ws) {
+                inTok = false;
+            }
+        }
+        return count == 5;
     }
 
     private static boolean matchesCronEpochMinute(String expr, long epochMinute) {

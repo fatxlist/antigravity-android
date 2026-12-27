@@ -25,6 +25,7 @@ import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Locale;
+import java.util.regex.Pattern;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
@@ -47,7 +48,41 @@ public final class CoreReadyProbe {
     private static X509Certificate sessionCert;
     private static String sessionDer;
     private static volatile SSLSocketFactory pinnedLoopbackSocketFactory;
+    private static volatile SSLSocketFactory inspectSocketFactory;
     private static volatile X509Certificate cachedBundledCert;
+    private static final Pattern CN_LOCALHOST_PATTERN =
+            Pattern.compile("(?:^|,\\s*)cn=localhost(?:\\s*,|$)");
+    private static volatile long currentRetrySleepMs = RETRY_SLEEP_MS;
+    private static final long MAX_RETRY_SLEEP_MS = 200;
+
+    private static SSLSocketFactory getInspectSocketFactory() throws Exception {
+        SSLSocketFactory cached = inspectSocketFactory;
+        if (cached != null) return cached;
+        synchronized (CoreReadyProbe.class) {
+            if (inspectSocketFactory == null) {
+                TrustManager[] inspectTrust = new TrustManager[]{
+                        new X509TrustManager() {
+                            @Override
+                            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                            }
+
+                            @Override
+                            public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                            }
+
+                            @Override
+                            public X509Certificate[] getAcceptedIssuers() {
+                                return new X509Certificate[0];
+                            }
+                        }
+                };
+                SSLContext ctx = SSLContext.getInstance("TLS");
+                ctx.init(null, inspectTrust, new SecureRandom());
+                inspectSocketFactory = ctx.getSocketFactory();
+            }
+            return inspectSocketFactory;
+        }
+    }
 
     /** Clears the per-boot captured certificate pin (call on core start/stop). */
     public static synchronized void resetSessionCertDigest() {
@@ -55,6 +90,7 @@ public final class CoreReadyProbe {
         sessionDer = null;
         sessionCertDigest = null;
         pinnedLoopbackSocketFactory = null;
+        currentRetrySleepMs = RETRY_SLEEP_MS;
     }
 
     // Only the supervisor captures a pin. UI processes receive the public leaf
@@ -127,7 +163,6 @@ public final class CoreReadyProbe {
             return false;
         }
         if (!isLoopbackPortOpen(port, 50)) {
-            ProcessUtils.sleep(RETRY_SLEEP_MS);
             return false;
         }
         HttpsURLConnection connection = null;
@@ -173,10 +208,18 @@ public final class CoreReadyProbe {
         if (!ready) {
             ready = probeAndCaptureSessionCert(port);
         }
-        if (!ready) {
-            ProcessUtils.sleep(RETRY_SLEEP_MS);
+        if (ready) {
+            currentRetrySleepMs = RETRY_SLEEP_MS;
+        } else {
+            sleepWithBackoff();
         }
         return ready;
+    }
+
+    private static void sleepWithBackoff() {
+        long ms = currentRetrySleepMs;
+        currentRetrySleepMs = Math.min(MAX_RETRY_SLEEP_MS, ms * 2);
+        ProcessUtils.sleep(ms);
     }
 
     /**
@@ -185,28 +228,11 @@ public final class CoreReadyProbe {
      */
     static boolean probeAndCaptureSessionCert(int port) {
         try {
-            TrustManager[] inspectTrust = new TrustManager[]{
-                    new X509TrustManager() {
-                        @Override
-                        public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                        }
-
-                        @Override
-                        public void checkServerTrusted(X509Certificate[] chain, String authType) {
-                        }
-
-                        @Override
-                        public X509Certificate[] getAcceptedIssuers() {
-                            return new X509Certificate[0];
-                        }
-                    }
-            };
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, inspectTrust, new SecureRandom());
+            SSLSocketFactory factory = getInspectSocketFactory();
             try (Socket raw = new Socket()) {
                 raw.connect(new InetSocketAddress("127.0.0.1", port), 800);
                 raw.setSoTimeout(800);
-                try (SSLSocket ssl = (SSLSocket) ctx.getSocketFactory()
+                try (SSLSocket ssl = (SSLSocket) factory
                         .createSocket(raw, "127.0.0.1", port, true)) {
                     ssl.startHandshake();
                     Certificate[] chain = ssl.getSession().getPeerCertificates();
@@ -217,7 +243,7 @@ public final class CoreReadyProbe {
                     String subject = leaf.getSubjectX500Principal() != null
                             ? leaf.getSubjectX500Principal().getName().toLowerCase(Locale.US)
                             : "";
-                    if (!subject.matches(".*(?:^|,\\s*)cn=localhost(?:\\s*,|$).*")) {
+                    if (!CN_LOCALHOST_PATTERN.matcher(subject).find()) {
                         return false;
                     }
                     leaf.checkValidity();
@@ -249,10 +275,19 @@ public final class CoreReadyProbe {
             return false;
         }
         try {
-            X509Certificate x509 = extractX509(cert);
-            if (x509 == null) {
-                return false;
-            }
+            return matchesCert(context, extractX509(cert));
+        } catch (Exception e) {
+            Log.w(TAG, "certificate pin check failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Returns true iff the peer X509Certificate SHA-256 matches the per-boot or bundled core certificate. */
+    public static boolean matchesCert(Context context, X509Certificate x509) {
+        if (context == null || x509 == null) {
+            return false;
+        }
+        try {
             byte[] actual = sha256(x509.getEncoded());
             byte[] session = sessionCertDigest;
             if (session != null) {

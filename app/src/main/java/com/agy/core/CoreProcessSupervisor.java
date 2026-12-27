@@ -581,6 +581,9 @@ public final class CoreProcessSupervisor {
         return true;
     }
 
+    private static volatile long procScanBackoffUntilNs = 0L;
+    private static final long PROC_SCAN_COOLDOWN_NS = 60_000_000_000L;
+
     private static void reclaimNodeChildren(File agyBin, int parentPid) {
         File taskDir = new File("/proc/" + parentPid + "/task");
         File[] tasks = taskDir.listFiles();
@@ -588,6 +591,7 @@ public final class CoreProcessSupervisor {
         int processed = 0;
         if (tasks != null) {
             Set<Integer> seen = new HashSet<>();
+            byte[] cbuf = new byte[512];
             for (File tDir : tasks) {
                 if (processed >= MAX_RECLAIM_CHILDREN) {
                     break;
@@ -595,34 +599,43 @@ public final class CoreProcessSupervisor {
                 File childrenFile = new File(tDir, "children");
                 try (FileInputStream in = new FileInputStream(childrenFile)) {
                     readAnyChildren = true;
-                    byte[] cbuf = new byte[512];
-                    StringBuilder sb = new StringBuilder();
                     int cn;
+                    int val = 0;
+                    boolean inNum = false;
                     while ((cn = in.read(cbuf)) > 0) {
-                        sb.append(new String(cbuf, 0, cn, StandardCharsets.US_ASCII));
-                    }
-                    String trimmed = sb.toString().trim();
-                    if (!trimmed.isEmpty()) {
-                        String[] tokens = trimmed.split("\\s+");
-                        for (String tok : tokens) {
-                            if (!isAllDigits(tok)) {
-                                continue;
-                            }
-                            int childPid = Integer.parseInt(tok);
-                            if (childPid <= 1 || !seen.add(childPid)) {
-                                continue;
-                            }
-                            if (isNodeProcess(new File("/proc/" + childPid))) {
-                                if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
-                                    runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
-                                            "--mode", "pageout", "--anon-only");
-                                }
-                                processed++;
-                                if (processed >= MAX_RECLAIM_CHILDREN) {
-                                    break;
+                        for (int i = 0; i < cn; i++) {
+                            byte b = cbuf[i];
+                            if (b >= '0' && b <= '9') {
+                                val = val * 10 + (b - '0');
+                                inNum = true;
+                            } else if (inNum) {
+                                int childPid = val;
+                                val = 0;
+                                inNum = false;
+                                if (childPid > 1 && seen.add(childPid)
+                                        && isNodeProcess(new File("/proc/" + childPid))) {
+                                    if (!NativeProcessBridge.tryMemReclaim(childPid, "pageout", true, 0) && agyBin != null) {
+                                        runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(childPid),
+                                                "--mode", "pageout", "--anon-only");
+                                    }
+                                    processed++;
+                                    if (processed >= MAX_RECLAIM_CHILDREN) {
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        if (processed >= MAX_RECLAIM_CHILDREN) {
+                            break;
+                        }
+                    }
+                    if (inNum && val > 1 && processed < MAX_RECLAIM_CHILDREN
+                            && seen.add(val) && isNodeProcess(new File("/proc/" + val))) {
+                        if (!NativeProcessBridge.tryMemReclaim(val, "pageout", true, 0) && agyBin != null) {
+                            runQuietNativeCommand(agyBin, "mem-reclaim", String.valueOf(val),
+                                    "--mode", "pageout", "--anon-only");
+                        }
+                        processed++;
                     }
                 } catch (Throwable ignored) {
                 }
@@ -631,6 +644,12 @@ public final class CoreProcessSupervisor {
         if (readAnyChildren) {
             return;
         }
+        // Avoid repeated full /proc scans when kernel/SELinux denies /task/*/children.
+        long nowNs = System.nanoTime();
+        if (nowNs < procScanBackoffUntilNs) {
+            return;
+        }
+        procScanBackoffUntilNs = nowNs + PROC_SCAN_COOLDOWN_NS;
         File[] entries = new File("/proc").listFiles();
         if (entries == null) {
             return;

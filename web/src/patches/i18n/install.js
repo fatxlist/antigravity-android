@@ -92,15 +92,15 @@ if (!global.__AG_I18N_INSTALLED__) {
   function isSkippedNode(node) {
     var el = node && node.nodeType === 1 ? node : (node ? (node.parentElement || node.parentNode) : null);
     if (!el || !el.closest) return false;
-    if (el.closest(CHROME_OVERRIDE_SELECTOR)) return false;
-    return Boolean(el.closest(SKIP_SELECTOR));
+    if (!el.closest(SKIP_SELECTOR)) return false;
+    return !el.closest(CHROME_OVERRIDE_SELECTOR);
   }
 
   function isSkippedElementSelf(el) {
     if (!el) return false;
     if (el.matches) {
-      if (el.matches(CHROME_OVERRIDE_SELECTOR)) return false;
-      return Boolean(el.matches(SKIP_SELECTOR));
+      if (!el.matches(SKIP_SELECTOR)) return false;
+      return !el.matches(CHROME_OVERRIDE_SELECTOR);
     }
     return isSkippedNode(el);
   }

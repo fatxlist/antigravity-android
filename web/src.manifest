@@ -108,6 +108,9 @@ src/patches/startup_ready/public-api.js
 bundle iife patches/android_settings.js
 src/patches/android_settings/install.js
 
+bundle iife patches/mcp_auto_recovery.js
+src/patches/mcp_auto_recovery/install.js
+
 bundle iife patches/custom_provider.js
 src/patches/custom_provider/store.js
 src/patches/custom_provider/client.js

@@ -112,6 +112,7 @@ public final class NetworkMonitorHolder {
                     } catch (Throwable ignored) {
                     }
                 }
+                com.agy.core.McpHealthMonitor.triggerRecovery(appContext, true);
                 com.agy.core.CoreIpc.broadcastNetworkRecovered(appContext);
             }
         });
