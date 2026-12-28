@@ -206,6 +206,48 @@ class Level1And2MainPatchesTest(unittest.TestCase):
         self.assertEqual(out, out2)
 
 
+class CodeBlockStreamingThrottleTest(unittest.TestCase):
+    SAMPLE = (
+        'var t7b=(0,I.forwardRef)(({tokenizationService:a,languageId:b,code:c,'
+        'lineNumbers:d,highlightRange:f,virtualize:g,lineNumberOffset:h=0},k)=>{'
+        'var [l,m]=(0,I.useState)(null),'
+        'n=(0,I.useMemo)(()=>a.getTokensForContent({content:c,language:b}),[a,c,b]),'
+        'p=(0,I.useMemo)(()=>n instanceof Promise?l??[]:n,[n,l]);'
+        '(0,I.useEffect)(()=>{if(n instanceof Promise){var A=!0;n.then(C=>{A&&m(C)});return()=>{A=!1}}},[n]);'
+        'var q=(0,I.useContext)(rM),r=(0,I.useRef)(null),t=!!g,'
+    )
+
+    def test_streaming_append_preserves_line_object_shape(self):
+        import json, re, shutil, subprocess
+        out, changed = patch_main._optimize_code_highlighting(self.SAMPLE)
+        self.assertTrue(changed)
+        self.assertNotIn("_out[_out.length-1].slice()", out)
+        self.assertIn("Array.isArray(_el.tokens)", out)
+        self.assertIn("lineNumber:_out.length+1,tokens:", out)
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        # Extract the streaming fast-path block inside useMemo and execute it on real {lineNumber, tokens} input.
+        m = re.search(r"if\(_pv&&typeof c===\"string\".*?return _out\}", out, re.DOTALL)
+        self.assertIsNotNone(m)
+        script = (
+            "const _pv={lang:'js',code:'a'.repeat(520),fullAt:0,lines:[{lineNumber:1,tokens:[{text:'a',type:'tok'}]}]};"
+            "const c='a'.repeat(520)+'XYZ\\nline2\\n';"
+            "const b='js',_now=100;"
+            "const res=(()=>{" + m.group(0) + "})();"
+            "if(!Array.isArray(res)||res.length!==3)throw new Error('bad len:'+res.length);"
+            "if(res[0].lineNumber!==1||res[0].tokens.length!==2||res[0].tokens[1].text!=='XYZ')throw new Error('bad line0:'+JSON.stringify(res[0]));"
+            "if(res[1].lineNumber!==2||res[1].tokens[0].text!=='line2')throw new Error('bad line1:'+JSON.stringify(res[1]));"
+            "if(res[2].lineNumber!==3||res[2].tokens.length!==0)throw new Error('bad line2:'+JSON.stringify(res[2]));"
+            "if(_pv.lines[0].tokens.length!==1)throw new Error('mutated prev');"
+            "console.log('OK');"
+        )
+        proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
+
 class ErrorBoundaryUiPatchTest(unittest.TestCase):
     SAMPLE = (
         'function vva({error:a}){var [b,c]=I.useState(!1);return I.createElement("div",{style:{padding:".5rem",maxWidth:"100%"}},'
