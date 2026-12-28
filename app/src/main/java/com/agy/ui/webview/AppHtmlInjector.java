@@ -187,6 +187,7 @@ public final class AppHtmlInjector {
                     + "case 'openLocalPath':case 'openLocalPreview':case 'openRemotePortal':case 'installLocalApk':case 'deleteProjectFolder':"
                     + "case 'hasClipboardImage':case 'readClipboardImage':case 'startVoiceService':case 'stopVoiceService':case 'setVoiceMuted':"
                     + "case 'startVoiceDictation':case 'stopVoiceDictation':case 'getMicrophonePermissionState':"
+                    + "case 'acquireWebMicAudioFocus':case 'releaseWebMicAudioFocus':"
                     + "case 'getVoiceDictationLang':case 'setVoiceDictationLang':case 'isVoiceDictationOffline':case 'setVoiceDictationOffline':"
                     + "case 'isKeepScreenOnEnabled':case 'setKeepScreenOnEnabled':case 'setStreamWakeActive':"
                     + "case 'isFlagSecureEnabled':case 'setFlagSecureEnabled':case 'isAppLockEnabled':case 'setAppLockEnabled':"

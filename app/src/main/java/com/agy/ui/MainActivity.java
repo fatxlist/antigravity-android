@@ -374,6 +374,7 @@ public class MainActivity extends Activity
         activeActivity = this;
         logStartup("onCreate");
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         getWindow().setFormat(PixelFormat.OPAQUE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1250,6 +1251,8 @@ public class MainActivity extends Activity
             activityResults.cancelPendingFileChooser();
         }
         if (androidBridge != null) {
+            androidBridge.releaseWebMicAudioFocusInternal();
+            androidBridge.resetStaleCommunicationAudioIfIdle();
             androidBridge.setActivity(null);
         }
         if (splash != null) {
@@ -1366,11 +1369,23 @@ public class MainActivity extends Activity
         activityStarted = false;
         AgentNotifications.setForegroundState(false);
         com.agy.theme.LauncherIconSwitcher.onAppBackgrounded(this);
-        if (!activityResumed && webViewHost != null && !shouldKeepWebViewAlive()) {
-            WebView wv = webViewHost.getWebView();
-            AppLifecycle.setRendererPriority(wv, false);
-            AppLifecycle.pause(wv);
-            webViewPaused = true;
+        if (!activityResumed && !shouldKeepWebViewAlive()) {
+            if (webViewHost != null) {
+                WebView wv = webViewHost.getWebView();
+                if (wv != null && !webViewPaused) {
+                    try {
+                        wv.evaluateJavascript("window.__agCleanupIdleWebAudio&&window.__agCleanupIdleWebAudio();", null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                AppLifecycle.setRendererPriority(wv, false);
+                AppLifecycle.pause(wv);
+                webViewPaused = true;
+            }
+            if (androidBridge != null) {
+                androidBridge.releaseWebMicAudioFocusInternal();
+                androidBridge.resetStaleCommunicationAudioIfIdle();
+            }
         }
         if (!activityResumed && !destroying && !isChangingConfigurations()) {
             appLockRequiredOnResume = true;

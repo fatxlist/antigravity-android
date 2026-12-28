@@ -268,14 +268,103 @@ function stopMicLevelMeter() {
   } catch (_) {}
 }
 
+function acquireWebMicAudioFocusNative() {
+  if (state.webMicAudioFocusHeld) return true;
+  var android = getAndroid();
+  try {
+    if (android && typeof android.acquireWebMicAudioFocus === 'function') {
+      var res = android.acquireWebMicAudioFocus(getNativeToken());
+      state.webMicAudioFocusHeld = res !== false;
+      return state.webMicAudioFocusHeld;
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] acquireWebMicAudioFocus failed:', e); } catch (_) {}
+  }
+  return false;
+}
+
+function releaseWebMicAudioFocusNative() {
+  var android = getAndroid();
+  var hadFocus = !!state.webMicAudioFocusHeld;
+  state.webMicAudioFocusHeld = false;
+  if (!hadFocus) return true;
+  try {
+    if (android && typeof android.releaseWebMicAudioFocus === 'function') {
+      android.releaseWebMicAudioFocus(getNativeToken());
+      return true;
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] releaseWebMicAudioFocus failed:', e); } catch (_) {}
+  }
+  return false;
+}
+
+function pruneEndedMicTracks() {
+  var alive = [];
+  for (var i = 0; i < state.activeMicTracks.length; i++) {
+    var tr = state.activeMicTracks[i];
+    if (!tr || tr.readyState === 'ended') continue;
+    alive.push(tr);
+  }
+  state.activeMicTracks = alive;
+  return alive;
+}
+
+function syncWebMicAudioFocus() {
+  var alive = pruneEndedMicTracks();
+  if (alive.length === 0) {
+    stopMicLevelMeter();
+    if ((state.pendingMicRequests || 0) <= 0) {
+      releaseWebMicAudioFocusNative();
+    }
+  }
+}
+
+function onMicTrackFinished(tr) {
+  if (tr) {
+    var idx = state.activeMicTracks.indexOf(tr);
+    if (idx >= 0) state.activeMicTracks.splice(idx, 1);
+  }
+  syncWebMicAudioFocus();
+}
+
+function cleanupIdleWebAudio() {
+  pruneEndedMicTracks();
+  if (state.activeVoiceSockets.length === 0 && !state.voiceServiceActive) {
+    var tracks = state.activeMicTracks.slice();
+    state.activeMicTracks = [];
+    state.pendingMicRequests = 0;
+    for (var i = 0; i < tracks.length; i++) {
+      var tr = tracks[i];
+      if (tr && typeof tr.stop === 'function') {
+        try { tr.stop(); } catch (_) {}
+      }
+    }
+    stopMicLevelMeter();
+    releaseWebMicAudioFocusNative();
+  }
+}
+
 function attachMicLevelMeter(stream) {
   stopMicLevelMeter();
   try {
+    if (!doc || !doc.getElementById('ag-mb-voice-level-fill')) {
+      return;
+    }
     var Ctx = global.AudioContext || global.webkitAudioContext;
     if (!Ctx || !stream || typeof stream.getAudioTracks !== 'function' || !stream.getAudioTracks().length) {
       return;
     }
-    var ctx = new Ctx();
+    var ctx;
+    if (Ctx.prototype && typeof Ctx.prototype.setSinkId === 'function') {
+      try {
+        ctx = new Ctx({ sinkId: { type: 'none' } });
+      } catch (_) {
+        ctx = new Ctx();
+      }
+    } else {
+      ctx = new Ctx();
+    }
     if (typeof ctx.createMediaStreamSource !== 'function' || typeof ctx.createAnalyser !== 'function') {
       if (typeof ctx.close === 'function') ctx.close().catch(function () {});
       return;
@@ -287,6 +376,19 @@ function attachMicLevelMeter(stream) {
     var bins = new Uint8Array(analyser.frequencyBinCount);
     var timer = setInterval(function () {
       if (typeof document !== 'undefined' && document.hidden) return;
+      var fill = doc && doc.getElementById('ag-mb-voice-level-fill');
+      var tracks = stream && typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : [];
+      var anyLive = false;
+      for (var t = 0; t < tracks.length; t++) {
+        if (tracks[t] && tracks[t].readyState !== 'ended') {
+          anyLive = true;
+          break;
+        }
+      }
+      if (!fill || !anyLive) {
+        stopMicLevelMeter();
+        return;
+      }
       try {
         analyser.getByteTimeDomainData(bins);
         var sumSq = 0;
@@ -297,8 +399,7 @@ function attachMicLevelMeter(stream) {
         var rms = Math.sqrt(sumSq / (bins.length || 1));
         var pct = Math.max(0, Math.min(100, Math.round(rms * 260)));
         state.voiceMicLevel = state.voiceServiceMuted ? 0 : pct;
-        var fill = doc && doc.getElementById('ag-mb-voice-level-fill');
-        if (fill) fill.style.width = state.voiceMicLevel + '%';
+        fill.style.width = state.voiceMicLevel + '%';
       } catch (_) {}
     }, 180);
     state.voiceMeterCleanup = function () {
@@ -390,38 +491,89 @@ function installVoiceWebSocketHook() {
   } catch (_) {}
 }
 
+function observeMicTrack(track) {
+  if (!track) return;
+  if (typeof track.stop === 'function' && !track.__agStopWrapped) {
+    var origStop = track.stop;
+    var wrappedStop = function () {
+      try {
+        return origStop.apply(this, arguments);
+      } finally {
+        onMicTrackFinished(track);
+      }
+    };
+    wrappedStop.__agStopWrapped = true;
+    try {
+      track.stop = wrappedStop;
+      track.__agStopWrapped = true;
+    } catch (_) {}
+  }
+  try {
+    if (typeof track.addEventListener === 'function') {
+      track.addEventListener('ended', function () {
+        onMicTrackFinished(track);
+      });
+    }
+  } catch (_) {}
+}
+
 function installMicTrackObserver() {
   try {
+    if (typeof global.addEventListener === 'function' && !global.__agAudioCleanupHooked) {
+      global.__agAudioCleanupHooked = true;
+      global.addEventListener('pagehide', cleanupIdleWebAudio);
+      global.addEventListener('beforeunload', cleanupIdleWebAudio);
+    }
     var md = global.navigator && global.navigator.mediaDevices;
     if (!md || typeof md.getUserMedia !== 'function' || md.getUserMedia.__agVoiceWrapped) return;
     var origGum = md.getUserMedia.bind(md);
     var wrappedGum = function (constraints) {
-      var promise = origGum(constraints);
-      if (promise && typeof promise.then === 'function' && constraints && constraints.audio) {
+      var wantsAudio = !!(constraints && constraints.audio);
+      if (wantsAudio) {
+        state.pendingMicRequests = (state.pendingMicRequests || 0) + 1;
+        acquireWebMicAudioFocusNative();
+      }
+      var promise;
+      try {
+        promise = origGum(constraints);
+      } catch (syncErr) {
+        if (wantsAudio) {
+          state.pendingMicRequests = Math.max(0, (state.pendingMicRequests || 1) - 1);
+          syncWebMicAudioFocus();
+        }
+        throw syncErr;
+      }
+      if (wantsAudio && promise && typeof promise.then === 'function') {
         promise.then(function (stream) {
+          state.pendingMicRequests = Math.max(0, (state.pendingMicRequests || 1) - 1);
           state.voiceLastError = '';
-          if (!stream || typeof stream.getAudioTracks !== 'function') return;
+          if (!stream || typeof stream.getAudioTracks !== 'function') {
+            syncWebMicAudioFocus();
+            return;
+          }
           var tracks = stream.getAudioTracks();
+          var liveCount = 0;
           for (var i = 0; i < tracks.length; i++) {
             var tr = tracks[i];
-            if (!tr) continue;
+            if (!tr || tr.readyState === 'ended') continue;
+            liveCount++;
             if (state.voiceServiceMuted) {
               try { tr.enabled = false; } catch (_) {}
             }
             if (state.activeMicTracks.indexOf(tr) === -1) {
               state.activeMicTracks.push(tr);
             }
-            try {
-              tr.addEventListener('ended', function (ev) {
-                var idx = state.activeMicTracks.indexOf(ev.target);
-                if (idx >= 0) state.activeMicTracks.splice(idx, 1);
-                if (state.activeMicTracks.length === 0) stopMicLevelMeter();
-              });
-            } catch (_) {}
+            observeMicTrack(tr);
           }
-          attachMicLevelMeter(stream);
+          if (liveCount > 0) {
+            attachMicLevelMeter(stream);
+          } else {
+            syncWebMicAudioFocus();
+          }
         }, function (err) {
+          state.pendingMicRequests = Math.max(0, (state.pendingMicRequests || 1) - 1);
           stopMicLevelMeter();
+          syncWebMicAudioFocus();
           state.voiceWsState = 'error';
           state.voiceLastError = formatVoiceMicError(err);
           if (typeof showBridgeToast === 'function') showBridgeToast(state.voiceLastError);

@@ -287,5 +287,28 @@ class ErrorBoundaryUiPatchTest(unittest.TestCase):
         self.assertEqual(out2, ambig)
 
 
+class VoiceDictationNoAecPatchTest(unittest.TestCase):
+    SAMPLE = (
+        "registerProcessor('audio-streaming-processor', AudioStreamingProcessor);"
+        "function Obb(a){return {channelCount:1,echoCancellation:!0,noiseSuppression:!0,voiceIsolation:!0};}"
+        "async function Tbb(a,b){let f=typeof b===\"string\"||b===void 0?{deviceId:b,autoGainControl:!1}:b,"
+        "g=Obb(f.autoGainControl);return g}"
+        "function vis(a,n,q){Lbb({channelCount:1,echoCancellation:!0,noiseSuppression:!0},n,()=>q)}"
+    )
+
+    def test_disables_aec_for_dictation_and_visualizer_only(self):
+        out, changed = patch_main._patch_voice_dictation_no_aec(self.SAMPLE)
+        self.assertTrue(changed)
+        self.assertIn(
+            "g=f.createAudioContext?{...Obb(f.autoGainControl),echoCancellation:!1,voiceIsolation:!1}:Obb(f.autoGainControl)",
+            out,
+        )
+        self.assertIn("Lbb({channelCount:1,echoCancellation:!1,noiseSuppression:!0},n,()=>q)", out)
+
+        out2, changed2 = patch_main._patch_voice_dictation_no_aec(out)
+        self.assertFalse(changed2)
+        self.assertEqual(out, out2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

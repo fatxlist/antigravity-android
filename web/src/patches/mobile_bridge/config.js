@@ -51,6 +51,8 @@ var state = {
   voiceMeterCleanup: null,
   activeVoiceSockets: [],
   activeMicTracks: [],
+  pendingMicRequests: 0,
+  webMicAudioFocusHeld: false,
   toastTimer: 0,
   uiMounted: false
 };

@@ -1555,6 +1555,61 @@ def _patch_voice_left_home_race(content):
     return patched, True
 
 
+def _patch_voice_dictation_no_aec(content):
+    """Disable echoCancellation/voiceIsolation for one-way dictation and mic visualizer.
+
+    Live Voice (/voice/ws) calls Tbb without createAudioContext and keeps AEC enabled.
+    """
+    patched = content
+    changed = False
+
+    # Sub-patch A: Tbb() dictation path (createAudioContext present)
+    tbb_marker = "echoCancellation:!1,voiceIsolation:!1"
+    if tbb_marker in patched:
+        print("[web-patch] Voice dictation no-AEC guard already present in main.js")
+    else:
+        anchor = "registerProcessor('audio-streaming-processor'"
+        a_idx = patched.find(anchor)
+        if a_idx == -1:
+            print("[web-patch] WARNING: audio-streaming-processor anchor not found; skipping dictation no-AEC.", file=sys.stderr)
+        else:
+            win_start = a_idx
+            win_end = min(len(patched), a_idx + 10000)
+            win = patched[win_start:win_end]
+            tbb_re = re.compile(
+                rf'(let ({IDENT_RE})=typeof ({IDENT_RE})==="string"\|\|\3===void 0\?\{{deviceId:\3,autoGainControl:!1\}}:\3,)({IDENT_RE})=({IDENT_RE})\(\2\.autoGainControl\)'
+            )
+            m = tbb_re.search(win)
+            if not m:
+                print("[web-patch] WARNING: Tbb constraint setup not matched; skipping dictation no-AEC.", file=sys.stderr)
+            else:
+                prefix, opts_var, _b_var, g_var, obb_var = m.groups()
+                repl = (
+                    f'{prefix}{g_var}={opts_var}.createAudioContext?'
+                    f'{{...{obb_var}({opts_var}.autoGainControl),echoCancellation:!1,voiceIsolation:!1}}:'
+                    f'{obb_var}({opts_var}.autoGainControl)'
+                )
+                patched = patched[: win_start + m.start()] + repl + patched[win_start + m.end() :]
+                print(f"[web-patch] Patched voice dictation no-AEC in Tbb (opts={opts_var}, constraints={g_var})")
+                changed = True
+
+    # Sub-patch B: Playback-free mic waveform visualizer
+    vis_re = re.compile(rf'({IDENT_RE})\(\{{channelCount:1,echoCancellation:!0,noiseSuppression:!0\}},')
+    vis_m = vis_re.search(patched)
+    if vis_m:
+        vis_fn = vis_m.group(1)
+        vis_repl = f'{vis_fn}({{channelCount:1,echoCancellation:!1,noiseSuppression:!0}},'
+        patched = patched[: vis_m.start()] + vis_repl + patched[vis_m.end() :]
+        print(f"[web-patch] Patched mic visualizer no-AEC ({vis_fn})")
+        changed = True
+    elif "echoCancellation:!1,noiseSuppression:!0}" in patched:
+        print("[web-patch] Mic visualizer no-AEC already present in main.js")
+    else:
+        print("[web-patch] WARNING: mic visualizer getUserMedia constraints not found; skipping.", file=sys.stderr)
+
+    return patched, changed
+
+
 def _inject_quota_telemetry(content):
     """Hook RetrieveUserQuotaSummary (Ucb), WebSocket onRpcError, and trajectory quota error cards."""
     if "__agQuotaTelemetry" in content:
@@ -2566,6 +2621,7 @@ def patch_main(file_path):
         _patch_voice_audio_worklet_blob,
         _patch_voice_abort_error_message,
         _patch_voice_left_home_race,
+        _patch_voice_dictation_no_aec,
         _inject_quota_telemetry,
         _optimize_protobuf_boot,
         _gate_reduced_motion_on_no_animations,

@@ -55,6 +55,16 @@ public final class AndroidBridge {
     private final Object notifyLock = new Object();
     private long lastWebNotifyAtMs = 0L;
     private String lastWebNotifyKey = "";
+    private final Object webMicFocusLock = new Object();
+    private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private android.media.AudioFocusRequest webMicFocusRequest;
+    private boolean hasWebMicAudioFocus = false;
+    private final android.media.AudioManager.OnAudioFocusChangeListener webMicFocusListener =
+            new android.media.AudioManager.OnAudioFocusChangeListener() {
+                @Override
+                public void onAudioFocusChange(int focusChange) {
+                }
+            };
     private volatile WeakReference<MainActivity> activityRef;
     private final ExecutorService authExecutor = createAuthExecutor();
 
@@ -375,6 +385,118 @@ public final class AndroidBridge {
                     == PackageManager.PERMISSION_GRANTED ? "granted" : "prompt";
         }
         return "granted";
+    }
+
+    /** Acquires exclusive transient AudioFocus for WebView microphone capture so background music stays paused. */
+    @JavascriptInterface
+    public boolean acquireWebMicAudioFocus(String token) {
+        return matchesNativeBridgeToken(token) && acquireWebMicAudioFocusInternal();
+    }
+
+    /** Releases transient AudioFocus acquired for WebView microphone capture. */
+    @JavascriptInterface
+    public boolean releaseWebMicAudioFocus(String token) {
+        if (!matchesNativeBridgeToken(token)) {
+            return false;
+        }
+        releaseWebMicAudioFocusInternal();
+        return true;
+    }
+
+    @SuppressWarnings("deprecation")
+    public boolean acquireWebMicAudioFocusInternal() {
+        synchronized (webMicFocusLock) {
+            if (hasWebMicAudioFocus) {
+                return true;
+            }
+            android.media.AudioManager am = (android.media.AudioManager)
+                    appContext.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) {
+                return false;
+            }
+            try {
+                int res;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.media.AudioAttributes attrs = new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                    android.media.AudioFocusRequest req = new android.media.AudioFocusRequest.Builder(
+                            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(false)
+                            .setWillPauseWhenDucked(true)
+                            .setOnAudioFocusChangeListener(webMicFocusListener, mainHandler)
+                            .build();
+                    webMicFocusRequest = req;
+                    res = am.requestAudioFocus(req);
+                } else {
+                    res = am.requestAudioFocus(
+                            webMicFocusListener,
+                            android.media.AudioManager.STREAM_MUSIC,
+                            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE);
+                }
+                hasWebMicAudioFocus = (res == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+                if (!hasWebMicAudioFocus) {
+                    webMicFocusRequest = null;
+                    android.util.Log.w("AndroidBridge", "web mic audio focus not granted: result=" + res);
+                }
+                return hasWebMicAudioFocus;
+            } catch (Throwable t) {
+                webMicFocusRequest = null;
+                hasWebMicAudioFocus = false;
+                android.util.Log.w("AndroidBridge", "acquireWebMicAudioFocus failed: " + t.getMessage());
+                return false;
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public void releaseWebMicAudioFocusInternal() {
+        synchronized (webMicFocusLock) {
+            if (!hasWebMicAudioFocus) {
+                webMicFocusRequest = null;
+                return;
+            }
+            android.media.AudioManager am = (android.media.AudioManager)
+                    appContext.getSystemService(Context.AUDIO_SERVICE);
+            try {
+                if (am != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && webMicFocusRequest != null) {
+                        am.abandonAudioFocusRequest(webMicFocusRequest);
+                    } else {
+                        am.abandonAudioFocus(webMicFocusListener);
+                    }
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("AndroidBridge", "releaseWebMicAudioFocus failed: " + t.getMessage());
+            } finally {
+                hasWebMicAudioFocus = false;
+                webMicFocusRequest = null;
+            }
+        }
+    }
+
+    /** Clears stale VoIP communication routing and MODE_IN_COMMUNICATION when no Live Voice session is active. */
+    public void resetStaleCommunicationAudioIfIdle() {
+        if (VoiceForegroundService.isActive()) {
+            return;
+        }
+        android.media.AudioManager am = (android.media.AudioManager)
+                appContext.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) {
+            return;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice();
+            }
+            if (am.getMode() == android.media.AudioManager.MODE_IN_COMMUNICATION) {
+                am.setMode(android.media.AudioManager.MODE_NORMAL);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("AndroidBridge", "resetStaleCommunicationAudioIfIdle failed: " + t.getMessage());
+        }
     }
 
     /** Posts an agent status/completion notification from the trusted top-level web UI. */

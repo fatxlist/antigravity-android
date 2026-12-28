@@ -308,6 +308,8 @@ function createMockDom() {
     console,
     setTimeout,
     clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
     crypto: globalThis.crypto,
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
   };
@@ -331,6 +333,8 @@ function createMockDom() {
     voiceSvcStart: [],
     voiceSvcStop: [],
     voiceMute: [],
+    webMicFocusAcquire: [],
+    webMicFocusRelease: [],
     dictateStart: [],
     dictateStop: [],
     clipboardReads: []
@@ -344,6 +348,9 @@ function createMockDom() {
   let micPermState = 'prompt';
   let mockClipboardImg = null;
   let nextGumError = null;
+  let nextGumStream = null;
+  let audioCtxCreated = 0;
+  let audioCtxClosed = 0;
   const pushedPaths = [];
   const winListeners = new Map();
   const dispatchedConvEvents = [];
@@ -376,6 +383,11 @@ function createMockDom() {
         const err = nextGumError;
         nextGumError = null;
         throw err;
+      }
+      if (nextGumStream) {
+        const stream = nextGumStream;
+        nextGumStream = null;
+        return stream;
       }
       return { getAudioTracks: () => [] };
     }
@@ -414,6 +426,16 @@ function createMockDom() {
   MockWebSocket.CLOSED = 3;
   windowObj.WebSocket = MockWebSocket;
 
+  windowObj.AudioContext = class MockAudioContext {
+    constructor(opts) {
+      this.opts = opts;
+      audioCtxCreated++;
+    }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createAnalyser() { return { fftSize: 256, frequencyBinCount: 128, getByteTimeDomainData() {}, disconnect() {} }; }
+    close() { audioCtxClosed++; return Promise.resolve(); }
+  };
+
   windowObj.__AG_NATIVE_BRIDGE_TOKEN__ = 'tok-secret-123';
   windowObj.Android = {
     isDesktopMode: () => desktopState,
@@ -438,6 +460,8 @@ function createMockDom() {
     stopVoiceDictation: (tok) => { voiceDictating = false; calls.dictateStop.push(tok); return true; },
     isVoiceDictating: () => voiceDictating,
     getMicrophonePermissionState: () => micPermState,
+    acquireWebMicAudioFocus: (tok) => { calls.webMicFocusAcquire.push(tok); return true; },
+    releaseWebMicAudioFocus: (tok) => { calls.webMicFocusRelease.push(tok); return true; },
     hasClipboardImage: () => !!mockClipboardImg,
     readClipboardImage: (tok) => {
       calls.clipboardReads.push(tok);
@@ -661,6 +685,70 @@ function createMockDom() {
   assert.ok(windowObj.__agMobileBridge.probe().voiceLastError.includes('Microphone permission denied'));
   assert.ok(diagEl.textContent.includes('Microphone permission denied'));
   assert.ok(document.getElementById('ag-mb-toast').textContent.includes('Microphone permission denied'));
+  assert.equal(calls.webMicFocusAcquire.length, 1, 'getUserMedia must acquire WebView mic AudioFocus');
+  assert.equal(calls.webMicFocusRelease.length, 1, 'Rejected getUserMedia must release WebView mic AudioFocus');
+
+  // 1h-quater. WebView mic AudioFocus lifecycle + gated AudioContext cleanup on track.stop()
+  const makeMockTrack = () => {
+    const tr = {
+      readyState: 'live',
+      enabled: true,
+      stopped: false,
+      addEventListener() {},
+      stop() {
+        this.stopped = true;
+        this.readyState = 'ended';
+      }
+    };
+    return tr;
+  };
+  const levelFillEl = document.getElementById('ag-mb-voice-level-fill');
+  const levelFillParent = levelFillEl ? levelFillEl.parentNode : null;
+  if (levelFillEl && levelFillParent) levelFillParent.removeChild(levelFillEl);
+
+  const trackNoMeter = makeMockTrack();
+  nextGumStream = { getAudioTracks: () => [trackNoMeter] };
+  const acqBefore1 = calls.webMicFocusAcquire.length;
+  const relBefore1 = calls.webMicFocusRelease.length;
+  const ctxBefore1 = audioCtxCreated;
+  const gumPromise1 = windowObj.navigator.mediaDevices.getUserMedia({ audio: true });
+  assert.equal(calls.webMicFocusAcquire.length, acqBefore1 + 1, 'AudioFocus must be acquired synchronously before resolve');
+  await gumPromise1;
+  await Promise.resolve();
+  assert.equal(audioCtxCreated, ctxBefore1, 'No AudioContext may be created when level meter element is absent');
+  trackNoMeter.stop();
+  assert.equal(calls.webMicFocusRelease.length, relBefore1 + 1, 'track.stop() must release AudioFocus even without ended event');
+
+  if (levelFillEl && levelFillParent) levelFillParent.appendChild(levelFillEl);
+  const trackWithMeter = makeMockTrack();
+  nextGumStream = { getAudioTracks: () => [trackWithMeter] };
+  const ctxBefore2 = audioCtxCreated;
+  const closeBefore2 = audioCtxClosed;
+  await windowObj.navigator.mediaDevices.getUserMedia({ audio: true });
+  await Promise.resolve();
+  assert.equal(audioCtxCreated, ctxBefore2 + 1, 'AudioContext should be created when meter element is mounted');
+  trackWithMeter.stop();
+  assert.equal(audioCtxClosed, closeBefore2 + 1, 'AudioContext must close immediately on track.stop()');
+
+  const idleTrack = makeMockTrack();
+  nextGumStream = { getAudioTracks: () => [idleTrack] };
+  const relBeforeCleanup = calls.webMicFocusRelease.length;
+  await windowObj.navigator.mediaDevices.getUserMedia({ audio: true });
+  await Promise.resolve();
+  windowObj.__agCleanupIdleWebAudio();
+  assert.equal(idleTrack.stopped, true, 'cleanupIdleWebAudio must stop orphaned tracks when no /voice/ws is active');
+  assert.equal(calls.webMicFocusRelease.length, relBeforeCleanup + 1, 'cleanupIdleWebAudio must release AudioFocus when idle');
+
+  const activeWs = new windowObj.WebSocket('wss://127.0.0.1:45157/voice/ws', ['jetski-voice-proto']);
+  activeWs.emit('open');
+  const liveTrack = makeMockTrack();
+  nextGumStream = { getAudioTracks: () => [liveTrack] };
+  await windowObj.navigator.mediaDevices.getUserMedia({ audio: true });
+  await Promise.resolve();
+  windowObj.__agCleanupIdleWebAudio();
+  assert.equal(liveTrack.stopped, false, 'cleanupIdleWebAudio must not kill active /voice/ws mic tracks');
+  liveTrack.stop();
+  activeWs.close();
 
   // 1i. Clipboard image paste (__agDeliverPastedImage, paste interceptor, no-double-paste, fallbacks)
   assert.equal(typeof windowObj.__agDeliverPastedImage, 'function');

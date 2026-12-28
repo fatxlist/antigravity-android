@@ -145,6 +145,7 @@ global.__agExtraKeysVisibilityChanged = onExtraKeysVisibilityChanged;
 global.__agDeliverVoiceText = deliverVoiceText;
 global.__agVoiceDictationStateChanged = onVoiceDictationStateChanged;
 global.__agVoiceServiceStateChanged = onVoiceServiceStateChanged;
+global.__agCleanupIdleWebAudio = cleanupIdleWebAudio;
 global.__agDeliverPastedImage = deliverPastedImage;
 
 global.__agMobileBridge = {
@@ -158,6 +159,7 @@ global.__agMobileBridge = {
   pasteImageFromClipboard: pasteImageFromNativeClipboard,
   onVoiceDictationStateChanged: onVoiceDictationStateChanged,
   onVoiceServiceStateChanged: onVoiceServiceStateChanged,
+  cleanupIdleWebAudio: cleanupIdleWebAudio,
   applyBufferedShare: applyBufferedShare,
   openPathCard: showPathActionCard,
   dismissPathCard: dismissPathCard,
